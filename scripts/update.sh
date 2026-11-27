@@ -11,12 +11,12 @@
 #     stopped, so nothing written before the stop is missing from it, and
 #     verified non-empty (a trial dump while still serving checks pg_dump and
 #     free space before any downtime, and is deleted once that one verifies);
-#     the pre-update superproject commit is recorded so a botched update can be
+#     the pre-update commit is recorded so a botched update can be
 #     rolled back with scripts/rollback-update.sh.
 #   • Before anything changes, it records what is running: the deployed commit,
 #     the frontend image (kept under a pre-update-<timestamp> tag) and the
 #     backend lock. If anything fails after the code has moved, an EXIT trap
-#     restores the previous version: the checkout and submodules, the frontend
+#     restores the previous version: the checkout, the frontend
 #     image, the pixi environment, and the database from that stopped-backend
 #     dump if a migration had begun. It starts the service only once those are
 #     back, and says the unit is online only when the backend answers /health.
@@ -28,9 +28,9 @@
 #     (which need the npm / conda registries) and, if so, warns the operator that
 #     internet is required and lets them abort.
 #
-# For a network-connected Pi (fetch the latest tested code this repo pins):
+# For a network-connected Pi (fetch the latest tested code on its branch):
 #   sudo ./scripts/update.sh
-# The script pulls and syncs submodules itself, and sets aside any local
+# The script pulls itself, and sets aside any local
 # modifications first (NEH-270); the operator does not run git.
 #
 # For an offline update from a USB drive, copy the new repo content into place
@@ -44,7 +44,7 @@
 #   --no-pull   Do not fetch; update to whatever is already checked out.
 #               For offline updates, for the 0.1.0 install (code fetched by
 #               hand first), and for testing a specific commit. The checkout
-#               must be clean, with every submodule on its pin, and must
+#               must be clean and must
 #               descend from the deployed commit (see 0a); otherwise it is
 #               refused before anything changes. It skips git only: apt is
 #               still tried for avahi-utils (4d).
@@ -61,7 +61,7 @@
 # Test only: CAPTUA_UPDATE_FAIL_AT=<point> (DTK_UPDATE_FAIL_AT too) makes the script fail on purpose at
 # one point, so the restore path can be exercised on a bench unit without a
 # broken migration or a broken build. The points, in order:
-#   fetched   after the fast-forward and submodule sync (pull path only)
+#   fetched   after the fast-forward (pull path only)
 #   build     after the frontend image is rebuilt
 #   pixi      after the pixi environment is reinstalled
 #   stopped   after the service is stopped
@@ -71,31 +71,16 @@
 #   served    after the new version has answered /health
 # Never set it on an appliance in service.
 #
-# Test only: CAPTUA_UPDATE_KILL_AT=<point> (DTK_UPDATE_KILL_AT too) kills the
-# script with SIGKILL at one point of a crossing (step 0b), which no trap
-# sees, as a power cut would: cross-recorded (the record says building,
-# nothing made yet), cross-built (cloned and verified), cross-copied (.env
-# and backend/.pixi copied), cross-synced (the record says exchanging and
-# the start guard is set), cross-exchanged (the directories exchanged), cross-renamed
-# (the previous checkout renamed .pre-merge), cross-crossed (the record set
-# to crossed), cross-stopped (the service stopped, before the exchange
-# step), cross-discarding (a discard
-# begun: the record says discarding, part of <root>.new removed),
-# cross-discard-synced (a discard's removal of <root>.new synced, the record
-# not yet removed); and
-# cross-exchange-helper kills the exchange helper alone, just after a
-# successful exchange. term:<point> sends SIGTERM instead, which the usual
-# handler and the EXIT trap see.
-#
-# Exit status 3: the update was a crossing to the merged layout, which ends
-# the run with the checkout holding the new code, not yet installed (see the
-# end of step 0b). Run the script again to install it.
+# Test only: CAPTUA_UPDATE_KILL_AT=term:checkpointed (DTK_UPDATE_KILL_AT
+# too) makes a crossed install send itself SIGTERM right after the durable
+# write of its checkpointed phase, before the next statement (see
+# crossing_set_phase). Never set it on an appliance in service.
 #
 # Also tunable: CAPTUA_UPDATE_HEALTH_TIMEOUT (seconds to wait for /health after a
 # start, default 300) and CAPTUA_UPDATE_HEALTH_POLL (seconds between tries,
 # default 5). Both also answer to their DTK_ names.
 #
-# Version: 0.3.0
+# Version: 0.4.0
 
 set -e
 
@@ -139,12 +124,9 @@ case "$FAIL_AT" in
 esac
 KILL_AT="$(captua_env UPDATE_KILL_AT)"
 case "$KILL_AT" in
-    ""|cross-recorded|cross-built|cross-copied|cross-stopped|cross-synced|cross-exchange-helper|cross-exchanged|cross-renamed|cross-crossed|cross-discarding|cross-discard-synced) ;;
-    term:cross-copied|term:cross-stopped|term:cross-synced|term:cross-exchanged|term:cross-renamed|term:cross-crossed) ;;
+    ""|term:checkpointed) ;;
     *) echo "✗ DTK_UPDATE_KILL_AT='$KILL_AT' is not a point this script knows."
-       echo "  Known: cross-recorded cross-built cross-copied cross-stopped cross-synced"
-       echo "  cross-exchange-helper cross-exchanged cross-renamed cross-crossed"
-       echo "  cross-discarding cross-discard-synced, and term:<point> (test only)."
+       echo "  Known: term:checkpointed (test only)."
        exit 2 ;;
 esac
 HEALTH_TIMEOUT="$(captua_env UPDATE_HEALTH_TIMEOUT 300)"
@@ -213,8 +195,7 @@ run_as_user() {
 # root hits the dubious-ownership failure (NEH-271), because root's global
 # config carries no safe.directory. DTK_USER can still be root when `stat`
 # fails and the fallback is whoami, so git does not use it. The owner's HOME
-# also matters: the
-# insteadOf rewrite that lets .gitmodules' SSH URLs resolve (NEH-217) lives in
+# also matters: an insteadOf rewrite for the remote's URL (NEH-217) lives in
 # that user's global config, not root's.
 REPO_USER="$(stat -c %U "$PROJECT_ROOT" 2>/dev/null || true)"
 [ -n "$REPO_USER" ] || REPO_USER="$DTK_USER"
@@ -330,7 +311,716 @@ write_dump() {
     ( umask 077; set -o pipefail; "$@" | gzip > "$file" )
 }
 
+# Durable state, for the files this script writes where the brief of each
+# use says so: the dumps (take_dump), the stale partial dumps
+# (prune_partial_dumps) and the crossed install's records (below). Each one
+# leaves, after a power cut, either the old file or the new one, on disk,
+# before the step it guards begins:
+#   state_write <mode> <path> <content>
+#               a fresh temporary file, <path>.tmp, created exclusively
+#               with <mode>, written, fsynced, renamed over <path>; then
+#               the directory, and the directory above it, fsynced.
+#   state_remove <path>
+#               <path> unlinked (absent is fine), then the directories
+#               fsynced.
+#   state_sync <path>
+#               a file written some other way fsynced, with its directories.
+#   state_publish <from> <to>
+#               <from> fsynced and renamed to <to> in the same directory,
+#               then the directories fsynced: how a verified dump becomes
+#               selectable (take_dump).
+# Non-zero on any failure; every caller stops there.
+# The same code is in rollback-update.sh, which runs from a copy of itself
+# and sources nothing from the checkout.
+# (Test only: with CAPTUA_TEST_DURABLE_LOG or DTK_TEST_DURABLE_LOG set, each
+# call appends "durable <write|remove|sync|publish> <path>" to that file once
+# its fsyncs are done, so the suites can check the order against the steps;
+# CAPTUA_TEST_FSYNC_FAIL, in the code, fails one at its directory fsync.)
+STATE_PY='
+import os, sys
+op, mode, path = sys.argv[1], int(sys.argv[2], 8), sys.argv[3]
+d = os.path.dirname(path) or "."
+def fsync_dir(p):
+    fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+if op == "write":
+    data = sys.argv[4].encode()
+    # <path>.tmp: one update or rollback runs at a time (the lock), so a
+    # file left there is a stale one, removed; anything else there (a
+    # directory) fails the write.
+    tmp = path + ".tmp"
+    if os.path.lexists(tmp) and not os.path.isdir(tmp):
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        os.fchmod(fd, mode)
+        while data:
+            data = data[os.write(fd, data):]
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        os.unlink(tmp)
+        raise
+    os.close(fd)
+    os.rename(tmp, path)
+elif op == "remove":
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+elif op == "sync":
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+elif op == "publish":
+    # <path> renamed to argv[4], in the same directory; logged as the name
+    # it now has.
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.rename(path, sys.argv[4])
+    path = sys.argv[4]
+else:
+    sys.exit("unknown operation " + op)
+# Test only: CAPTUA_TEST_FSYNC_FAIL=<text> (DTK_ too) fails a write or a
+# sync, after its rename, at the directory fsync, when the file holds
+# <text>; with CAPTUA_TEST_FSYNC_FAIL_MARK=<file>, only once, while <file>
+# does not exist (it is then created).
+fail_text = os.environ.get("CAPTUA_TEST_FSYNC_FAIL") or os.environ.get("DTK_TEST_FSYNC_FAIL")
+if fail_text and op in ("write", "sync"):
+    try:
+        with open(path, errors="replace") as f:
+            held = f.read()
+    except OSError:
+        held = ""
+    mark = os.environ.get("CAPTUA_TEST_FSYNC_FAIL_MARK") or os.environ.get("DTK_TEST_FSYNC_FAIL_MARK")
+    if fail_text in held and not (mark and os.path.exists(mark)):
+        if mark:
+            open(mark, "w").close()
+        sys.exit("test: the directory fsync failed")
+fsync_dir(d)
+fsync_dir(os.path.dirname(os.path.abspath(d)))
+log = os.environ.get("CAPTUA_TEST_DURABLE_LOG") or os.environ.get("DTK_TEST_DURABLE_LOG")
+if log:
+    with open(log, "a") as f:
+        f.write("durable %s %s\n" % (op, path))
+'
+state_write() {
+    python3 -c "$STATE_PY" write "$1" "$2" "$3"
+}
+state_remove() {
+    python3 -c "$STATE_PY" remove 0 "$1"
+}
+state_sync() {
+    python3 -c "$STATE_PY" sync 0 "$1"
+}
+state_publish() {
+    python3 -c "$STATE_PY" publish 0 "$1" "$2"
+}
+
+# The dumps, and their binding to a commit. A dump this script publishes is
+# named
+#   pre-update-<YYYYmmdd-HHMMSS>[-stopped].for-<commit>.sql.gz
+# where <commit> is the restore commit: the deployed version whose database
+# the dump holds (RESTORE_SHA), or the literal crossed-merge for a crossed
+# install's dumps. The name is the binding, and it appears with the dump in
+# one durable rename (take_dump), so no dump is selectable without it.
+# rollback-update.sh selects a dump by default only when it is bound to the
+# commit pre-update-SHA names, or when its name carries no binding at all
+# (a dump from before this release, selected as before); a dump bound to
+# another commit, or with a malformed binding, is not selected by default.
+# dump_name <stamp> <commit>: the path of a dump taken at <stamp> for
+# <commit>.
+dump_name() {
+    printf '%s' "$BACKUP_DIR/pre-update-$1.for-$2.sql.gz"
+}
+
+# take_dump <dump>: pg_dump into <dump>'s unselectable name, <dump>.partial
+# (rollback-update.sh selects only backups/pre-update-*.sql.gz, as does the
+# pruning here), verified (pg_dump's exit status through write_dump, then
+# the size check: a failed pg_dump can still leave a valid gzip of ~20
+# bytes), and only then published under <dump> by one durable rename. A dump
+# that fails any check is removed. Sets DUMP_TAKEN_BYTES. Non-zero, with a
+# message, on failure.
+partial_name() { printf '%s' "$1.partial"; }
+take_dump() {
+    local dump="$1" partial
+    partial="$(partial_name "$1")"
+    DUMP_TAKEN_BYTES=0
+    if ! write_dump "$partial" $COMPOSE exec -T db pg_dump -U "$DATABASE_USER" -d "$DATABASE_NAME"; then
+        echo "✗ pg_dump failed; the partial backup is not kept."
+        state_remove "$partial" 2>/dev/null || echo "  ⚠ Could not remove $partial; it is not a name a rollback selects."
+        return 1
+    fi
+    DUMP_TAKEN_BYTES="$(wc -c < "$partial" | tr -d ' ')"
+    if [ "${DUMP_TAKEN_BYTES:-0}" -lt 100 ]; then
+        echo "✗ Backup looks empty (${DUMP_TAKEN_BYTES} bytes) — pg_dump likely failed."
+        state_remove "$partial" 2>/dev/null || echo "  ⚠ Could not remove $partial; it is not a name a rollback selects."
+        return 1
+    fi
+    if ! state_publish "$partial" "$dump"; then
+        echo "✗ Could not publish the backup as $dump."
+        state_remove "$partial" 2>/dev/null || true
+        return 1
+    fi
+}
+
+# prune_dumps: keep the newest $KEEP_DUMPS dumps, and, however many dumps
+# there are and whatever their dates, the newest one bound to the commit
+# pre-update-SHA names: the dump the default rollback takes.
+prune_dumps() {
+    local want="" keep="" old
+    want="$(tr -d '[:space:]' < "$SHA_FILE" 2>/dev/null || true)"
+    if printf '%s\n' "$want" | grep -Eqx '[0-9a-f]{40,64}|crossed-merge'; then
+        # shellcheck disable=SC2012
+        keep="$(ls -1t "$BACKUP_DIR"/pre-update-*.for-"$want".sql.gz 2>/dev/null | head -n 1 || true)"
+    fi
+    # Filenames are our own fixed timestamped pattern; ls -t sorting is safe here.
+    # shellcheck disable=SC2012
+    ls -1t "$BACKUP_DIR"/pre-update-*.sql.gz 2>/dev/null | tail -n +$((KEEP_DUMPS + 1)) | while read -r old; do
+        if [ "$old" = "$keep" ]; then
+            echo "    keeping $old: the newest backup bound to $want, which pre-update-SHA names"
+            continue
+        fi
+        echo "    removing $old"
+        rm -f "$old"
+    done
+}
+
+# A partial dump left by an earlier run (cut off mid-dump) is no backup:
+# every backups/pre-update-*.sql.gz.partial is removed here, under the lock
+# and before anything else. One that cannot be removed stops the run with
+# nothing changed. A symlinked backups directory is left alone here;
+# secure_backup_dir refuses it before any dump is taken.
+prune_partial_dumps() {
+    local f
+    [ -d "$BACKUP_DIR" ] && [ ! -L "$BACKUP_DIR" ] || return 0
+    for f in "$BACKUP_DIR"/pre-update-*.sql.gz.partial; do
+        { [ -e "$f" ] || [ -L "$f" ]; } || continue
+        if ! state_remove "$f" 2>/dev/null; then
+            echo "✗ Could not remove the partial backup $f, left by an earlier"
+            echo "  update that was cut off. Nothing has been changed. Move it aside"
+            echo "  (it is not a usable backup), then run this again."
+            return 1
+        fi
+        echo "  Removed a partial backup left by an earlier update: $f"
+    done
+}
+prune_partial_dumps || exit 1
+
 cd "$PROJECT_ROOT"
+
+# Is the unit serving? The service active AND the backend answering /health.
+# is-active alone is not enough: a backend that refuses to start (a schema
+# not at head, assert_schema_at_head in backend app/main.py) exits and is
+# started again under Restart=on-failure, and the unit reads as active for
+# part of every attempt. ExecStartPost (check-stack-health.sh) keeps the unit
+# "activating" until the containers are up, so is-active covers the db and
+# frontend; /health covers the backend, which answers only once its startup
+# checks have passed.
+backend_healthy() {
+    systemctl is-active --quiet dtk 2>/dev/null || return 1
+    curl -fsS --max-time 5 http://127.0.0.1:8000/health 2>/dev/null | grep -q '"status": *"ok"'
+}
+
+# Immutable image id of the running frontend container; empty on any error.
+frontend_image_id() {
+    local cid
+    cid="$($COMPOSE ps -q frontend 2>/dev/null | head -n 1)" || return 1
+    [ -n "$cid" ] || return 1
+    docker container inspect --format '{{.Image}}' "$cid" 2>/dev/null
+}
+
+# ---------------------------------------------------------------------------
+# Installing from a crossing. The bridge release's update.sh crosses a unit
+# from the layout in which frontend/ and backend/ were repositories of their
+# own to this one, and stops there: the new checkout at the root with HEAD
+# at the target, the old one at <root>.pre-merge, the unresolved-deployment
+# flag set (dtk does not start), the service stopped, and the record
+# CROSS_RECORD at step `crossed`. The record's identities (filesystem
+# UUID:inode:generation) and its header and lines are the bridge's, read
+# here with the bridge's rules (the same owner, mode and no-symlink checks).
+#
+# The crossed install carries its own phase in the record's `step` line,
+# written durably (state_write) before each phase begins, with every other
+# line kept as the bridge wrote it and the header unchanged:
+#   crossed       as the bridge leaves it; nothing installed yet.
+#   installing    the dumps, the pixi environment, the frontend image.
+#   migrating     written before the migration starts, with a `dump <path>`
+#                 line naming the verified dump taken with the backend
+#                 stopped; the record's `target` line is the commit.
+#   starting      written before the flag is cleared and the service
+#                 started.
+#   checkpointed  written once last-deployed-SHA names the target, on disk.
+# The bridge refuses a record at any of the new steps and changes nothing:
+# its reader ends on "names a step this script does not know"
+# (scripts/update.sh:1268-1271 at 0f4b969), and it reads a record only for
+# its own root, which, run from <root>.pre-merge, it is not.
+#
+# The rule: the phase record, bound to the verified dump and the commit, is
+# the authority for recovery. Every exit and resume decision reads the
+# record's step and last-deployed-SHA from disk, the exit trap included.
+#   • A failure or a signal before migrating: the flag stays set, the
+#     service stopped, the record at crossed or installing. The next run
+#     installs again from the start, with new dumps.
+#   • At migrating or starting (a failed or partial migration, a failed
+#     start or health check, a signal): no automatic restore. The service
+#     is stopped if it was started, the flag set again if it can be (a
+#     failure is reported, not retried), the record kept at its step. The
+#     next run refuses, printing the step, the dump, the commit and the ways
+#     out: restore that dump by hand, or the next release's rollback to
+#     <root>.pre-merge. Nothing in this release resolves it.
+#   • From the flag's removal to the checkpoint, a reboot can start the new
+#     version: the flag is gone, and `starting` is not a systemd condition.
+#     This is an accepted limit; the next update run refuses on the record
+#     at starting, as above.
+#   • Past the checkpoint (the record at checkpointed AND last-deployed-SHA
+#     naming the target, both on disk): the healthy version is never
+#     stopped. The run writes last-deployed-frontend, then removes the
+#     record. A run that ends before the removal is finished by the next run
+#     when the record is at checkpointed, last-deployed-SHA is the target,
+#     the flag is absent, pre-update-SHA is crossed-merge and the backend is
+#     healthy; anything else at checkpointed is refused. A death between
+#     the last-deployed-SHA write and the checkpointed write counts as
+#     starting.
+# The crossed install writes no unresolved-deployment record: the crossing
+# record is the only one. Its first act, before installing, is the literal
+# crossed-merge in pre-update-SHA, on which rollback-update.sh refuses: the
+# commit before is in the old layout, and a rollback to it would cross the
+# merge. <root>.pre-merge is kept: it is the way back across the merge.
+#
+# A record at a bridge step (building, copying, exchanging, renaming,
+# discarding, discarded) is the bridge's to settle, from <root>.pre-merge.
+# ---------------------------------------------------------------------------
+CROSS_RECORD="$UNRESOLVED_FLAG_DIR/crossing"
+CROSSED=0
+CROSS_ROOT=""
+CROSS_ROOT_ID=""
+CROSS_NEW=""
+CROSS_NEW_ID=""
+CROSS_PRE_DIR=""
+CROSS_OLD=""
+CROSS_TARGET=""
+CROSS_FLAG=""
+CROSS_DUMP=""
+
+# crossing_physical <dir>: <dir>'s path with every symlink resolved.
+crossing_physical() {
+    ( cd "$1" 2>/dev/null && pwd -P ) || true
+}
+
+# crossing_id <path>: "<filesystem UUID>:<st_ino>:<generation>" when <path>
+# is a real directory (lstat: a symlink is not one) on a filesystem with a
+# UUID; empty otherwise, with a non-zero status (and nothing printed) for one
+# mounted on its own (findmnt's mount point is not its parent's), or one
+# whose inode generation cannot be read. The generation (FS_IOC_GETVERSION,
+# which ext4 keeps per inode and changes when an inode number is used again)
+# tells a directory from another that was later given the same inode number.
+# (Test only: CROSS_GEN_READER=fake, set by the suite, reads generations from
+# FAKE_GENERATIONS, and fails for the path FAKE_GEN_FAIL names.) The same
+# function as the bridge's update.sh, which wrote the identities.
+CROSS_GEN_READER="ioctl"
+crossing_id() {
+    local ino uuid
+    ino="$(CROSS_GEN_READER="$CROSS_GEN_READER" python3 -c 'import ctypes, fcntl, os, stat, struct, sys
+path = sys.argv[1]
+try:
+    st = os.lstat(path)
+except OSError:
+    sys.exit(0)
+if not stat.S_ISDIR(st.st_mode):
+    sys.exit(0)
+if os.environ.get("CROSS_GEN_READER") == "fake":
+    # Test only: the suite gives generations by path.
+    gen = 1
+    if os.environ.get("FAKE_GEN_FAIL") and os.path.realpath(os.environ["FAKE_GEN_FAIL"]) == os.path.realpath(path):
+        sys.exit(0)
+    for pair in os.environ.get("FAKE_GENERATIONS", "").split(";"):
+        p, _, g = pair.rpartition("=")
+        if p and p == os.path.realpath(path):
+            gen = int(g)
+else:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        sys.exit(0)
+    try:
+        size = ctypes.sizeof(ctypes.c_long)
+        FS_IOC_GETVERSION = (2 << 30) | (size << 16) | (ord("v") << 8) | 1
+        buf = fcntl.ioctl(fd, FS_IOC_GETVERSION, bytes(size))
+        st2 = os.fstat(fd)
+    except OSError:
+        sys.exit(0)
+    finally:
+        os.close(fd)
+    if st2.st_ino != st.st_ino:
+        sys.exit(0)
+    gen = struct.unpack("I", buf[:4])[0]
+print("%d:%d" % (st.st_ino, gen))' "$1")"
+    [ -n "$ino" ] || return 1
+    uuid="$(findmnt -n -o UUID -T "$1" 2>/dev/null || true)"
+    [ -n "$uuid" ] || return 1
+    # And on the filesystem mounted where its parent is, now: a copy of the
+    # filesystem (the same UUID and inodes) mounted at the path is not it.
+    [ "$(findmnt -n -o TARGET -T "$1" 2>/dev/null)" = "$(findmnt -n -o TARGET -T "$(dirname "$1")" 2>/dev/null)" ] || return 1
+    crossing_id_wellformed "$uuid:$ino" || return 1
+    echo "$uuid:$ino"
+}
+
+# crossing_id_wellformed <id>: <id> has the three parts of an identity, a
+# UUID, an inode number and a generation; empty is not one.
+crossing_id_wellformed() {
+    printf '%s\n' "$1" | grep -Eqx '[^:[:space:]]+:[0-9]+:[0-9]+'
+}
+
+# crossing_id_is <path> <id>: <path> has exactly identity <id>. Both sides
+# must be read and well formed: an identity that cannot be read, or an empty
+# recorded one, never matches, not even another empty one.
+crossing_id_is() {
+    local id
+    crossing_id_wellformed "$2" || return 1
+    id="$(crossing_id "$1")" || return 1
+    [ "$id" = "$2" ]
+}
+
+# crossing_absent <path>: nothing at all is at <path>, not even a symlink.
+crossing_absent() {
+    [ ! -e "$1" ] && [ ! -L "$1" ]
+}
+
+# crossing_head <dir>: the HEAD of the repository whose .git is <dir>/.git
+# (never one found further up); empty when there is none.
+crossing_head() {
+    [ -d "$1/.git" ] && [ ! -L "$1/.git" ] || return 0
+    run_as_repo_owner git --git-dir="$1/.git" rev-parse --verify --quiet HEAD 2>/dev/null || true
+}
+
+# The record's directory and file, checked with lstat: a real directory
+# owned by the user this script runs as, mode 0700; a regular file of that
+# owner, mode 0600.
+CROSS_PY_CHECK='
+import os, stat, sys
+def dir_ok(d, make):
+    if make and not os.path.lexists(d):
+        os.mkdir(d, 0o700)
+        os.chmod(d, 0o700)
+    st = os.lstat(d)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o700:
+        sys.exit("%s must be a directory (not a symlink) owned by uid %d with mode 0700" % (d, os.geteuid()))
+def file_ok(f):
+    st = os.lstat(f)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o600:
+        sys.exit("%s must be a regular file (not a symlink) owned by uid %d with mode 0600" % (f, os.geteuid()))
+'
+crossing_record_ok() {
+    python3 -c "$CROSS_PY_CHECK"'
+dir_ok(os.path.dirname(sys.argv[1]), False)
+file_ok(sys.argv[1])' "$CROSS_RECORD"
+}
+
+# crossing_record_remove: remove the record, checked first as the reader
+# checks it, durably.
+crossing_record_remove() {
+    if ! crossing_absent "$CROSS_RECORD"; then
+        crossing_record_ok >/dev/null || return 1
+    fi
+    state_remove "$CROSS_RECORD"
+}
+
+# crossing_field <field>: the value of a record line.
+crossing_field() {
+    sed -n "s/^$1 //p" "$CROSS_RECORD" 2>/dev/null | head -n 1
+}
+
+# CROSS_PY_BODY: the parser the record is rewritten through. A record body
+# (with or without one final newline) is valid when its first line is
+# exactly "captua-crossing 6" and every
+# other line is "<field> <value>", each field at most once, from the
+# bridge's fields (step root rootid new newid pre old target flag service)
+# and this script's dump; step is one of the steps this script or the
+# bridge writes; root, rootid, new, newid, pre, old, target and flag are
+# all there, new is <root>.new, pre is <root>.pre-merge, both identities
+# are UUID:inode:generation, flag is crossing; a dump is an absolute path.
+#   check <body>                   0 when <body> is valid
+#   phase <path> <step> [<dump>]   <path>'s body, read and found valid, with
+#                                  step set to <step> and, with <dump>, the
+#                                  dump line set; printed only when the new
+#                                  body is valid too. Fields keep the
+#                                  bridge's order, the dump line last.
+CROSS_PY_BODY='
+import re, sys
+FIELDS = ["step", "root", "rootid", "new", "newid", "pre", "old", "target", "flag", "service", "dump"]
+STEPS = {"building", "copying", "exchanging", "renaming", "discarding", "discarded",
+         "crossed", "installing", "migrating", "starting", "checkpointed"}
+ID = re.compile(r"[^:\s]+:[0-9]+:[0-9]+\Z")
+def parse(text):
+    # One final newline is optional: the bridge writes its record without
+    # one (its body passes through a command substitution), and this
+    # script writes one.
+    if text.endswith("\n"):
+        text = text[:-1]
+    lines = text.split("\n")
+    if lines[0] != "captua-crossing 6":
+        raise ValueError("its first line is not captua-crossing 6")
+    order, values = [], {}
+    for line in lines[1:]:
+        key, sep, value = line.partition(" ")
+        if not sep or key not in FIELDS or key in values or not value or "\r" in value:
+            raise ValueError("a line is not a known field with a value: %r" % line)
+        order.append(key)
+        values[key] = value
+    for key in ("step", "root", "rootid", "new", "newid", "pre", "old", "target", "flag"):
+        if key not in values:
+            raise ValueError("the field %s is missing" % key)
+    if values["step"] not in STEPS:
+        raise ValueError("the step %r is not one this script knows" % values["step"])
+    if values["new"] != values["root"] + ".new" or values["pre"] != values["root"] + ".pre-merge":
+        raise ValueError("its new or pre path is not the root'"'"'s")
+    if not ID.match(values["rootid"]) or not ID.match(values["newid"]):
+        raise ValueError("an identity is not a UUID:inode:generation")
+    if values["flag"] != "crossing":
+        raise ValueError("its flag is not crossing")
+    if "dump" in values and not values["dump"].startswith("/"):
+        raise ValueError("its dump is not an absolute path")
+    return order, values
+def render(order, values):
+    keys = [k for k in order if k != "dump"] + (["dump"] if "dump" in values else [])
+    return "captua-crossing 6\n" + "".join("%s %s\n" % (k, values[k]) for k in keys)
+try:
+    if sys.argv[1] == "check":
+        parse(sys.argv[2])
+    elif sys.argv[1] == "phase":
+        with open(sys.argv[2], encoding="utf-8") as f:
+            order, values = parse(f.read())
+        values["step"] = sys.argv[3]
+        if len(sys.argv) > 4 and sys.argv[4]:
+            values["dump"] = sys.argv[4]
+            if "dump" not in order:
+                order.append("dump")
+        body = render(order, values)
+        parse(body)
+        sys.stdout.write(body)
+    else:
+        sys.exit("unknown operation")
+except (OSError, ValueError, UnicodeError) as e:
+    sys.exit(str(e))
+'
+
+# crossing_set_phase <step> [dump]: the record at <step>, durably. The new
+# body is built only from the record's own fields, read and validated
+# (CROSS_PY_BODY phase), with step set to <step> and, with <dump>, the dump
+# line set; it is checked again as a variable (CROSS_PY_BODY check) before
+# it is written. Any read, parse or check that fails writes nothing and
+# returns non-zero, so the step it guards does not begin.
+# (Test only: with CAPTUA_TEST_DURABLE_LOG set, "phase <step>[ dump <dump>]"
+# is appended to it after the write. With CAPTUA_UPDATE_KILL_AT=term:<step>,
+# this function sends this script SIGTERM right after the durable write of
+# <step>, before its caller's next statement.)
+CHECKPOINT_WRITE_OK=0
+crossing_set_phase() {
+    local step="$1" dump="${2:-}" body out log
+    if ! out="$(crossing_record_ok 2>&1)"; then
+        echo "✗ The crossing record cannot be rewritten: $out"
+        return 1
+    fi
+    # The body ends with a newline, which a command substitution would
+    # strip: a marker after it keeps it.
+    if ! body="$(python3 -c "$CROSS_PY_BODY" phase "$CROSS_RECORD" "$step" "$dump" 2>&1 && printf x)"; then
+        echo "✗ The crossing record $CROSS_RECORD cannot be read and rewritten at step"
+        echo "  $step: ${body%x}. It is left as it is."
+        return 1
+    fi
+    body="${body%x}"
+    if ! out="$(python3 -c "$CROSS_PY_BODY" check "$body" 2>&1)"; then
+        echo "✗ The record built for step $step is not valid ($out); nothing is written."
+        return 1
+    fi
+    if ! state_write 600 "$CROSS_RECORD" "$body"; then
+        echo "✗ Could not write the crossing record $CROSS_RECORD at step $step."
+        return 1
+    fi
+    [ "$step" != checkpointed ] || CHECKPOINT_WRITE_OK=1
+    log="$(captua_env TEST_DURABLE_LOG)"
+    [ -z "$log" ] || printf 'phase %s%s\n' "$step" "${2:+ dump $2}" >> "$log"
+    if [ "$KILL_AT" = "term:$step" ]; then
+        kill -TERM $$
+    fi
+    return 0
+}
+
+# crossing_refuse <line>...: print the lines and end the run, changing
+# nothing.
+crossing_refuse() {
+    local line
+    for line in "$@"; do echo "$line"; done
+    echo "  Nothing has been changed; the crossing record ($CROSS_RECORD) is kept."
+    exit 1
+}
+
+# crossing_unresolved <step>: the refusal for a record at migrating or
+# starting (see the rule above).
+crossing_unresolved() {
+    echo "✗ The install of the crossed checkout ($CROSS_TARGET) stopped before its"
+    echo "  success checkpoint (step: $1), so this update will not run."
+    if [ "$1" = migrating ]; then
+        echo "  The migration had begun: the database may be migrated or partly migrated."
+    else
+        echo "  The new version was started, or was about to be, and may have saved data."
+    fi
+    echo "  The backup taken with the backend stopped, before the migration, is:"
+    echo "      ${CROSS_DUMP:-(not recorded)}"
+    echo "  bound to crossed-merge: the database of $CROSS_OLD, the version before the"
+    echo "  crossing. The code is $CROSS_TARGET."
+    echo "  Nothing in this release resolves this. The ways out:"
+    echo "    • restore that backup by hand (the database only; the code stays on"
+    echo "      $CROSS_TARGET), then install again;"
+    echo "    • the next release's rollback to the previous checkout, kept at"
+    echo "      $CROSS_PRE_DIR."
+    echo "  Nothing has been changed; the crossing record ($CROSS_RECORD) is kept."
+    exit 1
+}
+
+# crossing_check: the rules above, up to the choice between an ordinary
+# update and a crossed install (CROSSED=1). Every other outcome ends the run.
+crossing_check() {
+    local out step deployed sentinel img
+    crossing_absent "$CROSS_RECORD" && return 0
+    if ! out="$(crossing_record_ok 2>&1)"; then
+        crossing_refuse "✗ The crossing record cannot be used: $out"
+    fi
+    if [ "$(head -n 1 "$CROSS_RECORD" 2>/dev/null)" != "captua-crossing 6" ]; then
+        crossing_refuse "✗ $CROSS_RECORD is a crossing record this script cannot use: its first" \
+            "  line is not 'captua-crossing 6'. See: sudo cat $CROSS_RECORD"
+    fi
+    CROSS_ROOT="$(crossing_field root)"
+    CROSS_ROOT_ID="$(crossing_field rootid)"
+    CROSS_NEW="$(crossing_field new)"
+    CROSS_NEW_ID="$(crossing_field newid)"
+    CROSS_PRE_DIR="$(crossing_field pre)"
+    CROSS_OLD="$(crossing_field old)"
+    CROSS_TARGET="$(crossing_field target)"
+    CROSS_FLAG="$(crossing_field flag)"
+    CROSS_DUMP="$(crossing_field dump)"
+    step="$(crossing_field step)"
+    if [ "$RESOLVE_FORWARD" -eq 1 ]; then
+        crossing_refuse "✗ --resolve-forward does not apply while a crossing record exists" \
+            "  ($CROSS_RECORD, step: $step)."
+    fi
+    case "$step" in
+        crossed|installing|migrating|starting|checkpointed) ;;
+        building|copying|exchanging|renaming|discarding|discarded)
+            crossing_refuse "✗ An update that crosses this unit to the merged layout was stopped" \
+                "  part-way (step: $step), so this update will not run. The bridge's" \
+                "  update.sh, in the previous checkout, settles it:" \
+                "      sudo ${CROSS_PRE_DIR:-$PROJECT_ROOT.pre-merge}/scripts/update.sh" ;;
+        *)
+            crossing_refuse "✗ $CROSS_RECORD names a step this script does not know ('$step')." ;;
+    esac
+    if [ -z "$CROSS_ROOT" ] || [ "$CROSS_ROOT" != "$(crossing_physical "$PROJECT_ROOT")" ] \
+            || [ -L "$PROJECT_ROOT" ] \
+            || [ "$CROSS_NEW" != "$CROSS_ROOT.new" ] || [ "$CROSS_PRE_DIR" != "$CROSS_ROOT.pre-merge" ] \
+            || [ -z "$CROSS_OLD" ] || [ -z "$CROSS_TARGET" ] \
+            || ! crossing_id_wellformed "$CROSS_ROOT_ID" || ! crossing_id_wellformed "$CROSS_NEW_ID"; then
+        crossing_refuse "✗ $CROSS_RECORD is a crossing record this script cannot use for" \
+            "  $PROJECT_ROOT: its root, new or pre paths are not this checkout's, or an" \
+            "  identity is empty or not a UUID:inode:generation (step: $step). See:" \
+            "      sudo cat $CROSS_RECORD"
+    fi
+    crossing_id_is "$CROSS_ROOT" "$CROSS_NEW_ID" \
+        || crossing_refuse "✗ $CROSS_ROOT is not the new checkout the crossing made (its identity" \
+            "  is $(crossing_id "$CROSS_ROOT" || echo unreadable), the record says $CROSS_NEW_ID; step: $step)."
+    [ "$(crossing_head "$CROSS_ROOT")" = "$CROSS_TARGET" ] \
+        || crossing_refuse "✗ $CROSS_ROOT is not at the crossing's target $CROSS_TARGET (HEAD is" \
+            "  $(crossing_head "$CROSS_ROOT" | grep . || echo unreadable); step: $step)."
+    crossing_absent "$CROSS_NEW" \
+        || crossing_refuse "✗ $CROSS_NEW exists, and a completed crossing leaves none (step: $step)."
+    crossing_id_is "$CROSS_PRE_DIR" "$CROSS_ROOT_ID" \
+        || crossing_refuse "✗ $CROSS_PRE_DIR is not the previous checkout the crossing kept: it is" \
+            "  missing, not a real directory, or its identity is not $CROSS_ROOT_ID (step: $step)."
+    [ "$(crossing_head "$CROSS_PRE_DIR")" = "$CROSS_OLD" ] \
+        || crossing_refuse "✗ $CROSS_PRE_DIR is not at the previous commit $CROSS_OLD (HEAD is" \
+            "  $(crossing_head "$CROSS_PRE_DIR" | grep . || echo unreadable); step: $step)."
+    [ "$CROSS_FLAG" = crossing ] \
+        || crossing_refuse "✗ The crossing record does not say the crossing set the start flag" \
+            "  (flag: ${CROSS_FLAG:-none}; step: $step)."
+    case "$step" in
+        migrating|starting) crossing_unresolved "$step" ;;
+        checkpointed)
+            deployed="$(tr -d '[:space:]' < "$LAST_DEPLOYED_SHA_FILE" 2>/dev/null || true)"
+            sentinel="$(tr -d '[:space:]' < "$SHA_FILE" 2>/dev/null || true)"
+            # The checkpoint counts only once it is durable: the record
+            # synced, with its directory, before anything is finished.
+            if ! state_sync "$CROSS_RECORD"; then
+                crossing_refuse "✗ The crossing record is at step: checkpointed, but it" \
+                    "  could not be made durable (the fsync of $CROSS_RECORD or its" \
+                    "  directory failed), so the checkpoint is not trusted. The previous" \
+                    "  checkout is kept at $CROSS_PRE_DIR."
+            fi
+            if [ "$deployed" = "$CROSS_TARGET" ] && crossing_absent "$UNRESOLVED_FLAG" \
+                    && [ "$sentinel" = crossed-merge ] && backend_healthy; then
+                echo "→ The install of $CROSS_TARGET stopped after its checkpoint (step: checkpointed):"
+                echo "  it answered /health and was recorded as deployed. Recording its frontend"
+                echo "  image, then removing the crossing record..."
+                # Every record the success path writes, before the crossing
+                # record goes: last-deployed-frontend naming the running
+                # image. The record is removed only once it does: an image
+                # that cannot be read (a failed lookup, or no frontend
+                # container: dtk can answer /health with the frontend
+                # container gone, since check-stack-health.sh checks it at
+                # startup only) stops the run with the crossing record kept,
+                # and a later run completes it.
+                img="$(frontend_image_id || true)"
+                if [ -z "$img" ]; then
+                    echo "✗ The running frontend image could not be read, so it cannot be"
+                    echo "  recorded in $LAST_DEPLOYED_FRONTEND_FILE. The unit runs $CROSS_TARGET;"
+                    echo "  the crossing record is kept. Check the frontend container"
+                    echo "  (docker compose ps), then run this again."
+                    exit 1
+                fi
+                if ! state_write 644 "$LAST_DEPLOYED_FRONTEND_FILE" "sha: $CROSS_TARGET"$'\n'"image: $img"$'\n'; then
+                    echo "✗ Could not write $LAST_DEPLOYED_FRONTEND_FILE. The unit runs"
+                    echo "  $CROSS_TARGET; the crossing record is kept. Run this again."
+                    exit 1
+                fi
+                if ! crossing_record_remove; then
+                    echo "✗ Could not remove $CROSS_RECORD. The unit runs $CROSS_TARGET; run this"
+                    echo "  again."
+                    exit 1
+                fi
+                echo "  ✓ Done. The unit runs $CROSS_TARGET; the previous checkout is kept at"
+                echo "    $CROSS_PRE_DIR."
+                exit 0
+            fi
+            crossing_refuse "✗ The crossing record is at step: checkpointed, but the install is not" \
+                "  in the state a checkpoint leaves: last-deployed-SHA ${deployed:-none} (the target is" \
+                "  $CROSS_TARGET), the start flag $(crossing_absent "$UNRESOLVED_FLAG" && echo absent || echo present)," \
+                "  pre-update-SHA ${sentinel:-none}, the backend $(backend_healthy && echo healthy || echo 'not healthy')." \
+                "  The previous checkout is kept at $CROSS_PRE_DIR." ;;
+    esac
+    # crossed or installing: the install runs, from the start.
+    if [ -e "$UNRESOLVED_FILE" ] || [ -L "$UNRESOLVED_FILE" ]; then
+        echo "✗ $UNRESOLVED_FILE exists beside the crossing record (step: $step), so this"
+        echo "  update will not run. It recorded:"
+        sed -e '/^rollback-command:/d' -e 's/^/      /' "$UNRESOLVED_FILE" 2>/dev/null || echo "      (the record could not be read)"
+        echo "  The crossed install writes no such record; it is not this install's."
+        echo "  The previous checkout, before the merge, is kept at $CROSS_PRE_DIR."
+        echo "  Nothing has been changed; the crossing record ($CROSS_RECORD) is kept."
+        exit 1
+    fi
+    if crossing_absent "$UNRESOLVED_FLAG"; then
+        crossing_refuse "✗ The crossing record is at step: $step, but the start flag" \
+            "  ($UNRESOLVED_FLAG) is missing."
+    fi
+    CROSSED=1
+}
+crossing_check
 
 # An earlier update was left unresolved (see UNRESOLVED_FILE). Refuse before
 # anything is fetched, built, stopped or written. The record's kinds:
@@ -348,30 +1038,9 @@ record_field() {
     sed -n "s/^$1: //p" "$UNRESOLVED_FILE" 2>/dev/null | head -n 1
 }
 UNRESOLVED_KIND=""
-# A crossing record in the same directory that says the crossing set the
-# flag accounts for it: a crossing sets it before its exchange and keeps it
-# until the install; crossing_settle, below, checks the record and deals
-# with both.
-# The record is checked (lstat: a real 0700 directory and a regular 0600
-# file, both this user's) before anything reads it: a fifo or a symlink
-# there would block a read, or read something else.
-if ! { [ -e "$UNRESOLVED_FILE" ] || [ -L "$UNRESOLVED_FILE" ]; } && [ -e "$UNRESOLVED_FLAG" ] \
-        && { [ -e "$UNRESOLVED_FLAG_DIR/crossing" ] || [ -L "$UNRESOLVED_FLAG_DIR/crossing" ]; } \
-        && ! python3 -c 'import os, stat, sys
-d, f = os.path.dirname(sys.argv[1]), sys.argv[1]
-st, sf = os.lstat(d), os.lstat(f)
-ok = (stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) == 0o700
-      and stat.S_ISREG(sf.st_mode) and sf.st_uid == os.geteuid() and stat.S_IMODE(sf.st_mode) == 0o600)
-sys.exit(0 if ok else 1)' "$UNRESOLVED_FLAG_DIR/crossing" 2>/dev/null; then
-    echo "✗ $UNRESOLVED_FLAG exists, and $UNRESOLVED_FLAG_DIR/crossing is not a crossing"
-    echo "  record this script can read (it must be a regular file, this user's, mode"
-    echo "  0600, in a 0700 directory: not a symlink, a fifo or anything else). This"
-    echo "  update will not run. Look at both, then remove what does not belong:"
-    echo "      sudo ls -la $UNRESOLVED_FLAG_DIR"
-    exit 1
-fi
-if ! { [ -e "$UNRESOLVED_FILE" ] || [ -L "$UNRESOLVED_FILE" ]; } && [ -e "$UNRESOLVED_FLAG" ] \
-        && ! grep -qx 'flag crossing' "$UNRESOLVED_FLAG_DIR/crossing" 2>/dev/null; then
+# A crossed install (crossing_check, above) owns the flag: the crossing set
+# it, and no record goes with it.
+if [ "$CROSSED" -ne 1 ] && ! { [ -e "$UNRESOLVED_FILE" ] || [ -L "$UNRESOLVED_FILE" ]; } && [ -e "$UNRESOLVED_FLAG" ]; then
     echo "✗ $UNRESOLVED_FLAG exists without its record, so this update will not run."
     echo "  An earlier update or rollback could not write $UNRESOLVED_FILE, or it"
     echo "  was removed by hand. While the flag exists systemd does not start dtk."
@@ -405,10 +1074,9 @@ if [ -n "$UNRESOLVED_KIND" ] && [ "$RESOLVE_FORWARD" -ne 1 ]; then
         echo "  was left stopped. It recorded, in $UNRESOLVED_FILE:"
     elif [ "$UNRESOLVED_KIND" = migrated-not-restored ]; then
         echo "  That update failed after its migration began (or was cut off during"
-        echo "  it), and the code was not moved back, or only part-way: code-commit"
-        echo "  below is where the superproject is, and a submodule may be off its"
-        echo "  pin. The database may be migrated or partly migrated. The unit was"
-        echo "  left stopped. It recorded, in $UNRESOLVED_FILE:"
+        echo "  it), and the code was not moved back: code-commit below is where the"
+        echo "  checkout is. The database may be migrated or partly migrated. The unit"
+        echo "  was left stopped. It recorded, in $UNRESOLVED_FILE:"
     else
         echo "  That update started the new version and then failed: the code is the"
         echo "  new version's, and the database is migrated for it."
@@ -497,27 +1165,6 @@ DB_STARTED_BY_US=0
 # message must not then say "nothing changed" — same standard as NEH-215.
 TREE_TOUCHED=0
 MODS_DIR=""
-# The crossing (step 0b; see crossing_cross): the submodule paths that become
-# folders; how far this run has taken it (building, which includes copying,
-# then exchanging); the paths and commits its record names; and how the
-# exchange came out. A fresh attempt takes its values from
-# crossing_begin_attempt alone; crossing_settle empties them
-# (crossing_clear_attempt) once it has removed a record.
-CROSSING=""
-CROSS_PATHS=()
-CROSS_STAGE=""
-CROSS_ROOT=""
-CROSS_ROOT_ID=""
-CROSS_NEW=""
-CROSS_NEW_ID=""
-CROSS_PRE_DIR=""
-CROSS_OLD=""
-CROSS_TARGET=""
-CROSS_FLAG=""
-CROSS_RESULT=""
-CROSS_WAS_ACTIVE=0
-CROSS_SERVICE_STOPPED=0
-CROSS_SERVICE=""
 # Set the moment anything changes container state before the service stop —
 # the abort message must never claim "nothing changed" after that (NEH-215).
 STACK_TOUCHED=0
@@ -563,17 +1210,6 @@ fail_point() {
     fi
 }
 
-# Test only (see the header): SIGKILL here when DTK_UPDATE_KILL_AT names this point.
-kill_point() {
-    if [ "$KILL_AT" = "$1" ]; then
-        echo "✗ DTK_UPDATE_KILL_AT=$1: killed here on purpose (test only)."
-        kill -KILL $$
-    elif [ "$KILL_AT" = "term:$1" ]; then
-        echo "✗ DTK_UPDATE_KILL_AT=term:$1: SIGTERM here on purpose (test only)."
-        kill -TERM $$
-    fi
-}
-
 file_digest() {
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$1" 2>/dev/null | cut -d' ' -f1
@@ -582,18 +1218,15 @@ file_digest() {
     fi
 }
 
-# lock_digest_at <superproject commit>: digest of backend/pixi.lock as that
-# commit pins it, read from the backend submodule's objects; empty when the
-# pin or the file cannot be read.
+# lock_digest_at <commit>: digest of backend/pixi.lock in that commit's tree;
+# empty when the commit or the file cannot be read.
 lock_digest_at() {
-    local pin
     [ -n "$1" ] || return 1
-    pin="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse --verify --quiet "$1:backend" 2>/dev/null)" || return 1
-    run_as_repo_owner git -C "$PROJECT_ROOT/backend" cat-file -e "$pin:pixi.lock" 2>/dev/null || return 1
+    run_as_repo_owner git -C "$PROJECT_ROOT" cat-file -e "$1:backend/pixi.lock" 2>/dev/null || return 1
     if command -v sha256sum >/dev/null 2>&1; then
-        run_as_repo_owner git -C "$PROJECT_ROOT/backend" show "$pin:pixi.lock" 2>/dev/null | sha256sum | cut -d' ' -f1
+        run_as_repo_owner git -C "$PROJECT_ROOT" show "$1:backend/pixi.lock" 2>/dev/null | sha256sum | cut -d' ' -f1
     else
-        run_as_repo_owner git -C "$PROJECT_ROOT/backend" show "$pin:pixi.lock" 2>/dev/null | shasum -a 256 | cut -d' ' -f1
+        run_as_repo_owner git -C "$PROJECT_ROOT" show "$1:backend/pixi.lock" 2>/dev/null | shasum -a 256 | cut -d' ' -f1
     fi
 }
 
@@ -620,26 +1253,6 @@ frontend_image_name() {
     printf '%s' "$name"
 }
 
-# Immutable image id of the running frontend container; empty on any error.
-frontend_image_id() {
-    local cid
-    cid="$($COMPOSE ps -q frontend 2>/dev/null | head -n 1)" || return 1
-    [ -n "$cid" ] || return 1
-    docker container inspect --format '{{.Image}}' "$cid" 2>/dev/null
-}
-
-# Is the unit serving? The service active AND the backend answering /health.
-# is-active alone is not enough: a backend that refuses to start (a schema
-# not at head, assert_schema_at_head in backend app/main.py) exits and is
-# started again under Restart=on-failure, and the unit reads as active for
-# part of every attempt. ExecStartPost (check-stack-health.sh) keeps the unit
-# "activating" until the containers are up, so is-active covers the db and
-# frontend; /health covers the backend, which answers only once its startup
-# checks have passed.
-backend_healthy() {
-    systemctl is-active --quiet dtk 2>/dev/null || return 1
-    curl -fsS --max-time 5 http://127.0.0.1:8000/health 2>/dev/null | grep -q '"status": *"ok"'
-}
 
 # wait_for_health [timeout-seconds]: poll backend_healthy until it holds or
 # the timeout passes.
@@ -658,1510 +1271,42 @@ wait_for_health() {
     done
 }
 
-# gitlinks_match_head <repo-dir> [checked-out]: 0 when every submodule's
-# entry in the index equals the gitlink in HEAD's tree and, with
-# "checked-out", the commit checked out in the submodule equals it too
-# (recursively); 1 when one differs; 2 when something could not be read.
-# `git submodule status` is no substitute: it compares the submodule with the
-# index, so a gitlink staged to another commit, with the submodule on that
-# commit, reads as on its pin. `diff --cached --ignore-submodules=all` does
-# not see a staged gitlink at all.
-gitlinks_match_head() {
-    local dir="$1" mode="${2:-}" tree line sha path idx cur rc
-    tree="$(run_as_repo_owner git -C "$dir" ls-tree -r HEAD 2>/dev/null)" || return 2
-    while IFS= read -r line; do
-        [ "${line%% *}" = 160000 ] || continue
-        sha="$(printf '%s' "${line%%$'\t'*}" | awk '{print $3}')"
-        path="${line#*$'\t'}"
-        idx="$(run_as_repo_owner git -C "$dir" ls-files -s -- "$path" 2>/dev/null | awk '{print $2}')" || return 2
-        [ "$idx" = "$sha" ] || return 1
-        if [ "$mode" = checked-out ]; then
-            [ -e "$dir/$path/.git" ] || return 1
-            cur="$(run_as_repo_owner git -C "$dir/$path" rev-parse HEAD 2>/dev/null)" || return 2
-            [ "$cur" = "$sha" ] || return 1
-            rc=0
-            gitlinks_match_head "$dir/$path" checked-out || rc=$?
-            [ "$rc" -eq 0 ] || return "$rc"
-        fi
-    done <<< "$tree"
-    return 0
-}
-
 # flagged_index_entries: print "<tag> <path>" for every index entry marked
 # assume-unchanged (a lowercase tag in `git ls-files -v`) or skip-worktree
-# (S), in the superproject and in every submodule, recursively; submodule
-# paths are given from the superproject. Exit 2 when a listing failed. git
-# does not report changes to such an entry, so tracked_files_modified cannot
-# see them; rollback-update.sh refuses the same flags in its own preflight.
+# (S). Exit 2 when the listing failed. git does not report changes to such an
+# entry, so tracked_files_modified cannot see them; rollback-update.sh
+# refuses the same flags in its own preflight.
 flagged_index_entries() {
-    local super subs
-    super="$(run_as_repo_owner git -C "$PROJECT_ROOT" ls-files -v 2>/dev/null)" || return 2
-    # git's output is held first, so a failed listing fails the foreach
-    # rather than the sed that prefixes the paths; nothing is written.
-    subs="$(run_as_repo_owner git -C "$PROJECT_ROOT" submodule foreach --quiet --recursive \
-        'out="$(git ls-files -v)" || exit 1; printf "%s\n" "$out" | sed "s|^\(.\) |\1 $displaypath/|"' 2>/dev/null)" || return 2
-    printf '%s\n%s\n' "$super" "$subs" | grep '^[a-zS] '
+    local all
+    # git's output is held first, so a failed listing is not read as empty.
+    all="$(run_as_repo_owner git -C "$PROJECT_ROOT" ls-files -v 2>/dev/null)" || return 2
+    printf '%s\n' "$all" | grep '^[a-zS] '
     return 0
 }
 
-# Tracked files modified anywhere in the checkout? 0 clean, 1 modified,
-# anything else a read that failed (treated as modified). Superproject files
-# with submodules ignored, then each submodule's own files: a submodule that is
-# merely on a different commit is what an interrupted update leaves, and the
-# restore moves it; a modified file inside it is someone's work, and the
-# restore will not discard it. The same refusal rollback-update.sh makes.
+# Tracked files modified in the checkout? 0 clean, 1 modified, anything else
+# a read that failed (treated as modified). A modified file is someone's
+# work, and the restore will not discard it. The same refusal
+# rollback-update.sh makes.
 tracked_files_modified() {
-    local rc=0 subs sub
+    local rc=0
     # Working tree against HEAD, then the index against HEAD: `diff HEAD`
     # alone misses a change that is staged and then undone in the file.
-    run_as_repo_owner git -C "$PROJECT_ROOT" diff HEAD --quiet --ignore-submodules=all 2>/dev/null || rc=$?
+    run_as_repo_owner git -C "$PROJECT_ROOT" diff HEAD --quiet 2>/dev/null || rc=$?
     [ "$rc" -eq 0 ] || return "$rc"
-    run_as_repo_owner git -C "$PROJECT_ROOT" diff --cached HEAD --quiet --ignore-submodules=all 2>/dev/null || rc=$?
-    [ "$rc" -eq 0 ] || return "$rc"
-    # A gitlink staged to a commit other than HEAD's is a staged change as
-    # well, which the line above does not see.
-    gitlinks_match_head "$PROJECT_ROOT" || return $?
-    subs="$(run_as_repo_owner git -C "$PROJECT_ROOT" submodule foreach --quiet --recursive 'printf "%s\n" "$displaypath"' 2>/dev/null)" || return 2
-    for sub in $subs; do
-        run_as_repo_owner git -C "$PROJECT_ROOT/$sub" diff HEAD --quiet 2>/dev/null || rc=$?
-        [ "$rc" -eq 0 ] || return "$rc"
-        run_as_repo_owner git -C "$PROJECT_ROOT/$sub" diff --cached HEAD --quiet 2>/dev/null || rc=$?
-        [ "$rc" -eq 0 ] || return "$rc"
-    done
-    return 0
-}
-
-# ---------------------------------------------------------------------------
-# The crossing: an update whose new code holds the frontend and backend
-# submodules as folders of the superproject (detected in step 0b).
-#
-# At every instant the checkout root ($PROJECT_ROOT, /home/pi/dtk on a unit)
-# is a complete checkout, the old one or the new one; the old checkout is
-# not changed until the exchange; every state a stop can leave is named by
-# which directories exist and their markers, and the next run finishes it or
-# undoes it.
-#
-# Threat model. On a unit pi is root-equivalent (sudoers: `(ALL) NOPASSWD:
-# ALL`), so the crossing does not defend against a process running as pi
-# that races it, for instance by swapping a path inside <root>.new between a
-# check and a write while the copy runs. It defends against runs stopped at
-# any point (a signal, SIGKILL, a power cut), stale state, directories made
-# by hand, and unusual configuration; and it checks, cheaply, that its record
-# and the directory holding it are root's alone.
-#
-# What the crossing carries from the old checkout is a closed list:
-#   .env            at the root: the unit's settings
-#   backend/.pixi   the backend's environment
-# copied (no file shared, modes and owners kept, symlinks recreated), with
-# Python's caches (__pycache__ directories, *.pyc files) left out anywhere:
-# Python writes them again. Nothing writes these two while the unit runs (the
-# backend reads them), so no writer has to be stopped and the service keeps
-# running during the copy. One more untracked path is accepted and not
-# carried: wiki, the retired wiki submodule's checkout, which stays as it is
-# in the previous checkout (crossing_retired_wiki says when, and why that is
-# safe). Every other untracked or ignored path in the checkout or its
-# submodules refuses the crossing, named, before anything is written, and
-# again each time the copy lists them: data belongs outside the checkout
-# (/var/lib/dtk by default).
-#
-# Immediately before the exchange step the crossing stops the service, only
-# so that the running backend cannot import code from the new tree once it
-# is at the root (its module paths name <root>/backend); the copy does not
-# depend on that stop. A stop that fails means no exchange. After the
-# exchange the service stays down, kept there by the flag.
-#
-# Before the exchange the crossing sets the unresolved-deployment flag
-# (set_unresolved_flag: /etc/dtk/unresolved-deployment and the dtk.service
-# drop-in that makes it a start condition), so that neither a restart nor a
-# reboot starts the exchanged checkout before its install has run. A
-# completed crossing leaves the flag set and its record at crossed; the
-# install clears both. When the
-# exchange did not happen, the discard clears the flag the crossing set (the
-# record says so); a refusal or discard before the exchange step never
-# touches it.
-#
-# The new checkout is built beside the old one, in <root>.new: a local clone
-# of the target commit from the old checkout's own .git (objects hardlinked,
-# no network), with the old checkout's origin and branch configuration. The
-# carried files (.env, backend/.pixi; the list above) are copied into it. Then the two
-# directories are exchanged in one rename(2), and the old checkout, now at
-# <root>.new, is renamed <root>.pre-merge, where it is kept for rolling back.
-# Nothing writes into the old checkout: git only reads it, and the copies
-# share no file with it.
-#
-# The state is one record, CROSS_RECORD, outside both checkouts: /etc/dtk
-# must be a real directory owned by the user this script runs as (root on a
-# unit) with mode 0700, and the record a regular file of that owner with
-# mode 0600; anything else is refused, and no symlink is followed. Nothing
-# inside either checkout says anything about the crossing. The record names
-# the checkout root by its physical path and by the identity it had when
-# the crossing began, <root>.new by its path and by the identity its mkdir
-# gave it (an identity is the filesystem's UUID and the inode number,
-# crossing_id), <root>.pre-merge, the old HEAD, the target and the step.
-# A directory is removed or moved only when it is a real directory (lstat)
-# at the recorded path with the recorded identity; anything else at the path
-# is left alone and the run refuses. The record is written before each step
-# begins (a fresh temporary file in /etc/dtk, fsynced, renamed over the
-# record, then the directory fsynced), and each step names what may exist:
-#   building    <root>.new may exist: this procedure's once the record holds
-#               its identity (written right after the mkdir), a clone in
-#               progress. Without an identity, only a missing <root>.new is
-#               a state this script resolves.
-#   copying     <root>.new is the verified clone; the ignored and untracked
-#               files are being copied into it.
-#   exchanging  <root>.new is complete and on disk; the exchange may or may
-#               not have happened. The identities and HEADs decide: <root>
-#               with <root>.new's identity at the target, and <root>.new with
-#               the old root's identity at the old commit, is exchanged; the
-#               two at their own identities is not.
-#   renaming    exchanged and on disk; the old checkout is being renamed
-#               <root>.pre-merge.
-#   crossed     done: the new checkout at the root, the old one at
-#               <root>.pre-merge, the start flag the crossing set in place.
-#               The record stays until the install (the new code's
-#               update.sh) clears the flag and removes it; this script,
-#               meeting it, says the install is due and changes nothing
-#               (exit 3).
-#   discarding  <root>.new, this procedure's, is being removed.
-#   discarded   <root>.new is removed and the flag cleared, and the service
-#               the crossing stopped could not be started again: the next
-#               run tries again, and removes the record once it is active.
-# The record's `service stopped` line, written just before the crossing
-# stops a running service, makes any discard (in that run or a later one)
-# start the service again, on the conditions crossing_restart_if_stopped
-# checks, before the record is removed.
-# crossing_settle, at the start of every run, validates the whole state the
-# record names before it renames or removes anything, then finishes or
-# undoes it: building, copying and an exchange that did not happen are
-# discarded; an exchange that happened is finished, to crossed; a discard
-# resumes; crossed stops the run (the install is due). With no record there
-# is no crossing state, whatever directories exist: a
-# <root>.new with no record is not this procedure's, is never touched, and a
-# crossing refuses while it is there.
-# ---------------------------------------------------------------------------
-CROSS_RECORD="$UNRESOLVED_FLAG_DIR/crossing"
-
-# crossing_physical <dir>: <dir>'s path with every symlink resolved.
-crossing_physical() {
-    ( cd "$1" 2>/dev/null && pwd -P ) || true
-}
-
-# crossing_id <path>: "<filesystem UUID>:<st_ino>:<generation>" when <path>
-# is a real
-# directory (lstat: a symlink is not one) on a filesystem with a UUID; empty
-# otherwise, with a non-zero status (and nothing printed) for one mounted on its own (findmnt's mount point is
-# not its parent's), or one whose inode generation cannot be read. The
-# generation (FS_IOC_GETVERSION, which ext4 keeps per inode and changes when
-# an inode number is used again) tells a directory from another that was
-# later given the same inode number. (Test only: CROSS_GEN_READER=fake, set
-# by the suite, reads generations from FAKE_GENERATIONS, and fails for the
-# path FAKE_GEN_FAIL names.) Not st_dev: a device's number can change across a
-# reboot (a USB disk found as sdb instead of sda); its filesystem's UUID and
-# an inode's number do not.
-CROSS_GEN_READER="ioctl"
-crossing_id() {
-    local ino uuid
-    ino="$(CROSS_GEN_READER="$CROSS_GEN_READER" python3 -c 'import ctypes, fcntl, os, stat, struct, sys
-path = sys.argv[1]
-try:
-    st = os.lstat(path)
-except OSError:
-    sys.exit(0)
-if not stat.S_ISDIR(st.st_mode):
-    sys.exit(0)
-if os.environ.get("CROSS_GEN_READER") == "fake":
-    # Test only: the suite gives generations by path.
-    gen = 1
-    if os.environ.get("FAKE_GEN_FAIL") and os.path.realpath(os.environ["FAKE_GEN_FAIL"]) == os.path.realpath(path):
-        sys.exit(0)
-    for pair in os.environ.get("FAKE_GENERATIONS", "").split(";"):
-        p, _, g = pair.rpartition("=")
-        if p and p == os.path.realpath(path):
-            gen = int(g)
-else:
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
-        sys.exit(0)
-    try:
-        size = ctypes.sizeof(ctypes.c_long)
-        FS_IOC_GETVERSION = (2 << 30) | (size << 16) | (ord("v") << 8) | 1
-        buf = fcntl.ioctl(fd, FS_IOC_GETVERSION, bytes(size))
-        st2 = os.fstat(fd)
-    except OSError:
-        sys.exit(0)
-    finally:
-        os.close(fd)
-    if st2.st_ino != st.st_ino:
-        sys.exit(0)
-    gen = struct.unpack("I", buf[:4])[0]
-print("%d:%d" % (st.st_ino, gen))' "$1")"
-    [ -n "$ino" ] || return 1
-    uuid="$(findmnt -n -o UUID -T "$1" 2>/dev/null || true)"
-    [ -n "$uuid" ] || return 1
-    # And on the filesystem mounted where its parent is, now: a copy of the
-    # filesystem (the same UUID and inodes) mounted at the path is not it.
-    [ "$(findmnt -n -o TARGET -T "$1" 2>/dev/null)" = "$(findmnt -n -o TARGET -T "$(dirname "$1")" 2>/dev/null)" ] || return 1
-    crossing_id_wellformed "$uuid:$ino" || return 1
-    echo "$uuid:$ino"
-}
-
-# crossing_id_wellformed <id>: <id> has the three parts of an identity, a
-# UUID, an inode number and a generation; empty is not one.
-crossing_id_wellformed() {
-    printf '%s\n' "$1" | grep -Eqx '[^:[:space:]]+:[0-9]+:[0-9]+'
-}
-
-# crossing_id_is <path> <id>: <path> has exactly identity <id>. Both sides
-# must be read and well formed: an identity that cannot be read, or an empty
-# recorded one, never matches, not even another empty one.
-crossing_id_is() {
-    local id
-    crossing_id_wellformed "$2" || return 1
-    id="$(crossing_id "$1")" || return 1
-    [ "$id" = "$2" ]
-}
-
-# crossing_absent <path>: nothing at all is at <path>, not even a symlink.
-crossing_absent() {
-    [ ! -e "$1" ] && [ ! -L "$1" ]
-}
-
-# crossing_head <dir>: the HEAD of the repository whose .git is <dir>/.git
-# (never one found further up); empty when there is none.
-crossing_head() {
-    [ -d "$1/.git" ] && [ ! -L "$1/.git" ] || return 0
-    run_as_repo_owner git --git-dir="$1/.git" rev-parse --verify --quiet HEAD 2>/dev/null || true
-}
-
-# crossing_sync: flush the filesystems to disk (`sync -f` is GNU-only), so
-# that nothing the record goes on to say has happened is lost to a power
-# cut. Its status is checked at every call.
-crossing_sync() {
-    python3 -c 'import os; os.sync()' || { echo "✗ Could not flush the filesystems to disk."; return 1; }
-}
-
-# The record's directory and file, checked with lstat: a real directory
-# owned by the user this script runs as, mode 0700; a regular file of that
-# owner, mode 0600. crossing_record_dir_ok makes the directory, 0700, when
-# it is missing.
-CROSS_PY_CHECK='
-import os, stat, sys
-def dir_ok(d, make):
-    if make and not os.path.lexists(d):
-        os.mkdir(d, 0o700)
-        os.chmod(d, 0o700)
-    st = os.lstat(d)
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o700:
-        sys.exit("%s must be a directory (not a symlink) owned by uid %d with mode 0700" % (d, os.geteuid()))
-def file_ok(f):
-    st = os.lstat(f)
-    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o600:
-        sys.exit("%s must be a regular file (not a symlink) owned by uid %d with mode 0600" % (f, os.geteuid()))
-'
-crossing_record_ok() {
-    python3 -c "$CROSS_PY_CHECK"'
-dir_ok(os.path.dirname(sys.argv[1]), False)
-file_ok(sys.argv[1])' "$CROSS_RECORD"
-}
-
-# crossing_record <step>: write the record at <step> from the CROSS_*
-# variables, durably: a fresh temporary file in the record's directory
-# (created exclusively, 0600), fsynced, renamed over the record, then the
-# directory fsynced. crossing_record_remove removes it the same way.
-crossing_record() {
-    python3 -c "$CROSS_PY_CHECK"'
-path, body = sys.argv[1], sys.argv[2]
-d = os.path.dirname(path)
-dir_ok(d, True)
-if os.path.lexists(path):
-    file_ok(path)
-tmp = path + ".tmp"
-if os.path.lexists(tmp):
-    os.unlink(tmp)
-fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-try:
-    os.fchmod(fd, 0o600)
-    os.write(fd, body.encode())
-    os.fsync(fd)
-finally:
-    os.close(fd)
-os.rename(tmp, path)
-dfd = os.open(d, os.O_RDONLY)
-os.fsync(dfd)
-os.close(dfd)
-' "$CROSS_RECORD" "$(printf 'captua-crossing 6\nstep %s\nroot %s\nrootid %s\nnew %s\nnewid %s\npre %s\nold %s\ntarget %s\nflag %s\nservice %s\n' \
-        "$1" "$CROSS_ROOT" "$CROSS_ROOT_ID" "$CROSS_NEW" "$CROSS_NEW_ID" "$CROSS_PRE_DIR" "$CROSS_OLD" "$CROSS_TARGET" "${CROSS_FLAG:-none}" "${CROSS_SERVICE:-untouched}")"
-}
-crossing_record_remove() {
-    python3 -c "$CROSS_PY_CHECK"'
-path = sys.argv[1]
-dir_ok(os.path.dirname(path), False)
-if os.path.lexists(path):
-    file_ok(path)
-    os.unlink(path)
-dfd = os.open(os.path.dirname(path), os.O_RDONLY)
-os.fsync(dfd)
-os.close(dfd)
-' "$CROSS_RECORD"
-}
-
-# crossing_field <field>: the value of a record line.
-crossing_field() {
-    sed -n "s/^$1 //p" "$CROSS_RECORD" 2>/dev/null | head -n 1
-}
-
-# crossing_discard: remove <root>.new, as a step of its own, so that a stop
-# in the middle of the removal resumes at the next run; make the removal
-# durable; then remove the record. Only a real directory at the recorded
-# path with the recorded identity is removed; rm does not follow symlinks
-# below it. 1, with the record kept, when something else is at the path.
-crossing_discard() {
-    local id
-    # A crossing stopped before its mkdir has no newid and no .new. Its record
-    # (at building, the one step with an empty newid) is removed directly,
-    # without discarding: neither the start guard nor the service has been
-    # touched before the stop, so neither has anything to undo.
-    if [ -z "$CROSS_NEW_ID" ] && crossing_absent "$CROSS_NEW" \
-            && crossing_id_is "$CROSS_ROOT" "$CROSS_ROOT_ID" && [ "$(crossing_head "$CROSS_ROOT")" = "$CROSS_OLD" ] \
-            && [ "${CROSS_FLAG:-none}" = none ] && [ "${CROSS_SERVICE:-untouched}" = untouched ]; then
-        crossing_sync || return 1
-        kill_point cross-discard-synced
-        crossing_record_remove
-        return
-    fi
-    # Every other discard has a .new this script made and recorded: with no
-    # newid, a .new present is refused below as not this script's, and with
-    # none present the record is refused here.
-    if ! crossing_id_wellformed "$CROSS_NEW_ID" && crossing_absent "$CROSS_NEW"; then
-        echo "✗ The crossing record ($CROSS_RECORD) names no identity for $CROSS_NEW,"
-        echo "  and $CROSS_ROOT or the record is not as a crossing stopped before its"
-        echo "  mkdir leaves them. Nothing has been changed; the record is kept."
-        echo "  See:"
-        echo "      sudo cat $CROSS_RECORD"
-        return 1
-    fi
-    if ! crossing_absent "$CROSS_NEW"; then
-        id="$(crossing_id "$CROSS_NEW" || true)"
-        if ! crossing_id_is "$CROSS_NEW" "$CROSS_NEW_ID"; then
-            echo "✗ $CROSS_NEW is not the directory this script made (it is ${id:+another directory}${id:-not a directory}),"
-            echo "  so it is left as it is. The crossing record ($CROSS_RECORD) is kept."
-            echo "  Look at $CROSS_NEW, move it away, then remove the record:"
-            echo "      sudo rm $CROSS_RECORD"
-            return 1
-        fi
-    fi
-    crossing_record discarding || return 1
-    if ! crossing_absent "$CROSS_NEW"; then
-        rm -rf -- "${CROSS_NEW:?}/.git"
-        kill_point cross-discarding
-        rm -rf -- "${CROSS_NEW:?}"
-    fi
-    if ! crossing_absent "$CROSS_NEW"; then
-        echo "✗ Could not remove $CROSS_NEW; the next run of this script tries again."
-        return 1
-    fi
-    crossing_sync || return 1
-    kill_point cross-discard-synced
-    # Only reached with <root> the previous checkout: a flag this crossing
-    # set goes before the record that says so.
-    if [ "$CROSS_FLAG" = crossing ]; then
-        rm -f "$UNRESOLVED_FLAG" || return 1
-        crossing_sync || return 1
-    fi
-    # A service the crossing stopped (the record says so) is started again,
-    # on the conditions crossing_restart_if_stopped checks; the record, at
-    # discarded, stays until the service is confirmed active, so that the
-    # next run tries again.
-    if [ "$CROSS_SERVICE" = stopped ]; then
-        crossing_record discarded || return 1
-        CROSS_WAS_ACTIVE=1
-        if ! crossing_restart_if_stopped; then
-            echo "✗ The service, stopped by the crossing, could not be started again. See:"
-            echo "      systemctl status dtk;  journalctl -u dtk -n 50"
-            echo "  Once whatever stops it is fixed, start it with:"
-            echo "      sudo systemctl start dtk"
-            echo "  The crossing record ($CROSS_RECORD) is kept, at discarded, until the"
-            echo "  service runs; the next run of update.sh starts it again and removes it."
-            return 1
-        fi
-    fi
-    crossing_record_remove
-}
-
-# crossing_finish: the exchange has happened. The whole state is checked
-# first: <root> is the new checkout (its identity, the target), and the old
-# checkout (the old root's identity, the old commit) is at <root>.new with
-# nothing at <root>.pre-merge, or already at <root>.pre-merge with nothing
-# at <root>.new. Only then is it renamed and the record set to crossed. 1, with
-# nothing moved and the record kept, for any other state.
-crossing_finish() {
-    local ok_root=0
-    crossing_id_is "$CROSS_ROOT" "$CROSS_NEW_ID" && [ "$(crossing_head "$CROSS_ROOT")" = "$CROSS_TARGET" ] && ok_root=1
-    if [ "$ok_root" -eq 1 ] && crossing_id_is "$CROSS_NEW" "$CROSS_ROOT_ID" \
-            && [ "$(crossing_head "$CROSS_NEW")" = "$CROSS_OLD" ] && crossing_absent "$CROSS_PRE_DIR"; then
-        run_as_repo_owner mv -- "$CROSS_NEW" "$CROSS_PRE_DIR" || return 1
-        kill_point cross-renamed
-    fi
-    if [ "$ok_root" -eq 1 ] && crossing_absent "$CROSS_NEW" \
-            && crossing_id_is "$CROSS_PRE_DIR" "$CROSS_ROOT_ID" \
-            && [ "$(crossing_head "$CROSS_PRE_DIR")" = "$CROSS_OLD" ]; then
-        crossing_sync || return 1
-        crossing_record crossed || return 1
-        kill_point cross-crossed
-        echo "  ✓ The crossing to the merged layout is complete: $CROSS_ROOT is $CROSS_TARGET,"
-        echo "    and the previous checkout ($CROSS_OLD) is kept at $CROSS_PRE_DIR."
-        return 0
-    fi
-    echo "✗ The crossing record says the checkouts were exchanged, but $CROSS_ROOT,"
-    echo "  $CROSS_NEW and $CROSS_PRE_DIR are not as it says (the new checkout at"
-    echo "  $CROSS_TARGET at the root, the previous one at $CROSS_OLD beside it). Nothing"
-    echo "  has been moved, and the record ($CROSS_RECORD) is kept. See:"
-    echo "      ls -la $(dirname "$CROSS_ROOT")"
-    return 1
-}
-
-# crossing_after_exchange: decide from the identities and HEADs whether the
-# exchange happened, whatever the exchange helper's exit status said. Sets
-# CROSS_RESULT to finished, discarded or unknown; 0 only for finished.
-crossing_after_exchange() {
-    local r n
-    r="$(crossing_head "$CROSS_ROOT")"
-    n="$(crossing_head "$CROSS_NEW")"
-    if crossing_id_is "$CROSS_ROOT" "$CROSS_NEW_ID" && [ "$r" = "$CROSS_TARGET" ] \
-            && crossing_id_is "$CROSS_NEW" "$CROSS_ROOT_ID" && [ "$n" = "$CROSS_OLD" ]; then
-        crossing_sync && crossing_record renaming || { CROSS_RESULT=unknown; return 1; }
-        if crossing_finish; then
-            CROSS_RESULT=finished
-            return 0
-        fi
-        CROSS_RESULT=unknown
-        return 1
-    fi
-    if crossing_id_is "$CROSS_ROOT" "$CROSS_ROOT_ID" && [ "$r" = "$CROSS_OLD" ] \
-            && { crossing_absent "$CROSS_NEW" || { crossing_id_is "$CROSS_NEW" "$CROSS_NEW_ID" && [ "$n" = "$CROSS_TARGET" ]; }; }; then
-        CROSS_RESULT=discarded
-        crossing_discard || CROSS_RESULT=unknown
-        return 1
-    fi
-    CROSS_RESULT=unknown
-    echo "✗ After the exchange, $CROSS_ROOT and $CROSS_NEW are neither as they were nor"
-    echo "  exchanged ($CROSS_ROOT at ${r:-nothing}, $CROSS_NEW at ${n:-nothing}). Nothing"
-    echo "  has been removed, and the record ($CROSS_RECORD) is kept."
-    return 1
-}
-
-# crossing_crossed: the record says crossed. With the whole state as it
-# says (the new checkout at the root, the previous one at .pre-merge, no
-# .new, the flag the crossing set in place), the install is due, which is
-# the new code's update.sh's to do: say so, change nothing, and return 3;
-# otherwise 1.
-crossing_crossed() {
-    if crossing_id_is "$CROSS_ROOT" "$CROSS_NEW_ID" && [ "$(crossing_head "$CROSS_ROOT")" = "$CROSS_TARGET" ] \
-            && crossing_absent "$CROSS_NEW" \
-            && crossing_id_is "$CROSS_PRE_DIR" "$CROSS_ROOT_ID" && [ "$(crossing_head "$CROSS_PRE_DIR")" = "$CROSS_OLD" ] \
-            && [ "$CROSS_FLAG" = crossing ] && [ -e "$UNRESOLVED_FLAG" ]; then
-        echo "→ $CROSS_ROOT has crossed to the merged layout ($CROSS_TARGET); its install"
-        echo "  is due, and is the new code's to do: this script, from before the"
-        echo "  crossing, changes nothing. Run the new code's update.sh, which installs"
-        echo "  the new version, clears $UNRESOLVED_FLAG and the record:"
-        echo "      sudo $CROSS_ROOT/scripts/update.sh"
-        return 3
-    fi
-    echo "✗ The crossing record says $CROSS_ROOT crossed to $CROSS_TARGET, but the"
-    echo "  checkouts or the start flag are not as it says. Nothing has been"
-    echo "  changed; the record ($CROSS_RECORD) is kept."
-    return 1
-}
-
-# crossing_settle: finish or undo the crossing the record names; see the
-# steps above. 0 when there is no record, or the crossing was undone; 3 when
-# it is (or has just been made) crossed, and the install is due; 1 when the
-# record, its directory, or the directories it names are not as it says,
-# which this script does not resolve (the record is kept).
-crossing_settle_record() {
-    local step out
-    crossing_absent "$CROSS_RECORD" && return 0
-    if ! out="$(crossing_record_ok 2>&1)"; then
-        echo "✗ The crossing record cannot be used: $out"
-        echo "  Nothing has been changed."
-        return 1
-    fi
-    CROSS_ROOT="$(crossing_field root)"
-    CROSS_ROOT_ID="$(crossing_field rootid)"
-    CROSS_NEW="$(crossing_field new)"
-    CROSS_NEW_ID="$(crossing_field newid)"
-    CROSS_PRE_DIR="$(crossing_field pre)"
-    CROSS_OLD="$(crossing_field old)"
-    CROSS_TARGET="$(crossing_field target)"
-    step="$(crossing_field step)"
-    CROSS_FLAG="$(crossing_field flag)"
-    CROSS_SERVICE="$(crossing_field service)"
-    if [ "$(head -n 1 "$CROSS_RECORD" 2>/dev/null)" != "captua-crossing 6" ] \
-            || [ -z "$CROSS_ROOT" ] || [ "$CROSS_ROOT" != "$(crossing_physical "$PROJECT_ROOT")" ] \
-            || [ -L "$PROJECT_ROOT" ] || [ -z "$CROSS_ROOT_ID" ] \
-            || [ "$CROSS_NEW" != "$CROSS_ROOT.new" ] || [ "$CROSS_PRE_DIR" != "$CROSS_ROOT.pre-merge" ] \
-            || [ -z "$CROSS_OLD" ] || [ -z "$CROSS_TARGET" ] \
-            || ! crossing_id_wellformed "$CROSS_ROOT_ID" \
-            || { [ "$step" != building ] && ! crossing_id_wellformed "$CROSS_NEW_ID"; }; then
-        echo "✗ $CROSS_RECORD is a crossing record this script cannot use for"
-        echo "  $PROJECT_ROOT. Nothing has been changed; the record is kept. See:"
-        echo "      sudo cat $CROSS_RECORD"
-        if ! crossing_id_wellformed "$CROSS_ROOT_ID" \
-                || { [ "$step" != building ] && ! crossing_id_wellformed "$CROSS_NEW_ID"; }; then
-            echo "  Its rootid or newid is empty or not a UUID:inode:generation, so"
-            echo "  neither directory can be told apart from any other."
-        fi
-        return 1
-    fi
-    case "$step" in
-        building|copying|discarding)
-            # Before the exchange the root is the old checkout.
-            if ! crossing_id_is "$CROSS_ROOT" "$CROSS_ROOT_ID" || [ "$(crossing_head "$CROSS_ROOT")" != "$CROSS_OLD" ]; then
-                echo "✗ The crossing record says $CROSS_ROOT is the checkout at $CROSS_OLD, and it is"
-                echo "  not. Nothing has been changed; the record ($CROSS_RECORD) is kept."
-                return 1
-            fi
-            echo "→ An earlier update stopped while building the new checkout at $CROSS_NEW"
-            echo "  (step: $step). $CROSS_ROOT was not changed by it. Removing $CROSS_NEW..."
-            crossing_discard || return 1
-            echo "  ✓ Removed."
-            echo "" ;;
-        exchanging)
-            echo "→ An earlier update stopped at the exchange of $CROSS_ROOT and $CROSS_NEW."
-            # CROSS_RESULT, not the status, says what happened.
-            crossing_after_exchange || true
-            case "$CROSS_RESULT" in
-                finished) crossing_crossed; return $? ;;
-                discarded) echo "  The exchange had not happened; $CROSS_NEW was removed and"
-                           echo "  $CROSS_ROOT is the checkout it was." ;;
-                *) return 1 ;;
-            esac
-            echo "" ;;
-        renaming)
-            echo "→ An earlier update stopped after the exchange of $CROSS_ROOT and $CROSS_NEW."
-            crossing_finish || return 1
-            crossing_crossed
-            return $? ;;
-        crossed)
-            crossing_crossed
-            return $? ;;
-        discarded)
-            # .new is gone and the flag cleared; the service the crossing
-            # stopped may still be down.
-            if ! crossing_absent "$CROSS_NEW" || ! crossing_id_is "$CROSS_ROOT" "$CROSS_ROOT_ID" \
-                    || [ "$(crossing_head "$CROSS_ROOT")" != "$CROSS_OLD" ]; then
-                echo "✗ The crossing record says $CROSS_NEW was removed and $CROSS_ROOT is the"
-                echo "  checkout at $CROSS_OLD, and it is not so. Nothing has been changed; the"
-                echo "  record ($CROSS_RECORD) is kept."
-                return 1
-            fi
-            echo "→ An earlier update discarded its new checkout but could not start the"
-            echo "  service again; trying again..."
-            CROSS_WAS_ACTIVE=0
-            [ "$CROSS_SERVICE" != stopped ] || CROSS_WAS_ACTIVE=1
-            if ! crossing_restart_if_stopped; then
-                echo "✗ The service could not be started again: systemctl status dtk;"
-                echo "  journalctl -u dtk -n 50. The record ($CROSS_RECORD) is kept."
-                return 1
-            fi
-            crossing_record_remove || return 1
-            echo "  ✓ The service is running again, and the record is removed."
-            echo "" ;;
-        *)
-            echo "✗ $CROSS_RECORD names a step this script does not know ('$step')."
-            echo "  Nothing has been changed; the record is kept."
-            return 1 ;;
-    esac
-    return 0
-}
-
-# crossing_settle: crossing_settle_record, then, when the record is gone,
-# crossing_clear_attempt, so that a crossing started later in the run begins
-# from crossing_begin_attempt alone.
-crossing_settle() {
-    local rc=0
-    crossing_settle_record || rc=$?
-    if crossing_absent "$CROSS_RECORD"; then
-        crossing_clear_attempt
-    fi
+    run_as_repo_owner git -C "$PROJECT_ROOT" diff --cached HEAD --quiet 2>/dev/null || rc=$?
     return "$rc"
 }
 
-# crossing_begin_attempt <root> <rootid> <old> <target>: gives a fresh
-# crossing its initial values, just before its first record (building) is
-# written, so that nothing from an attempt settled earlier in the run is
-# carried into it. Every variable that describes one attempt is set here:
-# CROSS_STAGE (building), CROSS_ROOT, CROSS_ROOT_ID, CROSS_NEW (<root>.new),
-# CROSS_NEW_ID (empty until the mkdir), CROSS_PRE_DIR (<root>.pre-merge),
-# CROSS_OLD, CROSS_TARGET, CROSS_FLAG (empty: the start guard not set),
-# CROSS_SERVICE (empty: untouched), CROSS_SERVICE_STOPPED (0),
-# CROSS_WAS_ACTIVE (0) and CROSS_RESULT (empty). crossing_clear_attempt
-# empties the same list.
-crossing_begin_attempt() {
-    CROSS_STAGE=building
-    CROSS_ROOT="$1"
-    CROSS_ROOT_ID="$2"
-    CROSS_NEW="$1.new"
-    CROSS_NEW_ID=""
-    CROSS_PRE_DIR="$1.pre-merge"
-    CROSS_OLD="$3"
-    CROSS_TARGET="$4"
-    CROSS_FLAG=""
-    CROSS_SERVICE=""
-    CROSS_SERVICE_STOPPED=0
-    CROSS_WAS_ACTIVE=0
-    CROSS_RESULT=""
-}
-
-# crossing_clear_attempt: empties every variable crossing_begin_attempt sets
-# (CROSS_STAGE, CROSS_ROOT, CROSS_ROOT_ID, CROSS_NEW, CROSS_NEW_ID,
-# CROSS_PRE_DIR, CROSS_OLD, CROSS_TARGET, CROSS_FLAG, CROSS_SERVICE,
-# CROSS_SERVICE_STOPPED, CROSS_WAS_ACTIVE, CROSS_RESULT), once a settle has
-# removed the record those values were read from.
-crossing_clear_attempt() {
-    CROSS_STAGE=""
-    CROSS_ROOT=""
-    CROSS_ROOT_ID=""
-    CROSS_NEW=""
-    CROSS_NEW_ID=""
-    CROSS_PRE_DIR=""
-    CROSS_OLD=""
-    CROSS_TARGET=""
-    CROSS_FLAG=""
-    CROSS_SERVICE=""
-    CROSS_SERVICE_STOPPED=0
-    CROSS_WAS_ACTIVE=0
-    CROSS_RESULT=""
-}
-
-# crossing_list_others <root>: every untracked and ignored path git lists in
-# the checkout at <root> and in each submodule of CROSS_PATHS (a directory with nothing
-# tracked in it is listed once, as the directory), relative to the root,
-# NUL-separated.
-# Every git command's status is checked on its own (no pipeline hides one):
-# a listing that fails refuses the crossing rather than reading as empty.
-crossing_list_others() {
-    local root="$1" sub part rc=0
-    run_as_repo_owner git -C "$root" ls-files -z --others --directory || return 1
-    part="$(mktemp)" || return 1
-    for sub in "${CROSS_PATHS[@]}"; do
-        if ! run_as_repo_owner git -C "$root/$sub" ls-files -z --others --directory > "$part"; then
-            rc=1
-            break
-        fi
-        if ! sub="$sub" python3 -c 'import os, sys; p = os.fsencode(os.environ["sub"]) + b"/"; sys.stdout.buffer.write(b"".join(p + e + b"\0" for e in sys.stdin.buffer.read().split(b"\0") if e))' < "$part"; then
-            rc=1
-            break
-        fi
-    done
-    rm -f "$part"
-    return "$rc"
-}
-
-# The closed list (see the comment over the crossing) and the caches it
-# leaves out, as Python for crossing_others_check and crossing_copy_others.
-CROSS_PY_CARRIED='
-CARRIED = (b".env", b"backend/.pixi")
-def is_cache(rel):
-    parts = rel.split(b"/")
-    return b"__pycache__" in parts or parts[-1].endswith(b".pyc")
-def carried(rel):
-    return any(rel == c or rel.startswith(c + b"/") for c in CARRIED)
-'
-
-# crossing_retired_wiki <root>: 0 when <root>/wiki is, by its identity, the
-# checkout of the retired wiki submodule; else 1, with the reason on stdout.
-# The identity, all of it:
-#   - wiki is a real folder (lstat: not a symlink);
-#   - wiki/.git is a regular file whose content is exactly
-#     `gitdir: ../.git/modules/wiki`, with or without a final newline;
-#   - <root>/.git, <root>/.git/modules and <root>/.git/modules/wiki are real
-#     folders;
-#   - HEAD's .gitmodules, read from the superproject's objects, names no
-#     submodule wiki and none at the path wiki: the submodule is retired.
-# It runs no git command in the wiki's repository, reads nothing inside
-# wiki/ but the gitfile, and writes nothing.
-#
-# Identity is enough because nothing is deleted. The folder is not carried
-# and not examined: it stays in the previous checkout, which is moved whole
-# to <root>.pre-merge, and the folder and the repository it names (both
-# inside that checkout, by relative paths) go together, as they are, with
-# any change, untracked or ignored file in them. A discard removes only
-# <root>.new, and <root>.pre-merge is the way back, so a rollback returns
-# wiki/ unchanged. Whether the folder holds anything its repository lacks
-# matters only when <root>.pre-merge is deleted, so that check belongs to
-# the release that deletes it. Like every crossing check, this one does not
-# defend against a writer that replaces a path between the check and the
-# exchange (the threat model over the crossing): the update holds its lock,
-# and the last listing runs with the service stopped.
-crossing_retired_wiki() {
-    local root="$1" out rc
-    if ! out="$(python3 -c 'import os, stat, sys
-root = sys.argv[1]
-def mode(rel):
-    try:
-        return os.lstat(os.path.join(root, rel)).st_mode
-    except FileNotFoundError:
-        return None
-m = mode("wiki")
-if m is None or not stat.S_ISDIR(m):
-    sys.exit("wiki/ is not a folder (it is a symlink or another kind of file)")
-m = mode("wiki/.git")
-if m is None or not stat.S_ISREG(m):
-    sys.exit("wiki/.git is not a regular file (it is a symlink, a folder, or missing)")
-with open(os.path.join(root, "wiki", ".git"), "rb") as f:
-    body = f.read(64)
-if body not in (b"gitdir: ../.git/modules/wiki", b"gitdir: ../.git/modules/wiki\n"):
-    sys.exit("wiki/.git does not say exactly gitdir: ../.git/modules/wiki")
-for rel in (".git", ".git/modules", ".git/modules/wiki"):
-    m = mode(rel)
-    if m is None or not stat.S_ISDIR(m):
-        sys.exit("%s is not a folder (it is a symlink, or missing)" % rel)' "$root" 2>&1)"; then
-        echo "$out"
-        return 1
-    fi
-    if ! out="$(run_as_repo_owner LC_ALL=C git -C "$root" ls-tree HEAD -- .gitmodules 2>&1)"; then
-        echo "git could not read HEAD's tree: $out"
-        return 1
-    fi
-    if [ -n "$out" ]; then
-        rc=0
-        out="$(run_as_repo_owner LC_ALL=C git -C "$root" config --blob HEAD:.gitmodules --get-regexp '^submodule\.' 2>&1)" || rc=$?
-        if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
-            echo "git could not read HEAD's .gitmodules: $out"
-            return 1
-        fi
-        if [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | python3 -c 'import sys
-for line in sys.stdin.read().splitlines():
-    key, _, value = line.partition(" ")
-    name, _, var = key[len("submodule."):].rpartition(".")
-    if name == "wiki" or (var == "path" and value == "wiki"):
-        sys.exit(1)'; then
-            echo "HEAD's .gitmodules still lists wiki, so the submodule is not retired"
-            return 1
-        fi
-    fi
-    return 0
-}
-
-# crossing_others_check <root>: read a NUL-separated list of the checkout's
-# untracked and ignored paths on stdin and print every one, or every path
-# under one that is a directory, that is neither carried nor a cache nor
-# the retired wiki's checkout; 1 when there is one. Read-only.
-#
-# The untracked and ignored paths the crossing accepts are, completely:
-#   .env, backend/.pixi   carried: copied into the new checkout (the
-#                         closed list over the crossing);
-#   Python's caches       left out: Python writes them again;
-#   wiki                  the retired wiki submodule's checkout, only as the
-#                         entry `wiki` at the root (the whole folder
-#                         untracked) and only when crossing_retired_wiki
-#                         recognises it by its identity. It is not carried
-#                         and not examined: it stays, as it is, in the
-#                         previous checkout, which is moved whole to
-#                         <root>.pre-merge and is not deleted (see
-#                         crossing_retired_wiki for why that is enough).
-# Anything else refuses, named; a wiki/ crossing_retired_wiki does not
-# accept is listed as any other path, with its reason.
-crossing_others_check() {
-    local wiki_ok=0 wiki_why=""
-    if [ -e "$1/wiki" ] || [ -L "$1/wiki" ]; then
-        wiki_why="$(crossing_retired_wiki "$1" </dev/null)" && wiki_ok=1
-    fi
-    CROSS_WIKI_OK="$wiki_ok" CROSS_WIKI_WHY="$wiki_why" python3 -c "$CROSS_PY_CARRIED"'
-import os, stat, sys
-root = os.fsencode(sys.argv[1])
-wiki_ok = os.environ["CROSS_WIKI_OK"] == "1"
-wiki_why = os.fsencode(os.environ["CROSS_WIKI_WHY"])
-outside = []
-wiki_refused = False
-def walk(rel):
-    if carried(rel) or is_cache(rel):
-        return
-    p = os.path.join(root, rel)
-    st = os.lstat(p)
-    if stat.S_ISDIR(st.st_mode):
-        names = sorted(os.listdir(p))
-        if not names:
-            outside.append(rel + b"/")
-        for c in names:
-            walk(os.path.join(rel, c))
-    else:
-        outside.append(rel)
-for e in sys.stdin.buffer.read().split(b"\0"):
-    if not e:
-        continue
-    e = e.rstrip(b"/")
-    if e == b"wiki":
-        if wiki_ok:
-            continue
-        wiki_refused = True
-    walk(e)
-for o in outside:
-    sys.stdout.buffer.write(o + b"\n")
-if wiki_refused:
-    sys.stdout.buffer.write(b"wiki/ is not the retired wiki\x27s checkout: " + wiki_why + b"\n")
-sys.exit(1 if outside or wiki_refused else 0)
-' "$1"
-}
-
-# crossing_copy_others <src> <dst>: copy into <dst> the carried paths (and
-# everything under them but caches) among those a NUL-separated list on
-# stdin names, relative to <src>. No file is shared between the checkouts: a regular file is copied
-# (content and times, as shutil.copy2 does), a symlink is recreated with the
-# same target and not followed, a fifo is recreated, a directory, empty or
-# not, is created. Everything is created under umask 077, so no file is ever
-# readable by others before its mode is set; then each gets its source's
-# owner and then its mode (after the chown, which may clear setuid bits). A
-# socket is a running program's, not data, and is left out (listed). Run as
-# root, so a file the checkout's owner cannot read is copied all the same.
-# Everything is checked before anything is written, and checked again
-# before each write: every path written must resolve inside <dst>, so each
-# of its ancestors under <dst> that exists must be a real directory (not a
-# symlink), and the path itself must not exist. Anything else is a
-# collision: the colliding paths are printed, nothing is written, and it
-# exits 3. A directory <dst> already has as a real directory is entered,
-# not replaced.
-crossing_copy_others() {
-    python3 -c "$CROSS_PY_CARRIED"'
-import os, shutil, stat, sys
-os.umask(0o077)
-src, dst = os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2])
-entries = [e.rstrip(b"/") for e in sys.stdin.buffer.read().split(b"\0") if e]
-entries = [e for e in entries if carried(e) and not is_cache(e)]
-plan, collisions, skipped = [], [], []
-def blocked(rel):
-    """The first ancestor of rel under dst that exists and is not a real directory."""
-    parts = rel.split(b"/")
-    for i in range(1, len(parts)):
-        a = os.path.join(dst, *parts[:i])
-        if not os.path.lexists(a):
-            return None
-        if os.path.islink(a) or not os.path.isdir(a):
-            return b"/".join(parts[:i])
-    return None
-def walk(rel):
-    if is_cache(rel):
-        return
-    b = blocked(rel)
-    if b is not None:
-        collisions.append(b)
-        return
-    s, d = os.path.join(src, rel), os.path.join(dst, rel)
-    st = os.lstat(s)
-    if stat.S_ISDIR(st.st_mode):
-        if not os.path.lexists(d):
-            plan.append(("dir", rel, st))
-        elif os.path.islink(d) or not os.path.isdir(d):
-            collisions.append(rel)
-            return
-        for c in sorted(os.listdir(s)):
-            walk(os.path.join(rel, c))
-    elif os.path.lexists(d):
-        collisions.append(rel)
-    elif stat.S_ISSOCK(st.st_mode):
-        skipped.append(rel)
-    elif stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode) or stat.S_ISFIFO(st.st_mode):
-        plan.append(("node", rel, st))
-    else:
-        collisions.append(rel)
-for e in entries:
-    walk(e)
-if collisions:
-    for c in sorted(set(collisions)):
-        sys.stdout.buffer.write(c + b"\n")
-    sys.exit(3)
-made = []
-def check(rel):
-    b = blocked(rel)
-    d = os.path.join(dst, rel)
-    if b is not None or os.path.lexists(d):
-        sys.stdout.buffer.write((b or rel) + b"\n")
-        sys.exit(3)
-def parents(rel):
-    parent = os.path.dirname(rel)
-    if parent and not os.path.lexists(os.path.join(dst, parent)):
-        parents(parent)
-        check(parent)
-        os.mkdir(os.path.join(dst, parent), 0o700)
-        made.append((parent, os.lstat(os.path.join(src, parent))))
-for kind, rel, st in plan:
-    parents(rel)
-    check(rel)
-    s, d = os.path.join(src, rel), os.path.join(dst, rel)
-    if kind == "dir":
-        os.mkdir(d, 0o700)
-        made.append((rel, st))
-    elif stat.S_ISLNK(st.st_mode):
-        os.symlink(os.readlink(s), d)
-        os.chown(d, st.st_uid, st.st_gid, follow_symlinks=False)
-    else:
-        if stat.S_ISFIFO(st.st_mode):
-            os.mkfifo(d, 0o600)
-        else:
-            shutil.copy2(s, d, follow_symlinks=False)
-        os.chown(d, st.st_uid, st.st_gid, follow_symlinks=False)
-        os.chmod(d, stat.S_IMODE(st.st_mode))
-for rel, st in reversed(made):
-    d = os.path.join(dst, rel)
-    os.chown(d, st.st_uid, st.st_gid, follow_symlinks=False)
-    os.chmod(d, stat.S_IMODE(st.st_mode))
-for s in skipped:
-    sys.stderr.buffer.write(b"skipped (a socket): " + s + b"\n")
-' "$1" "$2"
-}
-
-# crossing_config_check <old .git/config>: the old repository's own
-# configuration may hold only keys this crossing knows how to carry, by a
-# closed list. The clone sets for itself: core.repositoryformatversion,
-# core.filemode, core.bare, core.logallrefupdates, and the ones git sets by
-# probing the filesystem (core.ignorecase, core.precomposeunicode,
-# core.symlinks), which the clone probes the same way. Carried:
-# remote.origin.url and remote.origin.fetch, branch.<name>.remote and
-# branch.<name>.merge. Dropped: submodule.* (the submodules the new tree no
-# longer has). Any other key could depend on the old layout or on a file the
-# clone does not have (include.*, url.*, core.worktree, core.sshCommand
-# naming a file in .git, ...): its names are printed, and 1.
-crossing_config_check() {
-    run_as_repo_owner python3 -c '
-import re, subprocess, sys
-out = subprocess.run(["git", "config", "--file", sys.argv[1], "--null", "--list"], check=True, capture_output=True).stdout
-allowed = re.compile(r"^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks)"
-                     r"|remote\.origin\.(url|fetch)|branch\..+\.(remote|merge)|submodule\..+)$")
-bad = sorted({e.split(b"\n", 1)[0].decode("utf-8", "replace") for e in out.split(b"\0") if e} - {""})
-bad = [k for k in bad if not allowed.match(k.lower()) and not allowed.match(k)]
-for k in bad:
-    print(k)
-sys.exit(1 if bad else 0)
-' "$1"
-}
-
-# crossing_carry_config <old .git/config> <new .git/config>: carry the keys
-# crossing_config_check lists as carried, each with all its values as
-# configured (git config --get-all: the raw URL, never `remote get-url`,
-# which applies url.*.insteadOf).
-crossing_carry_config() {
-    run_as_repo_owner python3 -c '
-import re, subprocess, sys
-old, new = sys.argv[1], sys.argv[2]
-out = subprocess.run(["git", "config", "--file", old, "--null", "--name-only", "--list"], check=True, capture_output=True).stdout
-carried = re.compile(r"^(remote\.origin\.(url|fetch)|branch\..+\.(remote|merge))$", re.I)
-keys = []
-for k in out.split(b"\0"):
-    if k and carried.match(k.decode("utf-8", "replace")) and k not in keys:
-        keys.append(k)
-for k in keys:
-    vals = subprocess.run(["git", "config", "--file", old, "--null", "--get-all", k], check=True, capture_output=True).stdout
-    subprocess.run(["git", "config", "--file", new, "--unset-all", k], capture_output=True)
-    for v in vals.split(b"\0")[:-1]:
-        subprocess.run(["git", "config", "--file", new, "--add", k, v], check=True)
-' "$1" "$2"
-}
-
-# crossing_exchange <a> <b>: exchange two directories in one rename(2), so
-# that at every instant each path names a complete directory: Linux
-# renameat2(RENAME_EXCHANGE) through libc (or the raw system call where libc
-# has no wrapper); renamex_np(RENAME_SWAP) on macOS, for the test suite. Its
-# exit status is not evidence either way: crossing_after_exchange reads the
-# directories. (Test only: KILL_AT=cross-exchange-helper kills it with
-# SIGKILL just after a successful exchange.)
-crossing_exchange() {
-    KILL_AT="$KILL_AT" python3 -c '
-import ctypes, os, signal, sys
-a, b = os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2])
-libc = ctypes.CDLL(None, use_errno=True)
-if sys.platform.startswith("linux"):
-    AT_FDCWD, RENAME_EXCHANGE = -100, 2
-    if hasattr(libc, "renameat2"):
-        f = libc.renameat2
-        f.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-        r = f(AT_FDCWD, a, AT_FDCWD, b, RENAME_EXCHANGE)
-    else:
-        nr = {"aarch64": 276, "x86_64": 316, "armv7l": 382, "armv6l": 382}.get(os.uname().machine)
-        if nr is None:
-            sys.exit("renameat2: no system call number for " + os.uname().machine)
-        f = libc.syscall
-        f.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-        r = f(nr, AT_FDCWD, a, AT_FDCWD, b, RENAME_EXCHANGE)
-elif sys.platform == "darwin":
-    f = libc.renamex_np
-    f.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-    r = f(a, b, 2)
-else:
-    sys.exit("no atomic exchange of directories on " + sys.platform)
-if r != 0:
-    sys.exit("exchange failed: " + os.strerror(ctypes.get_errno()))
-if os.environ.get("KILL_AT") == "cross-exchange-helper":
-    os.kill(os.getpid(), signal.SIGKILL)
-' "$1" "$2"
-}
-
-# crossing_cross: build the new checkout for CROSS_PATHS at the upstream
-# commit beside the old one, copy the carried files (.env, backend/.pixi)
-# into it, set the start guard, exchange the two and finish. Before the exchange a failure
-# discards <root>.new (a step of the record) and returns 1 with <root> as it
-# was; a stop leaves the record for the next run. After the exchange the
-# identities and HEADs decide (crossing_after_exchange).
-crossing_cross() {
-    local need avail sub rc list out gf w ref fstype gd wt want name modules wiki
-    local root root_id new pre old target
-    # <root> is used by its physical path, and must itself be a directory:
-    # a symlink there would be exchanged as a symlink.
-    if [ -L "$PROJECT_ROOT" ] || [ ! -d "$PROJECT_ROOT" ]; then
-        echo "✗ $PROJECT_ROOT is a symlink (or not a directory). The crossing"
-        echo "  exchanges the checkout directory itself, so it stops here."
-        echo "  Nothing has been changed. Run this from the checkout's real path:"
-        echo "      $(crossing_physical "$PROJECT_ROOT")"
-        return 1
-    fi
-    # The checks below read this attempt's paths and commits from locals;
-    # crossing_begin_attempt gives them to the CROSS_* variables just before
-    # the record is written.
-    root="$(crossing_physical "$PROJECT_ROOT")"
-    # An empty identity here is refused with the UUID check below.
-    root_id="$(crossing_id "$root" || true)"
-    new="$root.new"
-    pre="$root.pre-merge"
-    old="$(crossing_head "$root")"
-    target="$(run_as_repo_owner git -C "$root" rev-parse --verify "$PULL_UPSTREAM^{commit}")" || return 1
-
-    # Preconditions, read-only.
-    if ! out="$(python3 -c "$CROSS_PY_CHECK"'
-d = sys.argv[1]
-if os.path.lexists(d):
-    dir_ok(d, False)
-if os.path.lexists(sys.argv[2]):
-    sys.exit("%s exists" % sys.argv[2])' "$UNRESOLVED_FLAG_DIR" "$CROSS_RECORD" 2>&1)"; then
-        echo "✗ The crossing keeps its record in $UNRESOLVED_FLAG_DIR, and: $out."
-        echo "  Nothing has been changed."
-        return 1
-    fi
-    if ! crossing_absent "$new"; then
-        echo "✗ $new exists, and there is no record of this script having made it."
-        echo "  The new checkout is built there, so the crossing stops here. Nothing has"
-        echo "  been changed, and $new is left as it is. Look at it, move it away,"
-        echo "  then run this again."
-        return 1
-    fi
-    if ! crossing_absent "$pre"; then
-        echo "✗ $pre exists. The previous checkout is kept there after the"
-        echo "  crossing, so the crossing stops here. Nothing has been changed. Move it"
-        echo "  away, then run this again."
-        return 1
-    fi
-    # The new checkout must not depend on anything inside the old one, which
-    # moves to <root>.pre-merge: objects borrowed through alternates, a
-    # submodule's repository named by an absolute path into <root>, or a
-    # configuration key outside the closed list.
-    if [ -e "$root/.git/objects/info/alternates" ]; then
-        echo "✗ $root/.git/objects/info/alternates exists: this repository borrows"
-        echo "  objects from another, which the new checkout would depend on. Nothing"
-        echo "  has been changed. To copy the objects in and drop it:"
-        echo "      sudo -u $REPO_USER git -C $root repack -a -d"
-        echo "      sudo -u $REPO_USER rm $root/.git/objects/info/alternates"
-        return 1
-    fi
-    # The identities in the record are the filesystem's UUID and inode
-    # numbers (crossing_id); ext4, the units' filesystem, keeps both across a
-    # reboot, and a filesystem without a UUID cannot be recognised after one.
-    fstype="$(findmnt -n -o FSTYPE -T "$(dirname "$root")" 2>/dev/null || true)"
-    if [ "$fstype" != ext4 ]; then
-        echo "✗ $(dirname "$root") is on ${fstype:-a filesystem findmnt could not name}, not ext4. The crossing"
-        echo "  records the checkouts' filesystem and inode numbers, which it relies on"
-        echo "  ext4 to keep across a reboot, so it stops. Nothing has been changed."
-        return 1
-    fi
-    if [ -z "$(findmnt -n -o UUID -T "$root" 2>/dev/null || true)" ] || [ -z "$root_id" ]; then
-        echo "✗ The filesystem holding $root has no UUID, or the inode generation"
-        echo "  of $root cannot be read: by these the crossing recognises its"
-        echo "  directories after a reboot, so it stops. Nothing has been changed."
-        return 1
-    fi
-    for sub in "${CROSS_PATHS[@]}"; do
-        # The submodule's repository must be the one under the old checkout's
-        # .git (<root>/.git/modules/<name>, the name from .gitmodules), so that
-        # it moves with the old checkout to <root>.pre-merge; and its
-        # core.worktree, if set, must name <root>/<path> from there, so that
-        # it names the previous checkout's folder afterwards.
-        # The name: exactly one .gitmodules entry claims the path, and its name
-        # is a relative path whose components are none of empty, . or ..
-        modules="$(run_as_repo_owner git config --file "$root/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null || true)"
-        if ! name="$(printf '%s\n' "$modules" | python3 -c 'import sys
-want = sys.argv[1]
-names = []
-for line in sys.stdin.read().splitlines():
-    key, _, path = line.partition(" ")
-    if path == want and key.startswith("submodule.") and key.endswith(".path"):
-        names.append(key[len("submodule."):-len(".path")])
-if len(names) != 1:
-    sys.exit("%d entries in .gitmodules claim the path %s" % (len(names), want))
-n = names[0]
-if "\0" in n or n.startswith("/") or any(c in ("", ".", "..") for c in n.split("/")):
-    sys.exit("the submodule name %r is not a plain relative path" % n)
-print(n)' "$sub" 2>&1)"; then
-            echo "✗ $root/.gitmodules: $name. Nothing has been changed."
-            return 1
-        fi
-        gd="$(run_as_repo_owner git -C "$root/$sub" rev-parse --absolute-git-dir 2>/dev/null || true)"
-        # Every step from <root>/.git to .git/modules/<name> a real directory:
-        # a symlink there would resolve both sides of the comparison below to
-        # a repository that stays put.
-        if [ -n "$name" ] && ! python3 -c 'import os, stat, sys
-p = sys.argv[1]
-for part in ["", ".git", "modules"] + sys.argv[2].split("/"):
-    p = os.path.join(p, part) if part else p
-    try:
-        st = os.lstat(p)
-    except OSError:
-        sys.exit(1)
-    if not stat.S_ISDIR(st.st_mode):
-        sys.exit(1)' "$root" "$name"; then
-            echo "✗ $root/.git/modules/$name is not a directory inside $root/.git (a"
-            echo "  symlink, or missing): the repository of $sub would not move with the"
-            echo "  previous checkout. Nothing has been changed."
-            return 1
-        fi
-        # Independently of the name: the gitfile's target, resolved, lies
-        # under <root>/.git/modules and is exactly <root>/.git/modules/<name>.
-        if ! python3 -c 'import os, sys
-root, sub, name = sys.argv[1:4]
-with open(os.path.join(root, sub, ".git")) as f:
-    line = f.read().strip()
-if not line.startswith("gitdir: "):
-    sys.exit(1)
-t = os.path.realpath(os.path.join(root, sub, line[len("gitdir: "):]))
-m = os.path.realpath(os.path.join(root, ".git", "modules"))
-sys.exit(0 if os.path.commonpath([t, m]) == m and t == os.path.realpath(os.path.join(m, name)) else 1)' "$root" "$sub" "$name" 2>/dev/null; then
-            echo "✗ $root/$sub/.git names a repository that is not"
-            echo "  $root/.git/modules/$name: it would not move with the previous"
-            echo "  checkout. Nothing has been changed."
-            return 1
-        fi
-        if [ -z "$name" ] || [ -z "$gd" ] \
-                || [ "$(crossing_physical "$gd")" != "$(crossing_physical "$root/.git/modules/$name")" ]; then
-            echo "✗ $root/$sub/.git names the repository ${gd:-(none)}, not"
-            echo "  $root/.git/modules/${name:-<the name .gitmodules gives $sub>}: it would not move with"
-            echo "  the previous checkout. Nothing has been changed."
-            return 1
-        fi
-        # The relative path must be git's own (the way up from the repository
-        # to the folder, ../../../<path> for a top-level submodule): another
-        # spelling that names the same folder now, through the root's name,
-        # would name the new checkout's folder once the old one is renamed.
-        wt="$(run_as_repo_owner git config --file "$gd/config" --get core.worktree 2>/dev/null || true)"
-        if [ -n "$wt" ]; then
-            want="$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' \
-                "$(crossing_physical "$root/$sub")" "$(crossing_physical "$gd")")"
-            if [ "$wt" != "$want" ]; then
-                echo "✗ $gd/config sets core.worktree to '$wt', not git's own"
-                echo "  relative path '$want' to $root/$sub: after the crossing it would"
-                echo "  not name the previous checkout's $sub. Nothing has been changed. To"
-                echo "  set it to git's own:"
-                echo "      sudo -u $REPO_USER git config --file $gd/config core.worktree $want"
-                return 1
-            fi
-        fi
-        gf="$(cat "$root/$sub/.git" 2>/dev/null || true)"
-        case "$gf" in
-            "gitdir: /"*)
-                echo "✗ $root/$sub/.git names its repository by an absolute path"
-                echo "  (${gf#gitdir: }), which after the crossing would name the new"
-                echo "  checkout's .git, not the previous checkout's. Nothing has been"
-                echo "  changed. To make it relative:"
-                echo "      sudo -u $REPO_USER git -C $root submodule absorbgitdirs"
-                return 1 ;;
-        esac
-    done
-    if ! out="$(crossing_config_check "$root/.git/config" 2>&1)"; then
-        echo "✗ $root/.git/config sets keys the crossing does not carry over:"
-        printf '%s\n' "$out" | sed 's/^/      /'
-        echo "  The new checkout is made with origin, its fetch settings and the"
-        echo "  branches' upstreams only, and a key like these may depend on the old"
-        echo "  layout or on a file in the old .git. Nothing has been changed. Move"
-        echo "  them to the repository owner's global configuration, or remove them:"
-        echo "      sudo -u $REPO_USER git -C $root config --unset-all <key>"
-        return 1
-    fi
-    if ! command -v python3 >/dev/null 2>&1; then
-        echo "✗ python3 is needed to exchange the two checkouts and was not found."
-        echo "  Nothing has been changed."
-        return 1
-    fi
-    if ! python3 -c 'import os, sys; sys.exit(os.stat(sys.argv[1]).st_dev != os.stat(os.path.dirname(sys.argv[1])).st_dev)' "$root"; then
-        echo "✗ $root is a mount point (or on another filesystem than the"
-        echo "  directory it is in), so it cannot be exchanged for a directory beside"
-        echo "  it. Nothing has been changed."
-        return 1
-    fi
-    # The new checkout's tracked files, about the size of the old ones, plus
-    # copies of the carried files: together at most the old working tree
-    # outside .git. A tenth more, and 256 MiB.
-    w=$(( $(du -sk "$root" | cut -f1) - $(du -sk "$root/.git" | cut -f1) ))
-    need=$(( w + w / 10 + 262144 ))
-    avail="$(df -Pk "$(dirname "$root")" | awk 'NR == 2 { print $4 }')"
-    if [ -z "$avail" ] || [ "$avail" -lt "$need" ]; then
-        echo "✗ Building the new checkout beside the old one needs about $(( need / 1024 )) MiB"
-        echo "  free on the filesystem of $(dirname "$root"); ${avail:+$(( avail / 1024 )) MiB is free}."
-        echo "  Nothing has been changed."
-        return 1
-    fi
-
-    # The closed list (see the comment over the crossing): every other
-    # untracked or ignored path refuses, before anything is written.
-    list="$(mktemp)" || return 1
-    if ! crossing_list_others "$root" > "$list"; then
-        rm -f "$list"
-        echo "✗ git could not list the checkout's untracked and ignored files (it says why"
-        echo "  above), so what the crossing would carry is not known. Nothing has been"
-        echo "  changed."
-        return 1
-    fi
-    out="$(crossing_others_check "$root" < "$list" 2>&1)"; rc=$?
-    # Whether the listing holds the root entry wiki, which the check, passing,
-    # has accepted as the retired wiki's checkout.
-    wiki=0
-    python3 -c 'import sys; sys.exit(0 if any(e.rstrip(b"/") == b"wiki" for e in open(sys.argv[1], "rb").read().split(b"\0")) else 1)' "$list" && wiki=1
-    rm -f "$list"
-    if [ "$rc" -ne 0 ]; then
-        echo "✗ These untracked or ignored paths are in the checkout, and the crossing"
-        echo "  carries only .env and backend/.pixi (and leaves Python's caches out):"
-        printf '%s\n' "$out" | sed 's/^/      /'
-        echo "  Data belongs outside the checkout (/var/lib/dtk by default). Nothing has"
-        echo "  been changed. Move these out of $root, or remove them, then run"
-        echo "  this again."
-        return 1
-    fi
-    if [ "$wiki" -eq 1 ]; then
-        echo "→ The folder wiki/, an old copy of the retired documentation, stays with the previous version at $pre and is not carried to the new one."
-    fi
-
-    echo "→ Building the new checkout at $new, from the objects already fetched..."
-    crossing_begin_attempt "$root" "$root_id" "$old" "$target"
-    crossing_record building || { CROSS_STAGE=""; echo "✗ Could not write $CROSS_RECORD. Nothing has been changed."; return 1; }
-    kill_point cross-recorded
-    if ! run_as_repo_owner mkdir -- "$CROSS_NEW"; then
-        # Not made here, so not removed here.
-        crossing_record_remove || true
-        CROSS_STAGE=""
-        echo "✗ Could not create $CROSS_NEW. Nothing has been changed."
-        return 1
-    fi
-    if ! CROSS_NEW_ID="$(crossing_id "$CROSS_NEW")"; then
-        # Just made by this mkdir and still empty: rmdir removes nothing else.
-        CROSS_NEW_ID=""
-        echo "✗ The identity (filesystem, inode and generation) of"
-        echo "      $CROSS_NEW"
-        echo "  could not be read, so the crossing stops. Nothing has been changed."
-        run_as_repo_owner rmdir -- "$CROSS_NEW" 2>/dev/null || echo "  ⚠ Could not remove the empty $CROSS_NEW; remove it by hand."
-        crossing_record_remove || true
-        CROSS_STAGE=""
-        return 1
-    fi
-    rc=0
-    crossing_record building || rc=1
-    [ "$rc" -ne 0 ] || run_as_repo_owner python3 -c 'import os, stat, sys; os.chmod(sys.argv[2], stat.S_IMODE(os.stat(sys.argv[1]).st_mode))' "$CROSS_ROOT" "$CROSS_NEW" || rc=1
-    [ "$rc" -ne 0 ] || run_as_repo_owner git clone -q --local --no-checkout -- "$CROSS_ROOT" "$CROSS_NEW/.captua-clone" || rc=1
-    [ "$rc" -ne 0 ] || run_as_repo_owner mv -- "$CROSS_NEW/.captua-clone/.git" "$CROSS_NEW/.git" || rc=1
-    [ "$rc" -ne 0 ] || run_as_repo_owner rmdir -- "$CROSS_NEW/.captua-clone" || rc=1
-    # The old checkout's remote-tracking branches, in place of the ones the
-    # clone made from its local branches; then origin and the branches'
-    # upstreams as the old checkout configures them.
-    if [ "$rc" -eq 0 ]; then
-        for ref in $(run_as_repo_owner git -C "$CROSS_NEW" for-each-ref --format='%(refname)' refs/remotes/origin); do
-            run_as_repo_owner git -C "$CROSS_NEW" update-ref -d "$ref" || rc=1
-        done
-    fi
-    [ "$rc" -ne 0 ] || run_as_repo_owner git -C "$CROSS_NEW" fetch -q --no-tags "$CROSS_ROOT" '+refs/remotes/origin/*:refs/remotes/origin/*' || rc=1
-    [ "$rc" -ne 0 ] || crossing_carry_config "$CROSS_ROOT/.git/config" "$CROSS_NEW/.git/config" || rc=1
-    [ "$rc" -ne 0 ] || run_as_repo_owner git -C "$CROSS_NEW" checkout -q --force -B "$PULL_BRANCH" "$CROSS_TARGET" || rc=1
-    if [ "$rc" -eq 0 ]; then
-        out="$(run_as_repo_owner git -C "$CROSS_NEW" status --porcelain 2>&1)" || rc=1
-        [ -z "$out" ] || rc=1
-        [ "$(crossing_head "$CROSS_NEW")" = "$CROSS_TARGET" ] || rc=1
-        [ "$(run_as_repo_owner git -C "$CROSS_NEW" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)" = "$PULL_UPSTREAM" ] || rc=1
-    fi
-    if [ "$rc" -ne 0 ]; then
-        echo "✗ The new checkout could not be built and verified at $CROSS_NEW (git says"
-        echo "  why above). Removing it; $CROSS_ROOT has not been changed."
-        crossing_discard || true
-        CROSS_STAGE=""
-        return 1
-    fi
-    kill_point cross-built
-
-    echo "→ Copying .env and backend/.pixi into it..."
-    crossing_record copying || rc=1
-    list="$(mktemp)" || rc=1
-    if [ "$rc" -eq 0 ] && ! crossing_list_others "$CROSS_ROOT" > "$list"; then
-        echo "✗ git could not list the checkout's untracked and ignored files again (it"
-        echo "  says why above)."
-        rc=1
-    fi
-    # The same closed list, again: a path that appeared since the first scan
-    # refuses the crossing too.
-    if [ "$rc" -eq 0 ] && ! out="$(crossing_others_check "$CROSS_ROOT" < "$list" 2>&1)"; then
-        echo "✗ These untracked or ignored paths appeared in the checkout while the new"
-        echo "  one was being built, and the crossing carries only .env and backend/.pixi:"
-        printf '%s\n' "$out" | sed 's/^/      /'
-        echo "  Data belongs outside the checkout (/var/lib/dtk by default). Removing"
-        echo "  $CROSS_NEW; $CROSS_ROOT has not been changed."
-        rm -f "$list"
-        crossing_discard || true
-        CROSS_STAGE=""
-        return 1
-    fi
-    if [ "$rc" -eq 0 ]; then
-        out="$(crossing_copy_others "$CROSS_ROOT" "$CROSS_NEW" < "$list" 2>&1)" || rc=$?
-    fi
-    rm -f "$list"
-    if [ "$rc" -ne 0 ]; then
-        if [ "$rc" -eq 3 ]; then
-            echo "✗ These paths of the files the crossing carries are taken in the new"
-            echo "  code, by a tracked file or a symlink, so they cannot be carried over:"
-            printf '%s\n' "$out" | sed 's/^/      /'
-            echo "  Move the files aside by hand; this script will not delete or overwrite a"
-            echo "  file it did not put there."
-        else
-            echo "✗ .env and backend/.pixi could not be copied into $CROSS_NEW:"
-            printf '%s\n' "$out" | sed 's/^/      /'
-        fi
-        echo "  Removing $CROSS_NEW; $CROSS_ROOT has not been changed."
-        crossing_discard || true
-        CROSS_STAGE=""
-        return 1
-    fi
-    [ -z "$out" ] || printf '%s\n' "$out" | sed 's/^/  /'
-    kill_point cross-copied
-
-    # The service is stopped here, immediately before the exchange step, so
-    # that the running backend cannot import code from the new tree once it
-    # is at the root: its module paths name <root>/backend. The copy does not
-    # depend on this stop (it carries only files nothing writes). Each
-    # command's status is checked here, since this runs inside `if !`, where
-    # set -e does not act. A stop that fails means no exchange: the new
-    # checkout is discarded, and the service started again if it was running
-    # and the stop left it down. After the exchange it stays down: the flag
-    # set next keeps it from starting until the install.
-    CROSS_WAS_ACTIVE=0
-    systemctl is-active --quiet dtk 2>/dev/null && CROSS_WAS_ACTIVE=1
-    # The record says the crossing stopped a running service before it does,
-    # so that a discard, in this run or the next, starts it again.
-    if [ "$CROSS_WAS_ACTIVE" -eq 1 ]; then
-        CROSS_SERVICE=stopped
-        if ! crossing_record copying; then
-            echo "✗ Could not write $CROSS_RECORD. Removing $CROSS_NEW; $CROSS_ROOT has not been"
-            echo "  changed."
-            CROSS_SERVICE=""
-            crossing_discard || true
-            CROSS_STAGE=""
-            return 1
-        fi
-    fi
-    echo "→ Stopping the service, so that it cannot load the new code once it is in place..."
-    rc=0
-    systemctl stop dtk || rc=1
-    if [ "$rc" -eq 0 ] && ! wait_backend_stopped; then
-        rc=1
-    fi
-    if [ "$rc" -ne 0 ]; then
-        echo "✗ The service did not stop (systemctl status dtk; pgrep -af uvicorn), so the"
-        echo "  crossing stops before the exchange. Removing $CROSS_NEW; $CROSS_ROOT has"
-        echo "  not been changed."
-        crossing_discard || true
-        crossing_restart_if_stopped
-        CROSS_STAGE=""
-        return 1
-    fi
-    CROSS_SERVICE_STOPPED=1
-    kill_point cross-stopped
-
-    # The closed list a third time, with the service stopped: anything the
-    # backend wrote into the checkout while the files were copied is here
-    # now.
-    list="$(mktemp)" || list=""
-    rc=0
-    if [ -z "$list" ] || ! crossing_list_others "$CROSS_ROOT" > "$list"; then
-        echo "✗ git could not list the checkout's untracked and ignored files a third"
-        echo "  time (it says why above)."
-        rc=1
-    elif ! out="$(crossing_others_check "$CROSS_ROOT" < "$list" 2>&1)"; then
-        echo "✗ These untracked or ignored paths appeared in the checkout while .env"
-        echo "  and backend/.pixi were copied, and the crossing carries only those:"
-        printf '%s\n' "$out" | sed 's/^/      /'
-        echo "  Data belongs outside the checkout (/var/lib/dtk by default)."
-        rc=1
-    fi
-    [ -z "$list" ] || rm -f "$list"
-    if [ "$rc" -ne 0 ]; then
-        echo "  Removing $CROSS_NEW; $CROSS_ROOT has not been changed."
-        crossing_discard || true
-        CROSS_STAGE=""
-        return 1
-    fi
-
-    # Before the exchange: the record says exchanging and that the crossing
-    # sets the flag; then the flag, so that the exchanged checkout is not
-    # started before its install; then the new checkout and the flag, on disk.
-    # From here a stop is settled by the EXIT trap from the record.
-    CROSS_STAGE=exchanging
-    CROSS_FLAG=crossing
-    if ! crossing_sync || ! crossing_record exchanging || ! set_unresolved_flag || ! crossing_sync; then
-        echo "✗ The start guard could not be set before the exchange. Removing $CROSS_NEW;"
-        echo "  $CROSS_ROOT has not been changed."
-        crossing_discard || true
-        crossing_restart_if_stopped
-        CROSS_STAGE=""
-        return 1
-    fi
-    kill_point cross-synced
-    echo "→ Exchanging $CROSS_ROOT and $CROSS_NEW..."
-    out="$(crossing_exchange "$CROSS_ROOT" "$CROSS_NEW" 2>&1)" || echo "  The exchange reported: ${out:-a failure (exit status $?)}. Reading the directories to see whether it happened."
-    kill_point cross-exchanged
-    crossing_after_exchange || true
-    case "$CROSS_RESULT" in
-        finished) CROSS_STAGE=""; return 0 ;;
-        discarded)
-            echo "✗ The exchange did not happen ($out). $CROSS_NEW was removed and"
-            echo "  $CROSS_ROOT is the checkout it was."
-            crossing_restart_if_stopped
-            CROSS_STAGE=""
-            return 1 ;;
-        *) return 1 ;;
-    esac
-}
-
-# crossing_restart_if_stopped: after a crossing that did not exchange, start
-# the service again when it was running before the crossing stopped it and
-# is down now, with the root the previous checkout (its identity and HEAD)
-# and no record at the exchange or after it. 0 when there is nothing to do
-# or the service is active afterwards; 1 when it was not started (the start
-# failed, it is not active after it, or the root is not the previous
-# checkout).
-crossing_restart_if_stopped() {
-    [ "$CROSS_WAS_ACTIVE" -eq 1 ] || return 0
-    systemctl is-active --quiet dtk 2>/dev/null && return 0
-    case "$(sed -n 's/^step //p' "$CROSS_RECORD" 2>/dev/null | head -n 1)" in
-        exchanging|renaming|crossed) return 1 ;;
-    esac
-    crossing_id_is "$CROSS_ROOT" "$CROSS_ROOT_ID" && [ "$(crossing_head "$CROSS_ROOT")" = "$CROSS_OLD" ] || return 1
-    echo "→ Starting the service again, on the previous version..."
-    # As before every start of dtk: the update page gives port 80 back.
-    end_update_page
-    systemctl start dtk 2>/dev/null || return 1
-    systemctl is-active --quiet dtk 2>/dev/null
-}
-
-# Return the checkout to RESTORE_SHA with its submodules on that commit's
-# pins, by the mechanism rollback-update.sh uses (step 3 there): git as the
-# checkout's owner, `checkout --no-overwrite-ignore -B <branch>` so the branch
-# moves and HEAD stays attached, `submodule update --init --recursive` with no
-# --remote, then HEAD and every submodule verified rather than inferred from
-# exit statuses. That script's functions are written against its own globals
+# Return the checkout to RESTORE_SHA by the mechanism rollback-update.sh
+# uses (step 3 there): git as the checkout's owner, `checkout
+# --no-overwrite-ignore -B <branch>` so the branch moves and HEAD stays
+# attached, then HEAD and the tracked files verified rather than inferred
+# from exit statuses. That script's functions are written against its own globals
 # and it runs from a copy of itself outside the checkout, so they are not
 # sourced from here.
 restore_code() {
-    local now branch sub_status rc keep
+    local now branch rc keep
     if [ -z "$RESTORE_SHA" ]; then
         note_not_restored "code: there is no record of the version that was running, so the checkout was left where it is"
         return 1
@@ -2177,12 +1322,9 @@ restore_code() {
         note_not_restored "code: the checkout has modified tracked files (or could not be read), and this script does not discard them; it is still on $now"
         return 1
     fi
-    if [ "$now" = "$RESTORE_SHA" ] \
-            && sub_status="$(run_as_repo_owner git -C "$PROJECT_ROOT" submodule status --recursive 2>/dev/null)" \
-            && ! printf '%s\n' "$sub_status" | grep -qv '^ ' \
-            && gitlinks_match_head "$PROJECT_ROOT" checked-out; then
+    if [ "$now" = "$RESTORE_SHA" ]; then
         CODE_RESTORED=1
-        note_restored "code: still on $RESTORE_SHA with submodules on its pins; the update had not moved it"
+        note_restored "code: still on $RESTORE_SHA; the update had not moved it"
         return 0
     fi
     if [ "$now" != "$RESTORE_SHA" ]; then
@@ -2209,31 +1351,19 @@ restore_code() {
             }
         fi
     fi
-    run_as_repo_owner git -C "$PROJECT_ROOT" submodule update --init --recursive || {
-        note_not_restored "code: the superproject is on $RESTORE_SHA but the submodules could not be synced to its pins"
-        return 1
-    }
     now="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null)"
     if [ "$now" != "$RESTORE_SHA" ]; then
         note_not_restored "code: HEAD is at '${now:-unreadable}', not at $RESTORE_SHA"
         return 1
     fi
-    if ! sub_status="$(run_as_repo_owner git -C "$PROJECT_ROOT" submodule status --recursive 2>/dev/null)"; then
-        note_not_restored "code: on $RESTORE_SHA, but the submodule state could not be read"
-        return 1
-    fi
-    if [ -n "$sub_status" ] && printf '%s\n' "$sub_status" | grep -qv '^ '; then
-        note_not_restored "code: on $RESTORE_SHA, but a submodule is not at the commit it pins: $(printf '%s' "$sub_status" | grep -v '^ ' | tr '\n' ';')"
-        return 1
-    fi
-    # Against HEAD's tree, not the index: the checkout above resets the index,
-    # but this is what "on its pins" has to mean.
-    if ! gitlinks_match_head "$PROJECT_ROOT" checked-out; then
-        note_not_restored "code: on $RESTORE_SHA, but a submodule's index entry or checkout is not the commit $RESTORE_SHA records"
+    rc=0
+    tracked_files_modified || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        note_not_restored "code: on $RESTORE_SHA, but the tracked files are not that commit's (or could not be read)"
         return 1
     fi
     CODE_RESTORED=1
-    note_restored "code: $RESTORE_SHA ($RESTORE_SHA_SOURCE), submodules on its pins:"$'\n'"$(printf '%s\n' "$sub_status" | sed 's/^ */        /')"
+    note_restored "code: $RESTORE_SHA ($RESTORE_SHA_SOURCE)"
     return 0
 }
 
@@ -2458,11 +1588,9 @@ show_update_page_if_unresolved() {
 # Returns non-zero unless all three are in place, so a caller about to
 # migrate or DROP refuses to without the start guard. The record is written
 # even when the flag or the drop-in fails: it is what update.sh refuses on.
-# set_unresolved_flag: the start guard alone, the flag and the drop-in that
-# makes it a start condition of dtk.service (write_unresolved_marker, and a
-# crossing before its exchange). 1 unless both are in place.
-set_unresolved_flag() {
-    local guard_ok=1
+write_unresolved_marker() {
+    local kind="${1:-started-failed}" head guard_ok=1
+    head="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
     if ! ( mkdir -p "$UNRESOLVED_FLAG_DIR" && chmod 0700 "$UNRESOLVED_FLAG_DIR" \
             && ( umask 077; : > "$UNRESOLVED_FLAG" ) ) 2>/dev/null; then
         echo "  ⚠ Could not create $UNRESOLVED_FLAG: dtk is NOT kept from starting."
@@ -2472,13 +1600,6 @@ set_unresolved_flag() {
         echo "  ⚠ Could not install $UNRESOLVED_DROPIN: dtk is NOT kept from starting."
         guard_ok=0
     fi
-    [ "$guard_ok" -eq 1 ]
-}
-
-write_unresolved_marker() {
-    local kind="${1:-started-failed}" head guard_ok=1
-    head="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
-    set_unresolved_flag || guard_ok=0
     if ( umask 077
          {
              echo "kind: $kind"
@@ -2582,7 +1703,7 @@ report_started_failure() {
 restore_after_stop() {
     local db_ok=1
     if [ -n "$RESTORE_DUMP" ] && [ "$RESTORE_DUMP_VERIFIED" -eq 0 ]; then
-        rm -f "$RESTORE_DUMP"
+        rm -f "$(partial_name "$RESTORE_DUMP")"
     fi
     if [ -n "$NEW_STARTED_AT" ]; then
         keep_rollback_copy
@@ -2627,8 +1748,8 @@ restore_after_stop() {
                 echo "  ⚠ Could not write $UNRESOLVED_FILE. Do NOT run update.sh again"
                 echo "    before the rollback."
             fi
-            # The superproject may already be back on the previous commit with
-            # a submodule failing to follow: then its update.sh is what is on
+            # The checkout may already be back on the previous commit, with
+            # the failure after the move: then its update.sh is what is on
             # disk now.
             if [ "$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null)" != "$CURRENT_SHA" ]; then
                 warn_if_restored_update_ignores_record
@@ -2637,7 +1758,6 @@ restore_after_stop() {
             echo "    The database was not changed by this update. To move the code"
             echo "    back by hand, then start the unit:"
             echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT checkout -B <branch> ${RESTORE_SHA:-<previous commit>}"
-            echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT submodule update --init --recursive"
             echo "      sudo systemctl start dtk"
         fi
         echo ""
@@ -2754,7 +1874,7 @@ db_port_listening() {
 # 2026-08-03 while its database sat stopped and detached from the network.
 report_touched_abort() {
     if [ -n "$DUMP_FILE" ] && [ "$BACKUP_VERIFIED" -eq 0 ]; then
-        rm -f "$DUMP_FILE"
+        rm -f "$(partial_name "$DUMP_FILE")"
     fi
     local svc_active=0
     if systemctl is-active --quiet dtk 2>/dev/null; then
@@ -2847,11 +1967,103 @@ end_trap() {
     exit "$1"
 }
 
+# crossed_on_exit <status>: the end of a crossed install that did not
+# succeed (see the rules above crossing_check). What it does is decided by
+# the record's step and last-deployed-SHA as they are on disk now, never by
+# what this run believes it reached. The code is never moved and the
+# database never restored.
+crossed_on_exit() {
+    local rc="$1" step deployed svc_line flag_line="" disk_step=""
+    set +e
+    start_trap_log
+    [ -z "$DUMP_FILE" ] || rm -f "$(partial_name "$DUMP_FILE")" 2>/dev/null
+    [ -z "$RESTORE_DUMP" ] || rm -f "$(partial_name "$RESTORE_DUMP")" 2>/dev/null
+    if crossing_absent "$CROSS_RECORD"; then
+        step=absent
+    else
+        step="$(crossing_field step)"
+    fi
+    deployed="$(tr -d '[:space:]' < "$LAST_DEPLOYED_SHA_FILE" 2>/dev/null)"
+    # A checkpointed record whose write did not return success is trusted
+    # only once it is synced, with its directory; otherwise the run is
+    # treated as starting.
+    if [ "$step" = checkpointed ] && [ "$CHECKPOINT_WRITE_OK" -ne 1 ] && ! state_sync "$CROSS_RECORD"; then
+        echo "  ⚠ The crossing record reads checkpointed, but it could not be made durable;"
+        echo "    the run is treated as starting."
+        disk_step="$step"
+        step=starting
+    fi
+    if { [ "$step" = checkpointed ] || [ "$step" = absent ]; } && [ "$deployed" = "$CROSS_TARGET" ]; then
+        echo ""
+        echo "✗ The install ended after $CROSS_TARGET was started, answered /health and was"
+        echo "  recorded in $LAST_DEPLOYED_SHA_FILE. It is left running."
+        if [ "$step" = checkpointed ]; then
+            echo "  The crossing record ($CROSS_RECORD) is kept at step checkpointed: the next"
+            echo "  run of this script removes it:"
+            echo "      sudo $SCRIPT_DIR/update.sh"
+        fi
+        echo "  The previous checkout, before the merge, is kept at $CROSS_PRE_DIR."
+        echo ""
+        end_trap "$rc"
+    fi
+    echo ""
+    echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+    echo "  INSTALL OF THE CROSSED CHECKOUT FAILED (step: $step)"
+    echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+    echo ""
+    systemctl stop dtk 2>/dev/null
+    if wait_backend_stopped; then
+        $COMPOSE down --remove-orphans >/dev/null 2>&1
+        svc_line="STOPPED, with no backend process left running"
+    else
+        svc_line="asked to stop, but the backend was still running after 60s (systemctl status dtk)"
+    fi
+    # The flag again, once: a failure is reported, not retried.
+    if crossing_absent "$UNRESOLVED_FLAG"; then
+        if ( mkdir -p "$UNRESOLVED_FLAG_DIR" && chmod 0700 "$UNRESOLVED_FLAG_DIR" \
+                && state_write 600 "$UNRESOLVED_FLAG" "" ) 2>/dev/null && ensure_unresolved_dropin 2>/dev/null; then
+            flag_line="set again ($UNRESOLVED_FLAG)"
+        else
+            flag_line="⚠ Could not set the start flag $UNRESOLVED_FLAG again: dtk is NOT kept from starting on a reboot"
+        fi
+    else
+        flag_line="kept from starting by $UNRESOLVED_FLAG"
+    fi
+    echo "  State of the unit:"
+    echo "    • code: $CROSS_TARGET, the crossing's target, not moved (there is no"
+    echo "      earlier commit in this layout to return to)"
+    echo "    • dtk service: $svc_line; $flag_line"
+    echo "    • crossing record: $CROSS_RECORD, at step ${disk_step:-$step}"
+    case "$step" in
+        crossed|installing)
+            echo "    • database: not migrated by this run"
+            echo ""
+            echo "  The next run installs again, from the start, with new backups:"
+            echo "      sudo $SCRIPT_DIR/update.sh" ;;
+        *)
+            echo "    • database: NOT restored. The migration had begun, and the new version"
+            echo "      may have been started and saved data."
+            echo "    • backup taken with the backend stopped, before the migration:"
+            echo "      $(crossing_field dump | grep . || echo '(not recorded)')"
+            echo ""
+            echo "  The next run refuses until this is resolved by hand: restore that backup"
+            echo "  (the database only), or, in the next release, roll back to the previous"
+            echo "  checkout." ;;
+    esac
+    echo "  The previous checkout, before the merge, is kept at $CROSS_PRE_DIR."
+    echo ""
+    show_update_page_if_unresolved
+    end_trap "$rc"
+}
+
 on_exit() {
     local rc=$?
     trap '' HUP INT TERM PIPE
     if [ "$UPDATE_OK" -eq 1 ]; then
         return 0
+    fi
+    if [ "$CROSSED" -eq 1 ]; then
+        crossed_on_exit "$rc"
     fi
     # Every step below handles its own failures; one failing must not abort
     # the rest of the restore.
@@ -2860,33 +2072,6 @@ on_exit() {
     # announced as a restore.
     if [ "$SERVICE_STOPPED" -eq 1 ] || [ "$RESTORE_ARMED" -eq 1 ] || [ "$STACK_TOUCHED" -eq 1 ]; then
         start_trap_log
-    fi
-    # A crossing this run had begun (step 0b). From the exchange on, the
-    # record and the HEADs settle it here. Before that the old checkout is
-    # unchanged, and <root>.new is left for the next run's start to remove,
-    # since a child of this run (the clone, the copy) may still be writing
-    # into it.
-    if [ "$CROSS_STAGE" = exchanging ]; then
-        echo ""
-        crossing_settle || true
-    elif [ "$CROSS_STAGE" = building ]; then
-        echo ""
-        echo "  The new checkout being built at $CROSS_NEW is left as it is; the next"
-        echo "  run of this script removes it. $CROSS_ROOT was not changed by it."
-    fi
-    # While a crossing record is at the exchange or after it, the root may be
-    # the new checkout: nothing is restored, no restore_code, no start; the
-    # flag keeps the service down until the install.
-    case "$(sed -n 's/^step //p' "$CROSS_RECORD" 2>/dev/null | head -n 1)" in
-        exchanging|renaming|crossed)
-            echo ""
-            echo "  The crossing record ($CROSS_RECORD) is kept: nothing is restored,"
-            echo "  and the service stays down. The next run of update.sh goes on from it."
-            end_trap "$rc" ;;
-    esac
-    # A crossing that stopped the service and did not exchange starts it again.
-    if [ "$CROSS_SERVICE_STOPPED" -eq 1 ]; then
-        crossing_restart_if_stopped
     fi
     if [ "$SERVICE_STOPPED" -eq 1 ]; then
         restore_after_stop
@@ -2902,9 +2087,9 @@ on_exit() {
         # Pre-stop failure with container state untouched: clean up only what
         # this script itself created.
         if [ -n "$DUMP_FILE" ] && [ "$BACKUP_VERIFIED" -eq 0 ]; then
-            # Never leave a partial/unverified dump behind — rollback-update.sh
-            # picks the newest dump and must not find a broken one.
-            rm -f "$DUMP_FILE"
+            # An unverified dump never had a selectable name; its partial
+            # file goes.
+            rm -f "$(partial_name "$DUMP_FILE")"
         fi
         echo ""
         echo "✗ Update aborted before the running service was touched."
@@ -2931,7 +2116,6 @@ on_exit() {
             echo "    now, against a database this update did not migrate."
             echo "    To move the code back by hand:"
             echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT checkout -B <branch> ${RESTORE_SHA:-<previous commit>}"
-            echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT submodule update --init --recursive"
         elif backend_healthy; then
             echo "  ✓ The service was not restarted and is still serving the previous"
             echo "    version ($RESTORE_SHA): it is active and the backend answers /health."
@@ -2961,8 +2145,8 @@ relaunch_kiosk() {  # relaunch_kiosk <which address, for the message>
 # ---------------------------------------------------------------------------
 # --resolve-forward: accept the version a started-then-failed update left in
 # place, instead of rolling back. Nothing is changed until everything checks:
-#   • HEAD is exactly the record's failed commit, every submodule is on its
-#     pin and no tracked file is modified (a different commit would need its
+#   • HEAD is exactly the record's failed commit and no tracked file is
+#     modified (a different commit would need its
 #     own update, with its own backup and migration);
 #   • the database's alembic_version equals the migration head of the backend
 #     checked out, read with only the db container running, as in step 7.
@@ -2973,7 +2157,7 @@ relaunch_kiosk() {  # relaunch_kiosk <which address, for the message>
 # after an update.
 # ---------------------------------------------------------------------------
 resolve_forward() {
-    local want now sub_status db_rev heads i
+    local want now db_rev heads i
     want="$(record_field failed-commit)"
     now="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null)"
     echo "→ Resolving forward to the failed update's version: ${want:-(not recorded)}"
@@ -2985,26 +2169,6 @@ resolve_forward() {
     if ! tracked_files_modified; then
         echo "✗ The checkout has modified tracked files. Resolve them first:"
         echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT status"
-        return 1
-    fi
-    if ! sub_status="$(run_as_repo_owner git -C "$PROJECT_ROOT" submodule status --recursive 2>/dev/null)" \
-            || printf '%s\n' "$sub_status" | grep -qv '^ '; then
-        echo "✗ A submodule is not on the commit $want pins (or could not be read):"
-        printf '%s\n' "$sub_status" | sed 's/^/      /'
-        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT submodule update --init --recursive"
-        return 1
-    fi
-    # The pins are $want's own gitlinks, not the index's: a gitlink staged to
-    # another commit, with the submodule on it, passes the check above.
-    if ! gitlinks_match_head "$PROJECT_ROOT" checked-out; then
-        echo "✗ A submodule's staged pointer or checked-out commit is not the one $want"
-        echo "  records. To see which:"
-        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT diff --cached HEAD --submodule"
-        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT submodule status --recursive"
-        echo "  To put them back on $want's pins (a staged pointer is discarded; the"
-        echo "  commit it named stays in the submodule):"
-        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT reset -q -- <submodule path>"
-        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT submodule update --init --recursive"
         return 1
     fi
     if ! backend_fully_stopped; then
@@ -3081,17 +2245,6 @@ resolve_forward() {
     echo "    can be run again once the cause is found: journalctl -u dtk -n 50"
     return 1
 }
-# A crossing that an earlier run left part-way (a stop, SIGKILL, a power
-# cut) is finished or undone before anything else, since everything below
-# reads the checkout.
-CROSS_SETTLED=0
-crossing_settle || CROSS_SETTLED=$?
-case "$CROSS_SETTLED" in
-    0) ;;
-    3) exit 3 ;;
-    *) exit 1 ;;
-esac
-
 if [ "$RESOLVE_FORWARD" -eq 1 ]; then
     if resolve_forward; then exit 0; else exit 1; fi
 fi
@@ -3158,10 +2311,19 @@ elif [ -n "$PRE_HEAD" ] && [ "$DO_PULL" -eq 1 ]; then
     RESTORE_SHA_SOURCE="the commit checked out before this update; there was no usable record of the last deployed version"
 fi
 
+# A crossed install has no version to return to in this layout: a failure
+# leaves the code where the crossing put it (see crossed_on_exit), and there
+# is no pull.
+if [ "$CROSSED" -eq 1 ]; then
+    RESTORE_SHA=""
+    RESTORE_SHA_SOURCE=""
+    DO_PULL=0
+fi
+
 # Without a version to return to, a failure after the stop could be put back
 # by nothing, and the unit would be left in a state no script can resolve.
 # Refused here, before anything has changed.
-if [ -z "$RESTORE_SHA" ]; then
+if [ -z "$RESTORE_SHA" ] && [ "$CROSSED" -ne 1 ]; then
     echo "✗ There is no record of which version this unit is running, so a failed"
     echo "  update could not be undone. Nothing has been changed."
     case "$PREV_RECORD_STATE" in
@@ -3183,11 +2345,10 @@ fi
 # aside (0b), but here nothing vouches for the checkout. So it is checked as
 # it is, before anything changes, and refused if it is not exactly a commit
 # that descends from the deployed one:
-#   • every submodule's staged pointer and checked-out commit are the
-#     gitlinks HEAD records (gitlinks_match_head), so the commit installed is
-#     the commit that will be recorded as deployed;
-#   • no tracked file is modified or staged, in the superproject or in any
-#     submodule (tracked_files_modified, recursive), for the same reason;
+#   • no tracked file is modified or staged (tracked_files_modified), and
+#     none is marked assume-unchanged or skip-worktree
+#     (flagged_index_entries), so the commit installed is the commit that
+#     will be recorded as deployed;
 #   • last-deployed-SHA is HEAD or an ancestor of it. Going back to an older
 #     version is a rollback: rollback-update.sh restores the database the
 #     older code expects, which an update cannot. Nothing here consults the
@@ -3198,22 +2359,6 @@ fi
 # deployed one.
 if [ "$DO_PULL" -eq 0 ]; then
     NOPULL_RC=0
-    gitlinks_match_head "$PROJECT_ROOT" checked-out || NOPULL_RC=$?
-    if [ "$NOPULL_RC" -ne 0 ]; then
-        echo "✗ --no-pull: a submodule is not on the commit HEAD records ($PRE_HEAD),"
-        echo "  or its staged pointer differs from it (or this could not be read)."
-        echo "  Installing it would deploy code that is not the commit recorded as"
-        echo "  deployed. Nothing has been changed. To see which:"
-        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT diff --cached HEAD --submodule"
-        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT submodule status --recursive"
-        echo "  To put every submodule on HEAD's pins (a staged pointer is dropped; the"
-        echo "  commit it named stays in the submodule):"
-        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT reset -q -- <submodule path>"
-        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT submodule update --init --recursive"
-        echo "  then run this again."
-        exit 1
-    fi
-    NOPULL_RC=0
     NOPULL_FLAGGED="$(flagged_index_entries)" || NOPULL_RC=$?
     if [ "$NOPULL_RC" -ne 0 ] || [ -n "$NOPULL_FLAGGED" ]; then
         echo "✗ --no-pull: tracked files are marked assume-unchanged or skip-worktree"
@@ -3221,14 +2366,12 @@ if [ "$DO_PULL" -eq 0 ]; then
         echo "  them, and installing the checkout could deploy modified code as the"
         echo "  commit recorded as deployed. Nothing has been changed."
         if [ -n "$NOPULL_FLAGGED" ]; then
-            echo "  The files (a lowercase tag is assume-unchanged, S is skip-worktree; a"
-            echo "  path with a directory in front of it may be in a submodule):"
+            echo "  The files (a lowercase tag is assume-unchanged, S is skip-worktree):"
             printf '%s\n' "$NOPULL_FLAGGED" | sed 's/^/      /'
         fi
-        echo "  Clear the flag in the repository that owns each file (the superproject,"
-        echo "  or the submodule the path begins with, giving the path inside it), look"
-        echo "  at what git then reports, and run this again:"
-        echo "      sudo -u $REPO_USER git -C <repository> update-index --no-assume-unchanged --no-skip-worktree <file>"
+        echo "  Clear the flag on each file, look at what git then reports, and run"
+        echo "  this again:"
+        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT update-index --no-assume-unchanged --no-skip-worktree <file>"
         echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT status --short"
         exit 1
     fi
@@ -3236,20 +2379,19 @@ if [ "$DO_PULL" -eq 0 ]; then
     tracked_files_modified || NOPULL_RC=$?
     if [ "$NOPULL_RC" -ne 0 ]; then
         echo "✗ --no-pull: the checkout has modified tracked files (changed or staged),"
-        echo "  in the superproject or a submodule, or this could not be read."
+        echo "  or this could not be read."
         echo "  Installing them would deploy code that is not the commit recorded as"
         echo "  deployed. Nothing has been changed. To see them:"
         echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT status --short"
-        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT submodule foreach --recursive git status --short"
         echo "  Copy aside anything worth keeping, commit it, or discard it, then run"
         echo "  this again. To discard every local change to tracked files:"
         echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT reset --hard HEAD"
-        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT submodule foreach --recursive git reset --hard HEAD"
         exit 1
     fi
     # RESTORE_SHA is the deployed commit here: --no-pull takes no other target.
+    # A crossed install has none; the crossing checked its HEAD.
     NOPULL_RC=0
-    run_as_repo_owner git -C "$PROJECT_ROOT" merge-base --is-ancestor "$RESTORE_SHA" "$PRE_HEAD" 2>/dev/null || NOPULL_RC=$?
+    [ "$CROSSED" -eq 1 ] || run_as_repo_owner git -C "$PROJECT_ROOT" merge-base --is-ancestor "$RESTORE_SHA" "$PRE_HEAD" 2>/dev/null || NOPULL_RC=$?
     if [ "$NOPULL_RC" -ne 0 ]; then
         if [ "$NOPULL_RC" -eq 1 ]; then
             echo "✗ --no-pull: the code checked out ($PRE_HEAD) does not descend from the version"
@@ -3295,7 +2437,11 @@ if [ -n "$SAVED_FRONTEND_IMAGE" ] && [ -n "$FRONTEND_IMAGE" ]; then
 fi
 
 echo "→ Recorded what is running, to put back if the update fails:"
-echo "    code:     ${RESTORE_SHA:-(unknown — a failure will leave the checkout where it is)}"
+if [ "$CROSSED" -eq 1 ]; then
+    echo "    code:     (a crossed install: a failure leaves the checkout on $PRE_HEAD)"
+else
+    echo "    code:     ${RESTORE_SHA:-(unknown — a failure will leave the checkout where it is)}"
+fi
 if [ -n "$SAVED_FRONTEND_TAG" ]; then
     echo "    frontend: $SAVED_FRONTEND_IMAGE (kept as $SAVED_FRONTEND_TAG)"
 elif [ -n "$SAVED_FRONTEND_IMAGE" ]; then
@@ -3323,12 +2469,12 @@ echo ""
 #     started this.
 #
 #     Local modifications are COPIED ASIDE, never discarded unseen: every
-#     modified tracked file, in the superproject and in each submodule, is
-#     saved under /var/lib/dtk/local-mods-<timestamp>/ with a patch per level
-#     that reproduces the whole set. Untracked and ignored files are left
-#     where they are. On an appliance an unknown file may be the only copy of
-#     something, so this script never deletes or overwrites one — a pull
-#     that an untracked or ignored file would block is reported, not forced.
+#     modified tracked file is saved under
+#     /var/lib/dtk/local-mods-<timestamp>/checkout/ with a patch that
+#     reproduces the whole set. Untracked files are left where they are.
+#     On an appliance an unknown file may be the only copy of something, so
+#     this script never deletes one — a pull that an untracked file would
+#     block is reported, not forced.
 #
 #     Runs before anything is built or stopped, so any failure here leaves
 #     the unit serving the current version (the EXIT trap's "nothing
@@ -3376,176 +2522,44 @@ if [ "$DO_PULL" -eq 1 ]; then
         exit 1
     fi
 
-    # Submodules that the upstream commit holds as folders: a gitlink at HEAD
-    # (mode 160000) whose path is a tree (040000) upstream. A fast-forward
-    # cannot make that change in place: every file such a submodule tracks is
-    # untracked from the superproject's side. Such an update is a crossing,
-    # built beside this checkout and exchanged for it (crossing_cross, and the
-    # rule over the crossing functions). Every check it depends on is made
-    # here, before anything changes.
-    CROSSING=""
-    CROSS_PATHS=()
-    CROSS_HEAD_TREE="$(run_as_repo_owner git -C "$PROJECT_ROOT" ls-tree -r HEAD)"
-    while IFS= read -r line; do
-        [ "${line%% *}" = 160000 ] || continue
-        path="${line#*$'\t'}"
-        up_entry="$(run_as_repo_owner git -C "$PROJECT_ROOT" ls-tree "$PULL_UPSTREAM" -- "$path")"
-        [ "${up_entry%% *}" = 040000 ] || continue
-        CROSSING="${CROSSING:+$CROSSING }$path"
-        CROSS_PATHS+=("$path")
-    done <<< "$CROSS_HEAD_TREE"
-
-    if [ -n "$CROSSING" ]; then
-        echo "  The new code will hold $CROSSING as folders instead of submodules."
-        CROSS_RC=0
-        gitlinks_match_head "$PROJECT_ROOT" checked-out || CROSS_RC=$?
-        if [ "$CROSS_RC" -ne 0 ]; then
-            echo ""
-            echo "✗ A submodule is not on the commit HEAD records (or its staged pointer"
-            echo "  differs from it, or it is not checked out, or this could not be read),"
-            echo "  and its files can become this repository's own only from that commit."
-            echo "  Nothing has been changed. To see which:"
-            echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT submodule status --recursive"
-            echo "  To put every submodule on HEAD's pins (a staged pointer is dropped; the"
-            echo "  commit it named stays in the submodule):"
-            echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT reset -q -- <submodule path>"
-            echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT submodule update --init --recursive"
-            echo "  then run this again."
-            exit 1
-        fi
-        # git does not report a change to such a file, so the save below
-        # cannot keep it, and the new checkout is built without it.
-        CROSS_RC=0
-        CROSS_FLAGGED="$(flagged_index_entries)" || CROSS_RC=$?
-        CROSS_FLAGGED_HERE="$(printf '%s\n' "$CROSS_FLAGGED" | awk -v paths="$CROSSING" '
-            BEGIN { n = split(paths, p, " ") }
-            { for (i = 1; i <= n; i++) if (index(substr($0, 3), p[i] "/") == 1) { print; next } }')"
-        if [ "$CROSS_RC" -ne 0 ] || [ -n "$CROSS_FLAGGED_HERE" ]; then
-            echo ""
-            echo "✗ Files in $CROSSING are marked assume-unchanged or skip-worktree (or"
-            echo "  the index could not be read), so git does not report changes to"
-            echo "  them, and a change to one would be left behind unsaved."
-            echo "  Nothing has been changed."
-            if [ -n "$CROSS_FLAGGED_HERE" ]; then
-                echo "  The files (a lowercase tag is assume-unchanged, S is skip-worktree):"
-                printf '%s\n' "$CROSS_FLAGGED_HERE" | sed 's/^/      /'
-            fi
-            echo "  Clear the flag in the submodule (giving the path inside it), look at"
-            echo "  what git then reports, and run this again:"
-            echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT/<submodule> update-index --no-assume-unchanged --no-skip-worktree <file>"
-            echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT/<submodule> status --short"
-            exit 1
-        fi
-        for path in "${CROSS_PATHS[@]}"; do
-            # The gitfile must be a file naming a repository outside the
-            # submodule's folder; a .git directory there is the repository
-            # itself, and its untracked files would be carried into the new
-            # checkout.
-            gitdir="$(run_as_repo_owner git -C "$PROJECT_ROOT/$path" rev-parse --absolute-git-dir 2>/dev/null || true)"
-            subdir="$(cd "$PROJECT_ROOT/$path" 2>/dev/null && pwd -P || true)"
-            if [ -L "$PROJECT_ROOT/$path/.git" ] || [ ! -f "$PROJECT_ROOT/$path/.git" ] \
-                    || [ -z "$gitdir" ] || [ -z "$subdir" ] || [ "${gitdir#"$subdir"/}" != "$gitdir" ]; then
-                echo ""
-                echo "✗ $path keeps its repository inside its own folder ($path/.git is not"
-                echo "  a gitfile naming one elsewhere), which this script does not carry"
-                echo "  over to the new checkout. Nothing has been changed. To move the"
-                echo "  repository into .git/modules:"
-                echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT submodule absorbgitdirs"
-                echo "  then run this again."
-                exit 1
-            fi
-            # A submodule inside it is not part of the new tree.
-            nested="$(run_as_repo_owner git -C "$PROJECT_ROOT/$path" ls-files --stage)"
-            if printf '%s\n' "$nested" | grep -q '^160000 '; then
-                echo ""
-                echo "✗ $path holds submodules of its own, which this script cannot turn"
-                echo "  into folders. Nothing has been changed."
-                exit 1
-            fi
-        done
-        # The new checkout is cloned without submodules, so every gitlink at
-        # HEAD has to become a folder.
-        if [ "$(printf '%s\n' "$CROSS_HEAD_TREE" | grep -c '^160000 ')" -ne "${#CROSS_PATHS[@]}" ]; then
-            echo ""
-            echo "✗ The new code holds $CROSSING as folders but keeps other submodules,"
-            echo "  which this script cannot carry over. Nothing has been changed."
-            exit 1
-        fi
-    fi
-
-    # Modified tracked files, superproject and submodules.
-    #
-    # --ignore-submodules=dirty, not =all: =all hides a submodule gitlink that
-    # has been STAGED to a different commit, and `submodule update` later
-    # follows the index, so the unit would install that staged pointer's code
-    # while CURRENT_SHA recorded the superproject commit that pins a different
-    # one — an older backend's migrations against a newer database. Verified:
-    # with =all the staged gitlink reports clean, with =dirty it is named.
-    # =dirty still keeps a merely-dirty submodule from being counted twice,
-    # which is what the loop below handles.
+    # Modified tracked files.
     #
     # Captured by assignment, never inside `[ -n "$(...)" ]`. A git failure
     # there yields empty stdout, reads as "clean", and set -e does not fire on
     # a substitution inside a test — verified with a diff exiting 128. A
     # repository we cannot interrogate must abort, not be reset unsaved.
-    SUPER_DIRTY="$(run_as_repo_owner git -C "$PROJECT_ROOT" diff HEAD --name-only --ignore-submodules=dirty)"
-    SUB_PATHS="$(run_as_repo_owner git -C "$PROJECT_ROOT" submodule foreach --quiet --recursive 'printf "%s\n" "$displaypath"')"
-    SUB_DIRTY=""
-    for sub in $SUB_PATHS; do
-        SUB_STATUS="$(run_as_repo_owner git -C "$PROJECT_ROOT/$sub" diff HEAD --name-only)"
-        if [ -n "$SUB_STATUS" ]; then
-            SUB_DIRTY="$SUB_DIRTY $sub"
-        fi
-    done
+    LOCAL_DIRTY="$(run_as_repo_owner git -C "$PROJECT_ROOT" diff HEAD --name-only)"
 
-    if [ -n "$SUPER_DIRTY" ] || [ -n "$SUB_DIRTY" ]; then
+    if [ -n "$LOCAL_DIRTY" ]; then
         MODS_DIR="/var/lib/dtk/local-mods-$(date +%Y%m%d-%H%M%S)"
         echo ""
         echo "  ⚠ This unit has locally modified files. Saving them to:"
         echo "      $MODS_DIR"
         mkdir -p "$MODS_DIR"
 
-        # save_local_level <repo-dir> <label> [extra git diff args...]
-        # A copy of each modified file under its own path, plus one patch
-        # that reproduces the level. Either alone recovers the work; together
+        # save_local_mods <dest>: a copy of each modified file under its own
+        # path, plus one patch that reproduces the set. Either alone recovers the work; together
         # they also show what it was applied to.
         #
         # Deliberately strict — no `|| true` anywhere in here. If a diff
         # cannot be read or a copy cannot be written, this fails while the
         # working tree is still intact, and the reset below never runs. A
         # failure to save must not be followed by a discard.
-        save_local_level() {
-            local dir="$1" label="$2"; shift 2
-            local dest="$MODS_DIR/$label" f index_entry
+        save_local_mods() {
+            local dir="$PROJECT_ROOT" dest="$1" f
             mkdir -p "$dest"
             # --binary so a changed binary file's bytes survive in the patch
             # as well as in the copy below.
-            run_as_repo_owner git -C "$dir" diff HEAD --binary "$@" > "$dest/local.patch"
+            run_as_repo_owner git -C "$dir" diff HEAD --binary > "$dest/local.patch"
             # -z into a file, because a NUL-delimited list cannot be held in a
             # shell variable and `--name-only` alone returns non-ASCII paths
             # git-quoted ("caf\303\251.txt"), which no file test then matches
             # — the file would be silently skipped and then reset away.
             # Redirecting to a file keeps the git call's own exit status under
             # set -e, unlike a pipe.
-            run_as_repo_owner git -C "$dir" diff HEAD --name-only -z "$@" > "$dest/.names"
+            run_as_repo_owner git -C "$dir" diff HEAD --name-only -z > "$dest/.names"
             while IFS= read -r -d "" f; do
                 [ -n "$f" ] || continue
-                # A submodule gitlink is a directory by nature, so it must
-                # not trip the check below. Its own modifications are saved by
-                # that submodule's own pass, and the commit a staged pointer
-                # named still exists in the submodule's object store, so the
-                # superproject reset loses nothing recoverable.
-                # --literal-pathspecs is a TOP-LEVEL git option, not an
-                # ls-files one. Placed after the subcommand, git errors out and
-                # the mode reads as empty, which silently defeats this check
-                # and sends every gitlink into the refusal below. Captured by
-                # assignment with no pipe, so a git failure aborts rather than
-                # being read as "not a gitlink".
-                index_entry="$(run_as_repo_owner git -C "$dir" --literal-pathspecs ls-files --stage -- "$f")"
-                if [ "${index_entry%% *}" = "160000" ]; then
-                    echo "      $label: $f (submodule pointer)"
-                    continue
-                fi
                 if [ -e "$dir/$f" ] && [ ! -f "$dir/$f" ]; then
                     # The tracked path has been replaced by a directory (or
                     # something else). `reset --hard` would delete whatever is
@@ -3554,7 +2568,7 @@ if [ "$DO_PULL" -eq 1 ]; then
                     # replaced by a directory holding an untracked file loses
                     # that file to the reset.
                     echo ""
-                    echo "✗ '$label/$f' is tracked as a file but is now something else"
+                    echo "✗ '$f' is tracked as a file but is now something else"
                     echo "  on this unit. Restoring the tracked file would delete"
                     echo "  whatever is there, and this script does not delete what it"
                     echo "  cannot save. Move it aside by hand, then run this again."
@@ -3565,82 +2579,38 @@ if [ "$DO_PULL" -eq 1 ]; then
                 # patch above still records the deletion.
                 [ -f "$dir/$f" ] || continue
                 install -D "$dir/$f" "$dest/files/$f"
-                echo "      $label: $f"
+                echo "      $f"
             done < "$dest/.names"
             rm -f "$dest/.names"
         }
 
-        if [ -n "$SUPER_DIRTY" ]; then
-            save_local_level "$PROJECT_ROOT" superproject --ignore-submodules=dirty
-        fi
-        for sub in $SUB_DIRTY; do
-            save_local_level "$PROJECT_ROOT/$sub" "$sub"
-        done
+        save_local_mods "$MODS_DIR/checkout"
 
         # Now discard them, so the unit ends up running the commit it says it
         # is running. Only tracked files are touched: untracked files are left
         # alone, because on an appliance an unknown file may be the only copy
         # of something and this script will not delete one.
-        # Set BEFORE the first reset, not after the last. Otherwise a
-        # superproject reset that succeeds followed by a submodule reset that
-        # fails (a stale index.lock will do it) leaves the flag at zero, and
-        # the trap prints "nothing changed" after modifications were
-        # discarded, which NEH-215 exists to prevent.
-        # A crossing builds the new checkout from the target commit, without
-        # them, and leaves this checkout, kept as <root>.pre-merge, with them.
-        if [ -n "$CROSSING" ]; then
-            echo "  ✓ Saved. The new checkout is built without them; this checkout keeps"
-            echo "    them. To see what was set aside:"
-            echo "      ls -R $MODS_DIR"
-        else
-            TREE_TOUCHED=1
-            run_as_repo_owner git -C "$PROJECT_ROOT" reset --hard HEAD >/dev/null
-            run_as_repo_owner git -C "$PROJECT_ROOT" submodule foreach --quiet --recursive 'git reset --hard HEAD' >/dev/null
-            echo "  ✓ Saved and reset. To see what was set aside:"
-            echo "      ls -R $MODS_DIR"
-        fi
+        # Set BEFORE the reset: a reset that fails part-way may already have
+        # discarded modifications, and the trap must not then print "nothing
+        # changed" (NEH-215).
+        TREE_TOUCHED=1
+        run_as_repo_owner git -C "$PROJECT_ROOT" reset --hard HEAD >/dev/null
+        echo "  ✓ Saved and reset. To see what was set aside:"
+        echo "      ls -R $MODS_DIR"
     fi
 
     echo ""
-    if [ -n "$CROSSING" ]; then
-        if ! crossing_cross; then
-            exit 1
-        fi
-        # The crossing ends this run. The checkout is now the new code; the
-        # steps below (the dependency check, the build, the migration, the
-        # record of what is deployed) are this script's, written for the
-        # submodule layout, and the new code's update.sh does them for its own
-        # layout. The service was stopped before the exchange; the
-        # unresolved-deployment flag keeps it from starting the new checkout,
-        # and the crossing record stays at crossed, until that run installs
-        # it and clears both.
-        echo ""
-        echo "✓ $CROSS_ROOT now holds the new code ($CROSS_TARGET), with"
-        echo "  $CROSSING as folders. The previous checkout is kept at $CROSS_PRE_DIR."
-        echo "  The new version is not installed yet: nothing was rebuilt or migrated."
-        echo "  The service is stopped, and the flag $UNRESOLVED_FLAG"
-        echo "  keeps it from starting again before the install. The next run of"
-        echo "  update.sh installs the new version and clears the flag; run it now:"
-        echo "      sudo $SCRIPT_DIR/update.sh"
-        UPDATE_OK=1
-        exit 3
-    fi
     # From here the checkout may stop matching what is running: a failure
     # anywhere below puts it back (0a, and the EXIT trap).
     RESTORE_ARMED=1
-    # --no-overwrite-ignore: git's default replaces an ignored file at a path
-    # the new commit tracks, with no copy anywhere. On an appliance an ignored
-    # file (a database, an environment file, build output) may be the only
-    # copy of something, so the fast-forward refuses instead and git names it.
-    if ! run_as_repo_owner git -C "$PROJECT_ROOT" merge --ff-only --no-overwrite-ignore "$PULL_UPSTREAM"; then
+    if ! run_as_repo_owner git -C "$PROJECT_ROOT" merge --ff-only "$PULL_UPSTREAM"; then
         echo ""
         echo "✗ Fast-forward to $PULL_UPSTREAM failed. The usual cause left at this"
-        echo "  point is an untracked or ignored file on the unit that the update"
-        echo "  would overwrite — git names it above. Move it aside by hand; this"
+        echo "  point is an untracked file on the unit that the update would"
+        echo "  overwrite — git names it above. Move it aside by hand; this"
         echo "  script will not delete a file it did not put there."
         exit 1
     fi
-    run_as_repo_owner git -C "$PROJECT_ROOT" submodule update --init --recursive
     echo ""
     fail_point fetched
 fi
@@ -3655,7 +2625,19 @@ tighten_existing_dumps || true
 # git runs as the repo owner: root-run git can fail dubious-ownership on the
 # user-cloned repo, and "unknown" here would poison both the snapshot and
 # (on success) last-deployed-SHA.
-CURRENT_SHA="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || echo "unknown")"
+if [ "$CROSSED" -eq 1 ]; then
+    # The record's target, checked against HEAD by crossing_check. Before
+    # anything is built: the sentinel crossed-merge in pre-update-SHA, then
+    # the record at installing, both durable.
+    CURRENT_SHA="$CROSS_TARGET"
+    if ! state_write 644 "$SHA_FILE" "crossed-merge"$'\n'; then
+        echo "✗ Could not write crossed-merge to $SHA_FILE; not installing without it."
+        exit 1
+    fi
+    crossing_set_phase installing || exit 1
+else
+    CURRENT_SHA="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || echo "unknown")"
+fi
 echo "→ Version being installed: $CURRENT_SHA"
 
 # Manual-recovery snapshot, taken BEFORE any build or dependency work so the
@@ -3711,8 +2693,6 @@ if {
     else
         echo "previously-deployed: (no record)"
     fi
-    echo "submodules:"
-    run_as_repo_owner git -C "$PROJECT_ROOT" submodule status 2>/dev/null || echo "  (unavailable)"
     echo "pixi: $(run_as_user "$PIXI_BIN" --version 2>/dev/null || echo '(unavailable)')"
     echo "installing-pixi-lock-sha256: $(file_digest "$PROJECT_ROOT/backend/pixi.lock" || true)"
     echo "previously-deployed-frontend-image: $(previous_frontend_image || true)"
@@ -3733,11 +2713,11 @@ echo ""
 
 # ---------------------------------------------------------------------------
 # 2. Honesty check: does this update need the internet?
-#    package.json / pixi.toml live INSIDE the frontend & backend submodules,
-#    so in the superproject a dependency change shows up as a moved submodule
-#    pointer. We compare the last successfully-deployed commit against HEAD.
-#    If a submodule pointer moved we warn — and, when the submodule contents
-#    are available locally, we confirm precisely whether a manifest changed.
+#    The dependency manifests (frontend/package*.json, backend/pixi.toml,
+#    backend/pixi.lock, backend/package*.json) are compared between the last
+#    successfully-deployed commit and HEAD; a change in any of them warns.
+#    A crossed install (see CROSSED) is not compared: the previous commit is
+#    in the old layout, and the whole install runs.
 #
 #    Every git call below runs as the repo owner. Root-run git fails
 #    dubious-ownership on a user-cloned repo unless SUDO_UID happens to name
@@ -3767,37 +2747,22 @@ if [ "$PREV_RECORD_STATE" = present ] && [ "$PREV_DEPLOYED_SHA" != "$CURRENT_SHA
     esac
 fi
 
-if [ "$PREV_OBJ_STATE" = present ]; then
-    CHANGED_GITLINKS="$(run_as_repo_owner git -C "$PROJECT_ROOT" diff --name-only "$PREV_DEPLOYED_SHA" "$CURRENT_SHA" -- frontend backend 2>/dev/null || echo "")"
-    if [ -n "$CHANGED_GITLINKS" ]; then
-        # A submodule pointer moved. Try to confirm whether a dependency
-        # manifest actually changed inside it; fall back to a conservative
-        # warning if we cannot resolve the submodule commits offline.
-        for sub in frontend backend; do
-            case "$sub" in
-                frontend) manifests="package.json package-lock.json" ;;
-                backend)  manifests="pixi.toml pixi.lock package.json package-lock.json" ;;
-            esac
-            OLD_SUB="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse "$PREV_DEPLOYED_SHA:$sub" 2>/dev/null || echo "")"
-            NEW_SUB="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse "$CURRENT_SHA:$sub" 2>/dev/null || echo "")"
-            [ "$OLD_SUB" = "$NEW_SUB" ] && continue
-            if [ -d "$PROJECT_ROOT/$sub/.git" ] || [ -f "$PROJECT_ROOT/$sub/.git" ]; then
-                if run_as_repo_owner git -C "$PROJECT_ROOT/$sub" cat-file -e "$OLD_SUB^{commit}" 2>/dev/null \
-                   && run_as_repo_owner git -C "$PROJECT_ROOT/$sub" cat-file -e "$NEW_SUB^{commit}" 2>/dev/null; then
-                    # $manifests is a space-separated list of pathspecs; word
-                    # splitting is intended here.
-                    # shellcheck disable=SC2086
-                    if [ -n "$(run_as_repo_owner git -C "$PROJECT_ROOT/$sub" diff --name-only "$OLD_SUB" "$NEW_SUB" -- $manifests 2>/dev/null)" ]; then
-                        NEEDS_INTERNET=1
-                        echo "  • $sub dependencies changed ($manifests)."
-                    fi
-                    continue
-                fi
-            fi
-            # Could not resolve the submodule commits locally — be conservative.
-            NEEDS_INTERNET=1
-            echo "  • $sub pointer moved; cannot confirm dependencies offline."
-        done
+if [ "$CROSSED" -eq 1 ]; then
+    NEEDS_INTERNET=1
+    echo "  • This is the first install in the merged layout: the whole install"
+    echo "    runs, with nothing compared against the version before the crossing."
+elif [ "$PREV_OBJ_STATE" = present ]; then
+    MANIFESTS="frontend/package.json frontend/package-lock.json backend/pixi.toml backend/pixi.lock backend/package.json backend/package-lock.json"
+    # $MANIFESTS is a space-separated list of pathspecs; word splitting is
+    # intended here. Captured by assignment: a diff that cannot be read is a
+    # change that cannot be ruled out.
+    # shellcheck disable=SC2086
+    if ! CHANGED_MANIFESTS="$(run_as_repo_owner git -C "$PROJECT_ROOT" diff --name-only "$PREV_DEPLOYED_SHA" "$CURRENT_SHA" -- $MANIFESTS 2>/dev/null)"; then
+        NEEDS_INTERNET=1
+        echo "  • Could not compare the dependency manifests with the deployed version."
+    elif [ -n "$CHANGED_MANIFESTS" ]; then
+        NEEDS_INTERNET=1
+        echo "  • Dependencies changed: $(printf '%s' "$CHANGED_MANIFESTS" | tr '\n' ' ' | sed 's/ *$//')."
     fi
 else
     # Three different situations reach this branch, and only the first is a
@@ -4038,23 +3003,24 @@ for i in $(seq 1 30); do
 done
 
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
-DUMP_FILE="$BACKUP_DIR/pre-update-$TIMESTAMP.sql.gz"
+# The commit every dump of this run is bound to (see dump_name): the version
+# running, or crossed-merge in a crossed install.
+if [ "$CROSSED" -eq 1 ]; then
+    DUMP_BIND=crossed-merge
+else
+    DUMP_BIND="$RESTORE_SHA"
+fi
+DUMP_FILE="$(dump_name "$TIMESTAMP" "$DUMP_BIND")"
 echo "→ Trial backup while the unit still serves (checks pg_dump and free space;"
 echo "  replaced by the backup taken with the backend stopped in step 7):"
 echo "    $DUMP_FILE"
-# Through write_dump: created 0600, and a pg_dump failure fails the line even
-# though gzip exits 0.
-write_dump "$DUMP_FILE" $COMPOSE exec -T db pg_dump -U "$DATABASE_USER" -d "$DATABASE_NAME"
-
-# A failed pg_dump can still leave a tiny valid gzip (an empty stream gzips to
-# ~20 bytes). Refuse to proceed if the dump looks empty — better to abort than
-# to migrate with no real safety net.
-DUMP_BYTES="$(wc -c < "$DUMP_FILE" | tr -d ' ')"
-if [ "${DUMP_BYTES:-0}" -lt 100 ]; then
-    echo "✗ Backup looks empty (${DUMP_BYTES} bytes) — pg_dump likely failed."
+# Through take_dump: written 0600 under an unselectable name, verified, then
+# published.
+if ! take_dump "$DUMP_FILE"; then
     echo "  Refusing to migrate without a real backup. Aborting."
-    exit 1   # EXIT trap removes the bad dump and reports the actual state
+    exit 1   # EXIT trap reports the actual state
 fi
+DUMP_BYTES="$DUMP_TAKEN_BYTES"
 BACKUP_VERIFIED=1
 echo "  ✓ Backup written (${DUMP_BYTES} bytes)."
 
@@ -4063,7 +3029,13 @@ echo "  ✓ Backup written (${DUMP_BYTES} bytes)."
 # in place), so HEAD ($CURRENT_SHA) is the NEW version. The rollback target
 # is the commit that was RUNNING before this update — RESTORE_SHA, from
 # last-deployed-SHA or the pre-pull HEAD (step 0a) — never the new HEAD.
-if [ -n "$RESTORE_SHA" ]; then
+if [ "$CROSSED" -eq 1 ]; then
+    # Written already (step 1): crossed-merge, on which rollback-update.sh
+    # refuses.
+    echo "  No rollback target recorded (pre-update-SHA says crossed-merge): the"
+    echo "  version before this one is in the layout before the merge, kept at"
+    echo "  $CROSS_PRE_DIR."
+elif [ -n "$RESTORE_SHA" ]; then
     # The same commit a failure here restores to (0a), so that the rollback
     # the failure output names returns the code to it too.
     echo "$RESTORE_SHA" > "$SHA_FILE"
@@ -4093,14 +3065,10 @@ else
     rm -f "$REF_FILE" || true
 fi
 
-# Retention: keep only the newest $KEEP_DUMPS dumps.
+# Retention: keep only the newest $KEEP_DUMPS dumps, and the one the default
+# rollback takes (prune_dumps).
 echo "→ Pruning old backups (keeping newest $KEEP_DUMPS)..."
-# Filenames are our own fixed timestamped pattern; ls -t sorting is safe here.
-# shellcheck disable=SC2012
-ls -1t "$BACKUP_DIR"/pre-update-*.sql.gz 2>/dev/null | tail -n +$((KEEP_DUMPS + 1)) | while read -r old; do
-    echo "    removing $old"
-    rm -f "$old"
-done
+prune_dumps
 echo ""
 
 # ---------------------------------------------------------------------------
@@ -4177,22 +3145,20 @@ for i in $(seq 1 30); do
 done
 
 # The backup a failed update restores, taken now that nothing writes: the
-# backend is stopped and only the db container runs. Same write_dump (0600
-# from the start) and the same size check as the trial dump in step 5.
-RESTORE_DUMP="$BACKUP_DIR/pre-update-$(date +%Y%m%d-%H%M%S).sql.gz"
+# backend is stopped and only the db container runs. Through take_dump, as
+# the trial dump in step 5, bound to the same commit.
+RESTORE_DUMP="$(dump_name "$(date +%Y%m%d-%H%M%S)" "$DUMP_BIND")"
 if [ "$RESTORE_DUMP" = "$DUMP_FILE" ]; then
-    RESTORE_DUMP="$BACKUP_DIR/pre-update-$(date +%Y%m%d-%H%M%S)-stopped.sql.gz"
+    RESTORE_DUMP="$(dump_name "$(date +%Y%m%d-%H%M%S)-stopped" "$DUMP_BIND")"
 fi
 echo "→ Backing up the database with the backend stopped, to:"
 echo "    $RESTORE_DUMP"
 DUMP_STARTED_AT="$(date +%s)"
-write_dump "$RESTORE_DUMP" $COMPOSE exec -T db pg_dump -U "$DATABASE_USER" -d "$DATABASE_NAME"
-RESTORE_DUMP_BYTES="$(wc -c < "$RESTORE_DUMP" | tr -d ' ')"
-if [ "${RESTORE_DUMP_BYTES:-0}" -lt 100 ]; then
-    echo "✗ Backup looks empty (${RESTORE_DUMP_BYTES} bytes) — pg_dump likely failed."
+if ! take_dump "$RESTORE_DUMP"; then
     echo "  Refusing to migrate without a real backup."
-    exit 1   # EXIT trap removes it; no migration ran, so the database is untouched
+    exit 1   # EXIT trap: no migration ran, so the database is untouched
 fi
+RESTORE_DUMP_BYTES="$DUMP_TAKEN_BYTES"
 RESTORE_DUMP_VERIFIED=1
 echo "  ✓ Backup written (${RESTORE_DUMP_BYTES} bytes, $(( $(date +%s) - DUMP_STARTED_AT ))s)."
 # It replaces the trial dump: rollback-update.sh takes the newest dump and the
@@ -4220,8 +3186,15 @@ fi
 # Set before the call: a migration that fails part-way can leave the database
 # changed, and the restore then loads this run's dump. The record goes down
 # first, for a run killed during the migration: until this update either
-# succeeds or restores the database, code and database may not agree.
-if ! write_unresolved_marker migrated-not-restored; then
+# succeeds or restores the database, code and database may not agree. In a
+# crossed install the record is the crossing record, at migrating, naming
+# the verified dump.
+if [ "$CROSSED" -eq 1 ]; then
+    if ! crossing_set_phase migrating "$RESTORE_DUMP"; then
+        echo "  Not migrating without it."
+        exit 1
+    fi
+elif ! write_unresolved_marker migrated-not-restored; then
     # Nothing has been migrated: whatever of the record and the flag went
     # down would only keep the previous version from starting again.
     clear_unresolved_marker
@@ -4250,11 +3223,25 @@ echo ""
 # does, the record is rewritten to what a run cut off from here on leaves:
 # the new version started (or about to), possibly serving, possibly holding
 # new data. It stays until the new version is healthy.
-if ! write_unresolved_marker started-failed; then
-    echo "✗ Could not rewrite $UNRESOLVED_FILE; not starting the new version."
-    exit 1   # EXIT trap: the migration ran, so it restores code and database
+# In a crossed install the crossing record goes to starting, then the flag
+# is removed, both durably; from here a reboot can start the new version
+# (the accepted limit, see crossing_check's rules).
+if [ "$CROSSED" -eq 1 ]; then
+    if ! crossing_set_phase starting; then
+        echo "  Not starting the new version."
+        exit 1
+    fi
+    if ! state_remove "$UNRESOLVED_FLAG"; then
+        echo "✗ Could not remove $UNRESOLVED_FLAG; not starting the new version."
+        exit 1
+    fi
+else
+    if ! write_unresolved_marker started-failed; then
+        echo "✗ Could not rewrite $UNRESOLVED_FILE; not starting the new version."
+        exit 1   # EXIT trap: the migration ran, so it restores code and database
+    fi
+    rm -f "$UNRESOLVED_FLAG" 2>/dev/null || true
 fi
-rm -f "$UNRESOLVED_FLAG" 2>/dev/null || true
 echo "→ Starting service..."
 NEW_STARTED_AT="$(date +%s)"
 end_update_page
@@ -4272,10 +3259,41 @@ else
 fi
 echo ""
 
+# A crossed install's success, in order: last-deployed-SHA, then the
+# checkpointed phase (the checkpoint is both, on disk), then the frontend
+# record, then the crossing record removed. A failure after the checkpoint
+# ends the run with the version running (crossed_on_exit).
+if [ "$CROSSED" -eq 1 ]; then
+    if ! state_write 644 "$LAST_DEPLOYED_SHA_FILE" "$CURRENT_SHA"$'\n'; then
+        echo "✗ Could not write $LAST_DEPLOYED_SHA_FILE."
+        exit 1
+    fi
+    crossing_set_phase checkpointed || exit 1
+    # The finishing run's rule (crossing_check, checkpointed): the crossing
+    # record goes only once last-deployed-frontend names the running image.
+    # An image that cannot be read ends the run here, past the checkpoint:
+    # crossed_on_exit leaves the version running and the record at
+    # checkpointed, and the next run completes it.
+    DEPLOYED_IMAGE="$(frontend_image_id || true)"
+    if [ -z "$DEPLOYED_IMAGE" ]; then
+        echo "✗ The running frontend image could not be read, so it cannot be recorded in"
+        echo "  $LAST_DEPLOYED_FRONTEND_FILE; the crossing record is kept."
+        exit 1
+    fi
+    if ! state_write 644 "$LAST_DEPLOYED_FRONTEND_FILE" "sha: $CURRENT_SHA"$'\n'"image: $DEPLOYED_IMAGE"$'\n'; then
+        echo "✗ Could not write $LAST_DEPLOYED_FRONTEND_FILE."
+        exit 1
+    fi
+    if ! crossing_record_remove; then
+        echo "✗ Could not remove the crossing record $CROSS_RECORD."
+        exit 1
+    fi
+    echo "→ The crossing is complete: the crossing record ($CROSS_RECORD) is removed."
+    echo ""
 # Success: record this commit as the last good deploy, and disarm the trap.
 # Never write "unknown" — that would destroy a valid record (from
 # provisioning or a previous update) and break the next rollback.
-if [ "$CURRENT_SHA" != "unknown" ]; then
+elif [ "$CURRENT_SHA" != "unknown" ]; then
     echo "$CURRENT_SHA" > "$LAST_DEPLOYED_SHA_FILE"
     # Immediately after: from here the deploy record names what is running.
     clear_unresolved_marker
@@ -4296,8 +3314,9 @@ else
 fi
 # The record written before the migration: code and database now agree, on
 # the version recorded as deployed (cleared above, with the deploy record;
-# again here for a commit that could not be resolved).
-clear_unresolved_marker
+# again here for a commit that could not be resolved). A crossed install
+# wrote none, and its flag is already gone.
+[ "$CROSSED" -eq 1 ] || clear_unresolved_marker
 UPDATE_OK=1
 SERVICE_STOPPED=0
 
@@ -4313,8 +3332,14 @@ echo ""
 echo "  Now running version: $CURRENT_SHA"
 echo "  A pre-update backup was saved at:"
 echo "    $DUMP_FILE"
-echo "  If something looks wrong, you can roll back with:"
-echo "    sudo $SCRIPT_DIR/rollback-update.sh"
+if [ "$CROSSED" -eq 1 ]; then
+    echo "  The previous checkout, before the merge, is kept at:"
+    echo "    $CROSS_PRE_DIR"
+    echo "  Going back across the merge starts from it."
+else
+    echo "  If something looks wrong, you can roll back with:"
+    echo "    sudo $SCRIPT_DIR/rollback-update.sh"
+fi
 echo ""
 echo "  Frontend: http://localhost (nginx), or http://$(hostname 2>/dev/null || echo captua).local from the network"
 echo "  Backend:  http://localhost:8000/health"

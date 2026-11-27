@@ -14,10 +14,10 @@
 #
 # The call sites are checked by reading the scripts: that update.sh secures the
 # directory and tightens old dumps before it writes a new one, that the dump is
-# written through write_dump, and that setup.sh creates the directory as
+# written through write_dump (by take_dump), and that setup.sh creates the directory as
 # root:root 0700.
 #
-# Version: 0.1.0-beta
+# Version: 0.4.0
 
 set -u
 
@@ -198,7 +198,7 @@ line_of() { grep -n -E "$2" "$1" | grep -v -E '^[0-9]+:[[:space:]]*#' | head -n 
 L_SECURE="$(line_of "$UPDATE" '^secure_backup_dir( |$|\|)')"
 L_TIGHTEN="$(line_of "$UPDATE" '^tighten_existing_dumps')"
 L_STATE="$(line_of "$UPDATE" '^STATE_FILE=')"
-L_DUMP="$(line_of "$UPDATE" '^write_dump "\$DUMP_FILE"')"
+L_DUMP="$(line_of "$UPDATE" '^if ! take_dump "\$DUMP_FILE"')"
 if [ -n "$L_SECURE" ] && [ -n "$L_STATE" ] && [ "$L_SECURE" -lt "$L_STATE" ]; then
     ok "the directory is secured before the first file is written in it"
 else
@@ -207,7 +207,12 @@ fi
 if [ -n "$L_TIGHTEN" ] && [ -n "$L_DUMP" ] && [ "$L_TIGHTEN" -lt "$L_DUMP" ]; then
     ok "old dumps are tightened before the new one is written"
 else
-    fail "tighten_existing_dumps at '${L_TIGHTEN}', write_dump at '${L_DUMP}'"
+    fail "tighten_existing_dumps at '${L_TIGHTEN}', take_dump at '${L_DUMP}'"
+fi
+if sed -n '/^take_dump() {/,/^}/p' "$UPDATE" | grep -q 'write_dump "\$partial"'; then
+    ok "take_dump writes through write_dump"
+else
+    fail "take_dump does not write through write_dump"
 fi
 if grep -n -E 'pg_dump.*\| *gzip *>' "$UPDATE" | grep -v -E '^[0-9]+:[[:space:]]*#' >/dev/null; then
     fail "a bare pg_dump | gzip > redirect is still in update.sh"

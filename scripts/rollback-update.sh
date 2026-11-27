@@ -4,7 +4,8 @@
 #
 # This is the companion to scripts/update.sh. update.sh writes, before it
 # migrates:
-#   • a gzipped SQL dump  →  /var/lib/dtk/backups/pre-update-YYYYmmdd-HHMMSS.sql.gz
+#   • a gzipped SQL dump  →  /var/lib/dtk/backups/pre-update-YYYYmmdd-HHMMSS.for-<commit>.sql.gz
+#     (<commit>: the version whose database it holds; see step 1)
 #   • the pre-update commit  →  /var/lib/dtk/backups/pre-update-SHA
 #
 # Who runs this: the project's own operators, over SSH or at the unit. It is
@@ -62,7 +63,7 @@
 #
 # WARNING: restoring a dump DISCARDS any data written since that dump was taken.
 #
-# Version: 0.1.0-beta
+# Version: 0.4.0
 
 set -e
 
@@ -89,6 +90,117 @@ captua_env() {
     else
         printf '%s' "$default"
     fi
+}
+
+# Durable state, the same code as update.sh's (this script runs from a copy
+# of itself and sources nothing from the checkout). Here only the removal of
+# stale partial dumps uses it.
+#   state_write <mode> <path> <content>
+#               a fresh temporary file, <path>.tmp, created exclusively
+#               with <mode>, written, fsynced, renamed over
+#               <path>; then the directory, and the directory above it,
+#               fsynced.
+#   state_remove <path>
+#               <path> unlinked (absent is fine), then the directories
+#               fsynced, so a removal that guards a later step holds before
+#               that step.
+#   state_sync <path>
+#               a file written some other way fsynced, with its directories.
+#   state_publish <from> <to>
+#               <from> fsynced and renamed to <to> in the same directory,
+#               then the directories fsynced (update.sh publishes its
+#               verified dumps this way; this script takes no dump).
+# Non-zero on any failure.
+# (Test only: with CAPTUA_TEST_DURABLE_LOG or DTK_TEST_DURABLE_LOG set, each
+# call appends "durable <write|remove|sync> <path>" to that file once its
+# fsyncs are done, so the suites can check the order against the steps.)
+STATE_PY='
+import os, sys
+op, mode, path = sys.argv[1], int(sys.argv[2], 8), sys.argv[3]
+d = os.path.dirname(path) or "."
+def fsync_dir(p):
+    fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+if op == "write":
+    data = sys.argv[4].encode()
+    # <path>.tmp: one update or rollback runs at a time (the lock), so a
+    # file left there is a stale one, removed; anything else there (a
+    # directory) fails the write.
+    tmp = path + ".tmp"
+    if os.path.lexists(tmp) and not os.path.isdir(tmp):
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        os.fchmod(fd, mode)
+        while data:
+            data = data[os.write(fd, data):]
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        os.unlink(tmp)
+        raise
+    os.close(fd)
+    os.rename(tmp, path)
+elif op == "remove":
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+elif op == "sync":
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+elif op == "publish":
+    # <path> (fsynced by the caller) renamed to argv[4], in the same
+    # directory; logged as the name it now has.
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.rename(path, sys.argv[4])
+    path = sys.argv[4]
+else:
+    sys.exit("unknown operation " + op)
+# Test only: CAPTUA_TEST_FSYNC_FAIL=<text> (DTK_ too) fails a write or a
+# sync, after its rename, at the directory fsync, when the file holds
+# <text>; with CAPTUA_TEST_FSYNC_FAIL_MARK=<file>, only once, while <file>
+# does not exist (it is then created).
+fail_text = os.environ.get("CAPTUA_TEST_FSYNC_FAIL") or os.environ.get("DTK_TEST_FSYNC_FAIL")
+if fail_text and op in ("write", "sync"):
+    try:
+        with open(path, errors="replace") as f:
+            held = f.read()
+    except OSError:
+        held = ""
+    mark = os.environ.get("CAPTUA_TEST_FSYNC_FAIL_MARK") or os.environ.get("DTK_TEST_FSYNC_FAIL_MARK")
+    if fail_text in held and not (mark and os.path.exists(mark)):
+        if mark:
+            open(mark, "w").close()
+        sys.exit("test: the directory fsync failed")
+fsync_dir(d)
+fsync_dir(os.path.dirname(os.path.abspath(d)))
+log = os.environ.get("CAPTUA_TEST_DURABLE_LOG") or os.environ.get("DTK_TEST_DURABLE_LOG")
+if log:
+    with open(log, "a") as f:
+        f.write("durable %s %s\n" % (op, path))
+'
+state_write() {
+    python3 -c "$STATE_PY" write "$1" "$2" "$3"
+}
+state_remove() {
+    python3 -c "$STATE_PY" remove 0 "$1"
+}
+state_sync() {
+    python3 -c "$STATE_PY" sync 0 "$1"
+}
+state_publish() {
+    python3 -c "$STATE_PY" publish 0 "$1" "$2"
 }
 
 # Everything this script keeps outside the checkout lives here -- outside,
@@ -280,9 +392,144 @@ echo " Digitization Toolkit — ROLL BACK an update"
 echo "=========================================="
 echo ""
 
+# A crossing to the merged layout, at any step, is not this script's to undo:
+# while its record exists (/etc/dtk/crossing, written by the bridge
+# release's update.sh and removed by the install that follows it), this
+# script refuses before anything is stopped, restored or moved, whatever
+# dump it is given. The record is read as update.sh reads it (a regular
+# file of this user's, mode 0600, in a 0700 directory, no symlink); one that
+# cannot be read so is refused too.
+CROSS_RECORD="$UNRESOLVED_FLAG_DIR/crossing"
+if [ -e "$CROSS_RECORD" ] || [ -L "$CROSS_RECORD" ]; then
+    cross_step=""
+    if cross_err="$(python3 -c '
+import os, stat, sys
+f = sys.argv[1]
+d = os.path.dirname(f)
+st, sf = os.lstat(d), os.lstat(f)
+if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o700:
+    sys.exit("%s must be a directory (not a symlink) owned by uid %d with mode 0700" % (d, os.geteuid()))
+if not stat.S_ISREG(sf.st_mode) or sf.st_uid != os.geteuid() or stat.S_IMODE(sf.st_mode) != 0o600:
+    sys.exit("%s must be a regular file (not a symlink) owned by uid %d with mode 0600" % (f, os.geteuid()))
+' "$CROSS_RECORD" 2>&1)" && [ "$(head -n 1 "$CROSS_RECORD" 2>/dev/null)" = "captua-crossing 6" ]; then
+        cross_step="$(sed -n 's/^step //p' "$CROSS_RECORD" 2>/dev/null | head -n 1)"
+        cross_pre="$(sed -n 's/^pre //p' "$CROSS_RECORD" 2>/dev/null | head -n 1)"
+    fi
+    echo "✗ This unit is crossing to the merged layout ($CROSS_RECORD, step: ${cross_step:-unreadable})."
+    if [ -z "$cross_step" ]; then
+        echo "  The record cannot be read: ${cross_err:-its first line is not 'captua-crossing 6'}."
+    fi
+    echo "  This script does not undo a crossing or go back across the merge. The"
+    echo "  previous checkout is kept at:"
+    echo "      ${cross_pre:-$(cd "$PROJECT_ROOT" 2>/dev/null && pwd -P).pre-merge}"
+    echo "  Going back across the merge starts from it."
+    echo "  Nothing has been changed — the database, the code and the service are"
+    echo "  as they were."
+    exit 1
+fi
+
+# The first install after the crossing to the merged layout writes the
+# literal crossed-merge as pre-update-SHA: the version before it is in the
+# layout before the merge, and returning to it crosses the merge back, which
+# this script does not do. It refuses on that value before anything is
+# stopped, restored or moved, whatever dump it is given, an external one
+# included. An absent pre-update-SHA is not this case (see step 1).
+if [ "$(tr -d '[:space:]' < "$SHA_FILE" 2>/dev/null)" = crossed-merge ]; then
+    echo "✗ The last update was the first install after this unit crossed to the"
+    echo "  merged layout ($SHA_FILE says crossed-merge). The version before it is"
+    echo "  in the layout before the merge, and this script does not go back across"
+    echo "  the merge. The previous checkout is kept at:"
+    echo "      $(cd "$PROJECT_ROOT" 2>/dev/null && pwd -P).pre-merge"
+    echo "  Going back across the merge starts from it."
+    echo "  Nothing has been changed — the database, the code and the service are"
+    echo "  as they were."
+    exit 1
+fi
+
+# A .partial file is a dump that update.sh has not verified (take_dump
+# writes there and renames only a verified dump to its .sql.gz name). It is
+# never restored, wherever it is and however it is named; and the stale ones
+# update.sh left in backups/ are removed, durably, before a dump is selected.
+# Either refusal changes nothing. An external dump with any other name is
+# taken as before.
+case "$DUMP_ARG" in
+    *.partial)
+        echo "✗ $DUMP_ARG is a partial backup: update.sh did not finish or verify it."
+        echo "  It is never restored. Nothing has been changed. Name a verified"
+        echo "  backup (pre-update-*.sql.gz in $BACKUP_DIR) or an external dump."
+        exit 1 ;;
+esac
+if [ -d "$BACKUP_DIR" ] && [ ! -L "$BACKUP_DIR" ]; then
+    for partial in "$BACKUP_DIR"/pre-update-*.sql.gz.partial; do
+        { [ -e "$partial" ] || [ -L "$partial" ]; } || continue
+        if ! state_remove "$partial" 2>/dev/null; then
+            echo "✗ Could not remove the partial backup $partial, left by an update"
+            echo "  that was cut off. Nothing has been changed. Move it aside, then"
+            echo "  run this again."
+            exit 1
+        fi
+        echo "  Removed a partial backup left by an earlier update: $partial"
+    done
+fi
+
 # ---------------------------------------------------------------------------
 # 1. Work out which dump to restore.
+#
+#    update.sh names each dump it publishes after the commit it is bound to,
+#    the version whose database it holds:
+#      pre-update-<YYYYmmdd-HHMMSS>[-stopped].for-<commit>.sql.gz
+#    (<commit> is a commit, or crossed-merge). With no dump named, the one
+#    restored is the newest of the dumps bound to the commit pre-update-SHA
+#    names and the dumps whose names carry no binding (from before that
+#    naming, selected as they always were). A dump bound to another commit,
+#    or with a malformed binding, is never taken by default, and with no
+#    pre-update-SHA no bound dump is.
 # ---------------------------------------------------------------------------
+# dump_binding <path>: the commit <path>'s name binds it to; "none" for a
+# name with no binding, "malformed" for a binding that is not a commit.
+dump_binding() {
+    local n b
+    n="$(basename "$1")"
+    case "$n" in
+        *.for-*.sql.gz)
+            b="${n##*.for-}"; b="${b%.sql.gz}"
+            if printf '%s\n' "$b" | grep -Eqx '[0-9a-f]{40,64}|crossed-merge'; then
+                printf '%s' "$b"
+            else
+                printf malformed
+            fi ;;
+        *) printf none ;;
+    esac
+}
+# BIND_WANT: the commit pre-update-SHA names, resolved to its full id in
+# this checkout (git rev-parse --verify <sha>^{commit}), since bindings name
+# full ids and the record may hold an abbreviated one; crossed-merge as it
+# is. Empty when there is no pre-update-SHA or it cannot be resolved, and
+# then no bound dump is selected by default (BIND_WHY says why).
+BIND_RAW="$(tr -d '[:space:]' < "$SHA_FILE" 2>/dev/null || true)"
+BIND_WANT=""
+BIND_WHY=""
+if [ "$BIND_RAW" = crossed-merge ]; then
+    BIND_WANT=crossed-merge
+elif [ -n "$BIND_RAW" ]; then
+    BIND_WANT="$(sudo -u "$DTK_USER" env HOME="$DTK_USER_HOME" git -C "$PROJECT_ROOT" rev-parse --verify --quiet "$BIND_RAW^{commit}" 2>/dev/null || true)"
+    if [ -z "$BIND_WANT" ]; then
+        BIND_WHY="pre-update-SHA ($BIND_RAW) could not be resolved to a commit in $PROJECT_ROOT, so no backup bound to a commit is selected by default"
+    fi
+fi
+# default_dump: the dump selected when none is named (above).
+default_dump() {
+    local want="$BIND_WANT" f b
+    # Filenames are our own fixed timestamped pattern; ls -t sorting is safe.
+    # shellcheck disable=SC2012
+    ls -1t "$BACKUP_DIR"/pre-update-*.sql.gz 2>/dev/null | while IFS= read -r f; do
+        b="$(dump_binding "$f")"
+        if [ "$b" = none ] || { [ -n "$want" ] && [ "$b" = "$want" ]; }; then
+            printf '%s\n' "$f"
+            break
+        fi
+    done
+}
 if [ -n "$DUMP_ARG" ]; then
     if [ -f "$DUMP_ARG" ]; then
         DUMP_FILE="$DUMP_ARG"
@@ -295,16 +542,24 @@ if [ -n "$DUMP_ARG" ]; then
         exit 1
     fi
 else
-    # Filenames are our own fixed timestamped pattern; ls -t sorting is safe.
-    # shellcheck disable=SC2012
-    DUMP_FILE="$(ls -1t "$BACKUP_DIR"/pre-update-*.sql.gz 2>/dev/null | head -n 1 || true)"
+    DUMP_FILE="$(default_dump)"
+    if [ -n "$BIND_WHY" ]; then
+        echo "⚠ $BIND_WHY."
+    fi
     if [ -z "$DUMP_FILE" ]; then
-        echo "✗ No backups found in $BACKUP_DIR."
+        echo "✗ No backups found in $BACKUP_DIR that belong to the recorded commit"
+        echo "  ($(tr -d '[:space:]' < "$SHA_FILE" 2>/dev/null | grep . || echo "no pre-update-SHA")) or predate the binding of backups to commits."
         echo "  Nothing to roll back to. Aborting (nothing changed)."
         exit 1
     fi
 fi
 
+case "$DUMP_FILE" in
+    *.partial)
+        echo "✗ $DUMP_FILE is a partial backup and is never restored. Nothing has"
+        echo "  been changed."
+        exit 1 ;;
+esac
 # Sanity: the dump must be non-trivial (an empty pg_dump gzips to ~20 bytes).
 DUMP_BYTES="$(wc -c < "$DUMP_FILE" | tr -d ' ')"
 if [ "${DUMP_BYTES:-0}" -lt 100 ]; then
@@ -347,11 +602,18 @@ fi
 # The recorded code-rollback commit is written by the MOST RECENT update,
 # next to the newest dump. Selecting an older retained dump breaks that
 # correspondence — say so before the operator confirms.
-NEWEST_DUMP="$(ls -1t "$BACKUP_DIR"/pre-update-*.sql.gz 2>/dev/null | head -n 1 || true)"
+NEWEST_DUMP="$(default_dump)"
 if [ -n "$TARGET_SHA" ] && [ -n "$DUMP_ARG" ] && [ "$DUMP_FILE" != "$NEWEST_DUMP" ]; then
     echo "⚠  The recorded code-rollback commit ($TARGET_SHA) was written by the"
     echo "   most recent update, but you selected an OLDER dump. The restored"
     echo "   database may not correspond to that code version."
+    echo ""
+fi
+DUMP_ARG_BINDING="$(dump_binding "$DUMP_FILE")"
+if [ -n "$DUMP_ARG" ] && [ "$DUMP_ARG_BINDING" != none ] && [ "$DUMP_ARG_BINDING" != "$BIND_WANT" ]; then
+    echo "⚠  The dump you named was taken for $DUMP_ARG_BINDING (its name says so), and"
+    echo "   the code will be returned to ${TARGET_SHA:-nothing (no commit is recorded)}."
+    echo "   The restored database may not correspond to that code version."
     echo ""
 fi
 
