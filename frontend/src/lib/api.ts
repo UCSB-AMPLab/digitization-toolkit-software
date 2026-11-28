@@ -1946,6 +1946,9 @@ export interface CaptureRequest {
 	// (NEH-401, src/lib/capture-check.ts): the backend stores it with the
 	// capture, and camerasApi.captureRequest asks for it.
 	client_capture_id?: string;
+	// True takes the capture while a lens reads AF, for this request only
+	// ("Capture anyway"); otherwise the backend refuses 409 lens_on_af (NEH-335).
+	allow_lens_af?: boolean;
 }
 
 export interface DualCaptureRequest {
@@ -1967,6 +1970,8 @@ export interface DualCaptureRequest {
 	expected_image_ids?: number[];
 	// As in CaptureRequest (NEH-401).
 	client_capture_id?: string;
+	// As in CaptureRequest (NEH-335).
+	allow_lens_af?: boolean;
 }
 
 export interface CaptureResponse {

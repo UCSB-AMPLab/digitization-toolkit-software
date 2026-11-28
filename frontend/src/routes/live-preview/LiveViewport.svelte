@@ -51,6 +51,14 @@
 	// previews and their controls work, and there is no capture button; the
 	// capture key takes no capture (`captureReady` is false without a volume).
 	//
+	// A capture refused because a lens reads AF (NEH-335) is handed to the
+	// page's `askCaptureAnyway`, with the gate still held; "Capture anyway"
+	// sends the same capture again with allow_lens_af, once, under a fresh
+	// client_capture_id. Otherwise the banner shows the refusal's message.
+	// Each attempt records the page's visit (`visitNow`) when it starts; once
+	// the visit has changed (another volume, even if the screen came back to
+	// this one), the attempt ends silently: no question, no resend, no banner.
+	//
 	// Version: 0.4.0
 
 	import { onMount, onDestroy, tick, untrack } from 'svelte';
@@ -133,6 +141,8 @@
 		stemNote = '',
 		onStemRefused,
 		onCaptureRefused,
+		askCaptureAnyway,
+		visitNow,
 		swapped = $bindable(false),
 		pageCaptures = 0,
 		pageCapturing = false,
@@ -180,6 +190,12 @@
 		// 409, before the error is reported: the page reads again the state a
 		// camera set-up or colour card refusal names (NEH-427, NEH-425).
 		onCaptureRefused?: (error: unknown) => void;
+		// Asks whether to send a capture refused with 409 lens_on_af again,
+		// allowed (NEH-335); `single` is whether it was a single capture.
+		// Resolves false for any other error.
+		askCaptureAnyway?: (error: unknown, single: boolean, visit: number) => Promise<boolean>;
+		// The page's visit of the volume on screen; it changes with the volume.
+		visitNow?: () => number;
 		// Whether camera 1 takes the left page of a pair. Bindable, so that the
 		// page's own dual captures (a placeholder's, NEH-317) send the same
 		// left_camera_index as this viewport's. No effect in single-camera mode.
@@ -1255,21 +1271,31 @@
 		notice('found');
 	}
 
-	async function handleCapture() {
+	function handleCapture() {
+		return capture(false);
+	}
+
+	// One capture; `allowLensAf` is "Capture anyway"'s resend.
+	async function capture(allowLensAf: boolean) {
 		if (isCapturing || !canCapture) return;
 		const release = gate.acquire();
 		if (!release) return;
 		const ticket = gate.serial();
 		isCapturing = true;
 		const volume = collectionId;
-		// Still on the volume the request began in, with the viewport mounted.
-		const current = () => !destroyed && collectionId === volume;
+		// The visit this attempt belongs to.
+		const at = visitNow?.() ?? 0;
+		// Still in the visit the request began in (the volume, without the
+		// page's visit), with the viewport mounted.
+		const current = () => !destroyed && (visitNow ? visitNow() === at : collectionId === volume);
 		// Asked after the last await before every write to the banner.
 		const may = () => mayReport(gate, ticket, current);
 		// One id per attempt: the request and the check after a timeout name it.
 		const clientCaptureId = newClientCaptureId();
 		const dual = cameraMode === 'double';
 		const left = leftIdx;
+		// Set when "Capture anyway" was chosen: the capture is sent again, allowed.
+		let resend = false;
 		notice(null);
 		const stopSlow = whenSlow(() => {
 			if (may()) notice('still_working');
@@ -1281,7 +1307,8 @@
 				client_capture_id: clientCaptureId,
 				project_name: projectName,
 				collection_id: collectionId || undefined,
-				record_title: defaultRecordTitle()
+				record_title: defaultRecordTitle(),
+				...(allowLensAf ? { allow_lens_af: true } : {})
 			};
 
 			let result;
@@ -1335,14 +1362,28 @@
 				// backend's English text is not shown.
 				return;
 			}
+			// The stem read can outlast the visit: an earlier visit's attempt ends silently.
+			if (!current()) return;
 			onCaptureRefused?.(error);
+			// A lens on AF: the page asks; "Capture anyway" sends it again below,
+			// once the gate is free.
+			const anyway =
+				!allowLensAf && askCaptureAnyway ? await askCaptureAnyway(error, !dual, at) : false;
+			// An attempt of an earlier visit ends silently.
+			if (!current()) return;
+			if (anyway) {
+				// Still mounted, and no newer capture since.
+				resend = may();
+				return;
+			}
 			// Every backend error is English; the operator sees the catalogue's
 			// message for it, and the console has the original. The stem re-read
 			// above may have outlived the volume or the viewport.
-			if (may()) cameraStatus.reportFailure(captureErrorText(error, $m, $userRole, !dual));
+			if (may()) cameraStatus.reportFailure(captureErrorText(error, $m, $userRole, !dual, left));
 		} finally {
 			isCapturing = false;
 			release();
+			if (resend) void capture(true);
 		}
 	}
 

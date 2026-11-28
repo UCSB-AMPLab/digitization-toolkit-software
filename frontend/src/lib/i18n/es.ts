@@ -1374,6 +1374,21 @@ export const es = {
 	// NEH-389: a turn left a camera 180° from the default of its page.
 	lv_upside_down:
 		'Una imagen al revés suele indicar que las páginas de las dos cámaras están intercambiadas. Revisa qué página fotografía cada cámara.',
+	// NEH-335: a capture refused while a lens reads AF. `side` is the page a
+	// camera takes ('left' is the right camera, as lv_camera_in_sentence).
+	lv_af_title: (both: boolean): string =>
+		both ? 'Los dos lentes están en AF' : 'Un lente está en AF',
+	lv_af_body: (side: 'left' | 'right' | 'both' | 'single'): string =>
+		side === 'both'
+			? 'Las dos cámaras marcan AF. Con los lentes en AF, las cámaras pueden enfocar el vidrio y no la página.'
+			: `${side === 'left' ? 'La cámara derecha' : side === 'right' ? 'La cámara izquierda' : 'La cámara'} marca AF. Con el lente en AF, la cámara puede enfocar el vidrio y no la página.`,
+	lv_af_fix: (both: boolean): string =>
+		both
+			? 'Pon los dos lentes en MF o presiona "Reenfocar" para volver a ajustar el enfoque.'
+			: 'Pon el lente en MF o presiona "Reenfocar" para volver a ajustar el enfoque.',
+	lv_af_capture_anyway: 'Capturar de todos modos',
+	lv_err_lens_af: (side: 'left' | 'right' | 'both' | 'single'): string =>
+		`Captua no hizo la captura: ${side === 'left' ? 'la cámara derecha marca' : side === 'right' ? 'la cámara izquierda marca' : side === 'both' ? 'las dos cámaras marcan' : 'la cámara marca'} AF`,
 	// NEH-339: the focus check of a DSLR unit, opened with "Reenfocar" or
 	// by itself at the start of a session or after a break.
 	focus_refocus: 'Reenfocar',
