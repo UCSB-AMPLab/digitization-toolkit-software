@@ -1006,6 +1006,23 @@ def flush_preview_tmp() -> int:
     return count
 
 
+def lens_reads_af(camera_index: int) -> Optional[bool]:
+    """Whether the lens of *camera_index* reads AF now; None when that cannot be told.
+
+    The backend's own reading (CameraBackend.lens_reads_af). None for a
+    backend that cannot tell (CHDK, the Pi cameras), for a backend without
+    the reading, for any answer that is not a bool, and when the backend or
+    the reading fails: the capture routes then refuse nothing (NEH-335).
+    """
+    try:
+        reading = getattr(get_backend(), "lens_reads_af", None)
+        answer = reading(camera_index) if callable(reading) else None
+    except Exception as exc:
+        subprocess_logger.warning(f"Camera {camera_index}: the focus mode could not be read ({exc!r})")
+        return None
+    return answer if isinstance(answer, bool) else None
+
+
 # ---------------------------------------------------------------------------
 # Focus helpers
 # ---------------------------------------------------------------------------
