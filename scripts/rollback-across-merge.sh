@@ -12,8 +12,9 @@
 #                (the check rollback-update.sh makes, below).
 #   --resume-after-restore
 #                after a run that stopped at restoring, exchanging,
-#                reinstalling or starting: the database is checked to be the
-#                dump's (a fresh pg_dump against the dump's digest, recorded
+#                reinstalling or starting: the database is checked to hold
+#                the dump's data (the data of a fresh pg_dump against the
+#                dump file's, the file checked against the digest recorded
 #                before the load), and the run goes on from the phase the
 #                record names. Nothing is restored by it. A database that is
 #                not the dump's (a load that failed, or the old version having
@@ -1214,14 +1215,35 @@ folders_at() {
     [ "$(printf '%s\n' "$tree" | awk '$1 == "040000" && $2 == "tree" { print $4 }' | sort | tr '\n' ' ')" = "backend frontend " ]
 }
 
-# DIGEST_PY: the sha256 of a dump's SQL with what differs between two dumps
-# of the same database left out: comment lines (pg_dump's header) and the
-# \restrict and \unrestrict lines, whose key newer pg_dump draws afresh on
-# every run. Reads a file (gzip) or standard input (plain, "-").
+# DIGEST_PY: two digests of a dump's SQL. Reads a file (gzip) or standard
+# input (plain).
 #   dump <path>   <path> is a regular file (not a symlink) in the backups
 #                 directory, named pre-update-<stamp>[-stopped].for-crossed-merge.sql.gz,
-#                 of at least 100 bytes, a whole gzip stream; its digest
-#   stdin         the digest of standard input
+#                 of at least 100 bytes, a whole gzip stream; its digest:
+#                 the sha256 of its SQL with what differs between two dumps
+#                 of the same database left out, comment lines (pg_dump's
+#                 header) and the \restrict and \unrestrict lines, whose key
+#                 newer pg_dump draws afresh on every run. It says the file
+#                 is unchanged.
+#   data <path>   <path> checked as for dump; its data digest: the sha256 of
+#                 every COPY block (its "COPY ... FROM stdin;" line through
+#                 "\.") and every "SELECT pg_catalog.setval(" line, in file
+#                 order. It says what the database holds, and is the same for
+#                 a dump and a plain pg_dump of the database it was loaded
+#                 into: a reload writes some schema definitions back in
+#                 another, equivalent form (a CHECK over ANY(ARRAY[...])), so
+#                 the schema is not compared, and a plain pg_dump writes the
+#                 tables in the dump's order (a data-only one may not).
+#                 It accounts for every table, or refuses: the COPY headers
+#                 it recognises must be as many as the lines that begin
+#                 "CREATE TABLE ", every setval line must end with ");", and
+#                 a large object (lo_create, lo_open, lowrite), a function or
+#                 procedure, or a carriage return byte refuses, naming the
+#                 rule. The check covers dumps of Captua's own schema, which
+#                 its migrations create with fixed names and no functions or
+#                 large objects; anything else is refused, not skipped.
+#   stdin         the digest of standard input, as for dump
+#   data-stdin    the data digest of standard input, as for data
 DIGEST_PY='
 import gzip, hashlib, os, re, stat, sys, zlib
 SKIP = re.compile(rb"^(--|\\(un)?restrict\b)")
@@ -1231,8 +1253,42 @@ def digest(f):
         if not SKIP.match(line):
             h.update(line)
     return h.hexdigest()
+class Refused(Exception):
+    pass
+UNCOVERED = re.compile(rb"lo_create\(|lo_open\(|lowrite\(")
+ROUTINE = re.compile(rb"^CREATE (OR REPLACE )?(FUNCTION|PROCEDURE) ")
+def data_digest(f):
+    h = hashlib.sha256()
+    in_copy = False
+    tables = headers = 0
+    for line in f:
+        if b"\r" in line:
+            raise Refused("it holds a carriage return byte, which the check does not cover")
+        if UNCOVERED.search(line):
+            raise Refused("it holds a large object (lo_create, lo_open or lowrite), which the check does not cover")
+        if ROUTINE.match(line):
+            raise Refused("it defines a function or procedure, which the check does not cover")
+        if line.startswith(b"CREATE TABLE "):
+            tables += 1
+        if in_copy:
+            h.update(line)
+            if line == b"\\.\n":
+                in_copy = False
+        elif line.startswith(b"COPY ") and line.endswith(b" FROM stdin;\n"):
+            h.update(line)
+            in_copy = True
+            headers += 1
+        elif line.startswith(b"SELECT pg_catalog.setval("):
+            if not line.endswith(b");\n"):
+                raise Refused("a setval line does not end with \x29; on its line, which the check does not cover")
+            h.update(line)
+    if in_copy:
+        raise ValueError("a COPY block is not closed")
+    if headers != tables:
+        raise Refused("%d lines begin CREATE TABLE and %d COPY headers are recognised: not every table is accounted for" % (tables, headers))
+    return h.hexdigest()
 try:
-    if sys.argv[1] == "dump":
+    if sys.argv[1] in ("dump", "data"):
         p, backups = sys.argv[2], sys.argv[3]
         st = os.lstat(p)
         if not stat.S_ISREG(st.st_mode):
@@ -1242,17 +1298,26 @@ try:
         if st.st_size < 100:
             sys.exit("%s holds %d bytes: an empty backup" % (p, st.st_size))
         with gzip.open(p, "rb") as f:
-            print(digest(f))
+            print(digest(f) if sys.argv[1] == "dump" else data_digest(f))
     elif sys.argv[1] == "stdin":
         print(digest(sys.stdin.buffer))
+    elif sys.argv[1] == "data-stdin":
+        print(data_digest(sys.stdin.buffer))
     else:
         sys.exit("unknown operation")
+except Refused as e:
+    sys.exit("%s is refused: %s" % (sys.argv[2] if sys.argv[1] == "data" else "the database\x27s dump", e))
 except (OSError, EOFError, zlib.error, gzip.BadGzipFile, ValueError) as e:
-    sys.exit("%s cannot be read whole: %s" % (sys.argv[2] if sys.argv[1] == "dump" else "standard input", e))
+    sys.exit("%s cannot be read whole: %s" % (sys.argv[2] if sys.argv[1] in ("dump", "data") else "standard input", e))
 '
 # dump_digest <dump>: verified, its digest on stdout; the reason otherwise.
 dump_digest() {
     python3 -c "$DIGEST_PY" dump "$1" "$BACKUP_DIR" 2>&1
+}
+# dump_data_digest <dump>: verified as for dump_digest, its data digest on
+# stdout; the reason otherwise.
+dump_data_digest() {
+    python3 -c "$DIGEST_PY" data "$1" "$BACKUP_DIR" 2>&1
 }
 # db_ready: the db container up and answering (the maintenance database).
 db_ready() {
@@ -1264,10 +1329,35 @@ db_ready() {
     done
     return 1
 }
-# db_digest: the digest of a fresh pg_dump of the database.
-db_digest() {
+# db_data_digest: the data digest of a fresh pg_dump of the database, taken
+# with the command the unit's dumps are taken with (update.sh's take_dump);
+# when the extractor refuses, its reason on stdout and non-zero.
+db_data_digest() {
     ( set -o pipefail
-      $COMPOSE exec -T db pg_dump -U "$DATABASE_USER" -d "$DATABASE_NAME" | python3 -c "$DIGEST_PY" stdin )
+      $COMPOSE exec -T db pg_dump -U "$DATABASE_USER" -d "$DATABASE_NAME" | python3 -c "$DIGEST_PY" data-stdin 2>&1 )
+}
+# db_restore_check <dump> [<digest>]: 0 when the database holds the dump's
+# data (its data digest is the dump's, DIGEST_PY data), and the dump still
+# has <digest> (dump_digest, the record's) when one is given; otherwise 1,
+# with both data digests, or the reason one could not be read, on stdout.
+db_restore_check() {
+    local now want file
+    if [ -n "${2:-}" ] && { ! file="$(dump_digest "$1")" || [ "$file" != "$2" ]; }; then
+        echo "the dump is not as it was: $1 ($file, recorded $2)"
+        return 1
+    fi
+    if ! want="$(dump_data_digest "$1")"; then
+        echo "the dump's data cannot be checked: $want"
+        return 1
+    fi
+    if ! now="$(db_data_digest 2>/dev/null)"; then
+        echo "the database's data cannot be checked: ${now:-pg_dump failed}"
+        return 1
+    fi
+    if [ "$now" != "$want" ]; then
+        echo "the database's data digest is $now, the dump's $want"
+        return 1
+    fi
 }
 
 
@@ -2051,9 +2141,8 @@ phase_restoring() {
         echo "✗ Restore FAILED while loading the dump; the database may be partial."
         exit 1
     fi
-    if ! now="$(db_digest)" || [ "$now" != "$A_DIGEST" ]; then
-        echo "✗ After the load the database is not the dump's (its digest is ${now:-unreadable},"
-        echo "  the dump's $A_DIGEST)."
+    if ! now="$(db_restore_check "$A_DUMP" "$A_DIGEST")"; then
+        echo "✗ After the load the database is not the dump's: $now."
         exit 1
     fi
     $COMPOSE down --remove-orphans
@@ -2222,12 +2311,12 @@ if ! crossing_absent "$ACR_RECORD"; then
     if [ "$A_DUMP" != none ]; then
         echo "→ Checking that the database is the dump's ($A_DUMP)..."
         db_ready || { echo "✗ The database did not become ready."; exit 1; }
-        if ! now="$(db_digest)" || [ "$now" != "$A_DIGEST" ]; then
+        if ! now="$(db_restore_check "$A_DUMP" "$A_DIGEST")"; then
             $COMPOSE down --remove-orphans >/dev/null 2>&1 || true
             # Nothing was changed by this run: the record stays as it was.
             RECORD_WRITTEN=0
-            echo "✗ The database is not the dump's (its digest is ${now:-unreadable}, the dump's"
-            echo "  $A_DIGEST), so the rollback does not go on."
+            echo "✗ The database is not the dump's ($now), so the rollback"
+            echo "  does not go on."
             ways_out "$A_STEP"
             echo "  Nothing has been changed."
             exit 1

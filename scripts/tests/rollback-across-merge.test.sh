@@ -335,9 +335,18 @@ if [ "$1" = compose ]; then
                         echo "pg_dump: error" >&2; exit 1
                     fi
                     # A comment line of its own, then the database as it is
-                    # now (db_content).
+                    # now (db_content), as pg_dump writes data: every row in
+                    # a table's COPY block. COPY blocks are printed as they
+                    # are; the lines outside any (rows a migration or a
+                    # started version added) follow, in a table and block of
+                    # their own. Every COPY block has its CREATE TABLE line.
                     echo "-- dump $n"
-                    cat "$(dbfile "$@")" 2>/dev/null ;;
+                    awk 'c == 0 && /^COPY .* FROM stdin;$/ { c = 1; print; next }
+                         c == 1 { print; if ($0 == "\\.") c = 0; next }
+                         /^CREATE TABLE / { print; next }
+                         { free[++n] = $0 }
+                         END { if (n) { print "CREATE TABLE public.fake_rows (line text);"; print "COPY public.fake_rows (line) FROM stdin;"; for (i = 1; i <= n; i++) print free[i]; print "\\." } }' \
+                        "$(dbfile "$@")" 2>/dev/null ;;
                 psql)
                     case "$*" in *alembic_version*) echo "${FAKE_DB_REV:-rev-B}"; exit 0 ;; esac
                     case "$*" in
@@ -751,6 +760,9 @@ ACR_REL="etc-dtk/rollback-across-merge"
 FLAG_REL="etc-dtk/unresolved-deployment"
 DROPIN_REL="systemd/dtk.service.d/unresolved.conf"
 DB_START="row-1 saved before the crossing
+CREATE TABLE public.collections (id integer, name text, description text, filename_stem text, created_at timestamp);
+CREATE TABLE public.record_images (id integer, record_id integer, filename text, file_path text, format text, is_current boolean, master_freed_at timestamp, master_freed_bytes bigint);
+CREATE TABLE public.records (id integer, title text, collection_id integer, capture_mode text);
 COPY public.collections (id, name, description, filename_stem, created_at) FROM stdin;
 \\.
 COPY public.record_images (id, record_id, filename, file_path, format, is_current, master_freed_at, master_freed_bytes) FROM stdin;
