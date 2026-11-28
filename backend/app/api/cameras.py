@@ -438,6 +438,9 @@ class CaptureRequest(BaseModel):
 	# With record_id: the ids of the record's current images the retake
 	# replaces; refused with 409 record_changed when they are not (NEH-388).
 	expected_image_ids: Optional[List[int]] = Field(default=None, max_length=MAX_EXPECTED_IMAGE_IDS)
+	# True takes the capture while a lens reads AF, for this request only
+	# (the screen's "Capture anyway"); false is refused 409 lens_on_af (NEH-335).
+	allow_lens_af: bool = False
 
 	@field_validator("rotate_deg")
 	@classmethod
@@ -475,6 +478,8 @@ class DualCaptureRequest(BaseModel):
 	# With record_id: the ids of the record's current images the retake
 	# replaces; refused with 409 record_changed when they are not (NEH-388).
 	expected_image_ids: Optional[List[int]] = Field(default=None, max_length=MAX_EXPECTED_IMAGE_IDS)
+	# As CaptureRequest.allow_lens_af, for both cameras.
+	allow_lens_af: bool = False
 
 	model_config = ConfigDict(populate_by_name=True)
 
@@ -911,6 +916,34 @@ def _refuse_a_capture_while_camera_setup_is_needed() -> None:
 			"code": CAMERA_SETUP_NEEDED,
 			"message": CAMERA_SETUP_NEEDED_MESSAGE,
 			"reasons": [reason.code for reason in report.reasons],
+		})
+
+
+LENS_ON_AF = "lens_on_af"
+LENS_ON_AF_MESSAGE = "A camera's lens is on AF. Set it to MF, or send the capture again allowing AF."
+
+
+def _refuse_a_capture_while_a_lens_reads_af(camera_indices: List[int], allowed: bool) -> None:
+	"""409 lens_on_af while the lens of any of *camera_indices* reads AF, unless the request allows it (NEH-335).
+
+	Each camera the capture would trigger is read live
+	(capture.service.lens_reads_af), one after the other. The detail's
+	`cameras` are the indices that read AF. A camera that cannot tell
+	(None) refuses nothing. `allowed` is the request's allow_lens_af: no
+	camera is read and nothing is kept for a later request. Every page
+	capture, retakes and inserts included, is checked; the test captures
+	are not. Called after the set-up and colour card refusals, before the
+	unit's turn lock is taken, any number taken or any shutter fired.
+	"""
+	if allowed:
+		return
+	from capture.service import lens_reads_af
+	on_af = [i for i in camera_indices if lens_reads_af(i) is True]
+	if on_af:
+		raise HTTPException(status_code=409, detail={
+			"code": LENS_ON_AF,
+			"message": LENS_ON_AF_MESSAGE,
+			"cameras": on_af,
 		})
 
 
@@ -1800,6 +1833,7 @@ def trigger_capture(
 		)
 	_refuse_a_capture_while_camera_setup_is_needed()
 	_refuse_a_page_before_its_colour_card_shots(db, request.collection_id, retake_record)
+	_refuse_a_capture_while_a_lens_reads_af([request.camera_index], request.allow_lens_af)
 	starts_volume = _refuse_a_new_volume_out_of_turn(db, request.collection_id, retake_record, current_user)
 	retook_pending = retake_record is not None and recapture_turn.record_is_pending(retake_record)
 	try:
@@ -2057,6 +2091,7 @@ def trigger_dual_capture(
 		)
 	_refuse_a_capture_while_camera_setup_is_needed()
 	_refuse_a_page_before_its_colour_card_shots(db, request.collection_id, retake_record)
+	_refuse_a_capture_while_a_lens_reads_af([0, 1], request.allow_lens_af)
 	starts_volume = _refuse_a_new_volume_out_of_turn(db, request.collection_id, retake_record, current_user)
 	retook_pending = retake_record is not None and recapture_turn.record_is_pending(retake_record)
 	try:

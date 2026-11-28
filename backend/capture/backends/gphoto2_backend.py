@@ -15,7 +15,8 @@ Key design decisions:
   - Flash guard: disables camera flash (flashmode=Off) at session open and before
     every capture. Flash (UV/visible) causes photochemical degradation of archival
     paper and ink - use external continuous lighting instead.
-  - Focus mode detection: warns if lens is not in MF (AF causes ~12s PTP hangs).
+  - Focus mode detection: warns if lens is not in MF (on AF the camera can refuse
+    the shutter, and the capture then waits for its deadline).
   - Bounded capture: trigger_capture() then a stepped wait_for_event() loop
     instead of one blocking capture() call. The deadline scales with the
     configured exposure and is checked between libgphoto2 calls, each of which
@@ -957,6 +958,10 @@ def _close_failed_capture(method):
     return run
 
 
+# The focusmode values that are manual focus; every other value is AF.
+_MANUAL_FOCUS_MODES = ("Manual", "MF")
+
+
 class _PTPSession:
     """
     An open PTP/USB session to one DSLR camera.
@@ -1168,10 +1173,11 @@ class _PTPSession:
         """Log a warning if the lens is not in manual focus mode."""
         focusmode = self._get_config("focusmode")
         self._focus_mode = focusmode
-        if focusmode and focusmode not in ("Manual", "MF"):
+        if focusmode and focusmode not in _MANUAL_FOCUS_MODES:
             self._logger.warning(
                 f"[gphoto2] {self.port}: focusmode={focusmode!r} - "
-                "AF causes ~12s PTP hangs. Flip lens barrel switch to MF."
+                "on AF the camera can refuse the shutter and the capture "
+                "then waits for its deadline; set the lens to MF."
             )
 
     def _read_body_model(self, cfg) -> "str | None":
@@ -1320,7 +1326,7 @@ class _PTPSession:
             if elapsed >= deadline_s:
                 hint = ""
                 mode = self._focus_mode
-                if mode and mode not in ("Manual", "MF"):
+                if mode and mode not in _MANUAL_FOCUS_MODES:
                     hint = (
                         f" - focusmode={mode!r}: AF hangs capture, "
                         "flip the lens barrel switch to MF"
@@ -3673,6 +3679,30 @@ class GPhoto2Backend(CameraBackend):
                     f"[gphoto2] Camera {camera_index}: get_dslr_settings failed: {exc}"
                 )
                 raise RuntimeError(f"Failed to read DSLR settings: {exc}") from exc
+
+    def lens_reads_af(self, camera_index: int) -> "bool | None":
+        """Whether the body's focusmode reads AF now; None when it cannot be read.
+
+        Read live under the camera lock, one configuration fetch, because
+        the lens switch can be moved during a session. "Manual" and "MF" are
+        manual focus; any other value ("One Shot" on a T7) is AF. A widget
+        or a session that cannot be read answers None, and the capture
+        routes then refuse nothing.
+        """
+        lock = self._get_camera_lock(camera_index)
+        with lock:
+            try:
+                session = self._get_or_open_session(camera_index)
+                mode = session._get_config("focusmode")
+            except Exception as exc:
+                self.logger.warning(
+                    f"[gphoto2] Camera {camera_index}: focusmode could not be read: {exc!r}"
+                )
+                return None
+            if mode is None:
+                return None
+            session._focus_mode = mode
+            return mode not in _MANUAL_FOCUS_MODES
 
     def apply_dslr_settings(self, camera_index: int, settings: dict) -> dict:
         """Apply a partial dict of DSLR settings via PTP and return updated values.
