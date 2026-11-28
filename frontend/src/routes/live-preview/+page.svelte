@@ -1797,7 +1797,7 @@
 			console.error('[LivePreview] Error during retake:', error);
 			const noStem = isConflict(error) && (await recheckStem());
 			if (visit !== at) throw new AttemptEnded();
-			if (noStem) throw new Error($m.lv_needs_stem);
+			if (noStem) throw new Error($m.lv_needs_stem, { cause: error });
 			rereadAfterRefusal(error);
 			// The backend's text is English; the modal shows the catalogue's.
 			// The cause lets the window remove the message once the capture is found.

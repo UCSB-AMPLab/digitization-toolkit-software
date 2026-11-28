@@ -125,13 +125,7 @@ function placeholder(id: number, sequence: number): Rec {
 }
 
 const NOT_NEEDED = { needs_setup: false, reasons: [], confirmed_pair: { left: 'a', right: 'b' } };
-const SETUP_NEEDED = {
-	needs_setup: true,
-	reasons: [{ code: 'role_unconfirmed', message: 'English', hardware_ids: ['b'] }],
-	confirmed_pair: null
-};
 const CARD_DONE = { enabled: true, needed: false, reason: null, status: 'present', sets: [] };
-const CARD_PENDING = { enabled: true, needed: true, reason: 'start', status: 'none', sets: [] };
 const OPEN_SET = {
 	id: 5,
 	number: 1,
@@ -139,27 +133,6 @@ const OPEN_SET = {
 	capture_mode: 'dual',
 	cameras: [{ camera_index: 0 }, { camera_index: 1 }],
 	shots: []
-};
-
-// The two refusals, as app/api/cameras.py and app/core/colour_card.py send them.
-const REFUSALS = {
-	setup: {
-		code: 'camera_setup_needed',
-		message:
-			"The cameras' pages are not set. Confirm which page each camera photographs, then capture.",
-		reasons: ['role_unconfirmed']
-	},
-	unreadable: {
-		code: 'camera_setup_needed',
-		message:
-			'Captua could not read the camera list to check which page each camera photographs. Reload the camera list, then capture.',
-		reasons: ['camera_list_unreadable']
-	},
-	card: {
-		code: 'colour_card_pending',
-		message: 'English',
-		reason: 'start'
-	}
 };
 
 const served = {
@@ -345,8 +318,6 @@ const banner = () => {
 	const el = document.querySelector('.capture-error-banner');
 	return el ? words(el) : '';
 };
-const whichStep = () => document.querySelector('[data-which-camera]') as HTMLElement | null;
-const cardStep = () => document.querySelector('[data-colour-card]') as HTMLElement | null;
 const dialogText = () => document.querySelector('[role="dialog"]')?.textContent ?? '';
 const viewportArea = () => document.querySelector('.camera-viewport')?.parentElement ?? null;
 const confirmBox = () => document.querySelector('.retake-last-confirm') as HTMLElement | null;
