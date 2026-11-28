@@ -22,7 +22,9 @@
 //   the unit is not ready for (app/api/cameras.py): `camera_setup_needed`,
 //   while the cameras' pages are not set or the backend could not list the
 //   cameras (NEH-427), and `colour_card_pending`, for a new page while the
-//   volume's colour card shots are due (NEH-425);
+//   volume's colour card shots are due (NEH-425), and the 409 `lens_on_af`
+//   while a lens reads AF (NEH-335, lens-af.ts), named by the page of the
+//   camera that reads it;
 // - a request answered 200 with `success: false`, which the capture screen
 //   turns into a CaptureFailed carrying the backend's `error`: a camera that
 //   is not connected, or the text of whatever failed during the capture.
@@ -45,6 +47,7 @@ import { isRecaptureTurnRefusal } from './recapture-turn';
 import { testingRefusalText } from './testing-space';
 import { canFreeVolumes } from './unit-mode';
 import { isAdoptedAway } from './adoption';
+import { lensAfCameras, lensAfSide } from './lens-af';
 
 // STEM_REQUIRED_DETAIL in app/core/volume_stem.py.
 const STEM_REQUIRED_DETAIL =
@@ -238,13 +241,15 @@ export function isStemRequired(error: unknown): boolean {
 
 /**
  * The catalogue message for a failed capture or retake, for the signed-in
- * `role`; `single` says whether the capture was in single-camera mode.
+ * `role`; `single` says whether the capture was in single-camera mode, and
+ * `leftCameraIndex` which camera takes the left page (for `lens_on_af`).
  */
 export function captureErrorText(
 	error: unknown,
 	msgs: Messages,
 	role?: string | null,
-	single = false
+	single = false,
+	leftCameraIndex = 0
 ): string {
 	if (error instanceof CaptureNotSaved) return msgs.lv_capture_not_saved;
 	if (error instanceof CaptureOutcomeUnknown)
@@ -277,6 +282,9 @@ export function captureErrorText(
 			: msgs.camwhich_needed;
 	}
 	if (refusal?.code === 'colour_card_pending') return msgs.cc_needed;
+	// A lens on AF (NEH-335), matched on the code; the camera by its page.
+	const onAf = lensAfCameras(error);
+	if (onAf) return msgs.lv_err_lens_af(lensAfSide(onAf, leftCameraIndex, single));
 	// The recapture turn's 409 (0.2.0) carries a code: matched on it, not on its text.
 	if (isRecaptureTurnRefusal(error)) return msgs.err_recapture_turn;
 	if (isVolumeRequired(error)) return msgs.lv_err_no_volume;

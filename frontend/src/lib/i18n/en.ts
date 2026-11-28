@@ -1292,6 +1292,20 @@ export const en: Messages = {
 	lv_setup_no_volume: 'To capture images, choose a volume first.',
 	lv_upside_down:
 		"An upside-down image usually means the two cameras' pages are swapped. Check which page each camera photographs.",
+	// NEH-335: a capture refused while a lens reads AF. `side` is the page a
+	// camera takes ('left' is the right camera, as lv_camera_in_sentence).
+	lv_af_title: (both: boolean) => (both ? 'Both lenses are on AF' : 'A lens is on AF'),
+	lv_af_body: (side: 'left' | 'right' | 'both' | 'single') =>
+		side === 'both'
+			? 'Both cameras read AF. With the lenses on AF, the cameras can focus on the glass and not on the page.'
+			: `${side === 'left' ? 'The right camera' : side === 'right' ? 'The left camera' : 'The camera'} reads AF. With the lens on AF, the camera can focus on the glass and not on the page.`,
+	lv_af_fix: (both: boolean) =>
+		both
+			? 'Set both lenses to MF, or press "Refocus" to set the focus again.'
+			: 'Set the lens to MF, or press "Refocus" to set the focus again.',
+	lv_af_capture_anyway: 'Capture anyway',
+	lv_err_lens_af: (side: 'left' | 'right' | 'both' | 'single') =>
+		`Captua did not capture: ${side === 'left' ? 'the right camera reads' : side === 'right' ? 'the left camera reads' : side === 'both' ? 'both cameras read' : 'the camera reads'} AF`,
 	// NEH-339: the focus check of a DSLR unit.
 	focus_refocus: 'Refocus',
 	focus_title: 'Check focus',
