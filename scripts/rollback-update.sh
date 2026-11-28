@@ -392,6 +392,273 @@ echo " Digitization Toolkit — ROLL BACK an update"
 echo "=========================================="
 echo ""
 
+# A rollback across the merge (rollback-across-merge.sh) that stopped
+# part-way keeps its record in /etc/dtk until it is resolved; while it
+# exists this script refuses before anything is stopped, restored or moved,
+# whatever dump it is given.
+# A record at done is finished business, removed here in the states
+# across_done_settle names (below), and this run goes on. The identity
+# functions are the bridge's, which wrote the identities; git runs as the
+# user this script runs git as everywhere else.
+run_as_repo_owner() {
+    sudo -u "$DTK_USER" env HOME="$DTK_USER_HOME" "$@"
+}
+# ---- verbatim from 0f4b969:scripts/update.sh:841-933 ----
+# crossing_physical <dir>: <dir>'s path with every symlink resolved.
+crossing_physical() {
+    ( cd "$1" 2>/dev/null && pwd -P ) || true
+}
+
+# crossing_id <path>: "<filesystem UUID>:<st_ino>:<generation>" when <path>
+# is a real
+# directory (lstat: a symlink is not one) on a filesystem with a UUID; empty
+# otherwise, with a non-zero status (and nothing printed) for one mounted on its own (findmnt's mount point is
+# not its parent's), or one whose inode generation cannot be read. The
+# generation (FS_IOC_GETVERSION, which ext4 keeps per inode and changes when
+# an inode number is used again) tells a directory from another that was
+# later given the same inode number. (Test only: CROSS_GEN_READER=fake, set
+# by the suite, reads generations from FAKE_GENERATIONS, and fails for the
+# path FAKE_GEN_FAIL names.) Not st_dev: a device's number can change across a
+# reboot (a USB disk found as sdb instead of sda); its filesystem's UUID and
+# an inode's number do not.
+CROSS_GEN_READER="ioctl"
+crossing_id() {
+    local ino uuid
+    ino="$(CROSS_GEN_READER="$CROSS_GEN_READER" python3 -c 'import ctypes, fcntl, os, stat, struct, sys
+path = sys.argv[1]
+try:
+    st = os.lstat(path)
+except OSError:
+    sys.exit(0)
+if not stat.S_ISDIR(st.st_mode):
+    sys.exit(0)
+if os.environ.get("CROSS_GEN_READER") == "fake":
+    # Test only: the suite gives generations by path.
+    gen = 1
+    if os.environ.get("FAKE_GEN_FAIL") and os.path.realpath(os.environ["FAKE_GEN_FAIL"]) == os.path.realpath(path):
+        sys.exit(0)
+    for pair in os.environ.get("FAKE_GENERATIONS", "").split(";"):
+        p, _, g = pair.rpartition("=")
+        if p and p == os.path.realpath(path):
+            gen = int(g)
+else:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        sys.exit(0)
+    try:
+        size = ctypes.sizeof(ctypes.c_long)
+        FS_IOC_GETVERSION = (2 << 30) | (size << 16) | (ord("v") << 8) | 1
+        buf = fcntl.ioctl(fd, FS_IOC_GETVERSION, bytes(size))
+        st2 = os.fstat(fd)
+    except OSError:
+        sys.exit(0)
+    finally:
+        os.close(fd)
+    if st2.st_ino != st.st_ino:
+        sys.exit(0)
+    gen = struct.unpack("I", buf[:4])[0]
+print("%d:%d" % (st.st_ino, gen))' "$1")"
+    [ -n "$ino" ] || return 1
+    uuid="$(findmnt -n -o UUID -T "$1" 2>/dev/null || true)"
+    [ -n "$uuid" ] || return 1
+    # And on the filesystem mounted where its parent is, now: a copy of the
+    # filesystem (the same UUID and inodes) mounted at the path is not it.
+    [ "$(findmnt -n -o TARGET -T "$1" 2>/dev/null)" = "$(findmnt -n -o TARGET -T "$(dirname "$1")" 2>/dev/null)" ] || return 1
+    crossing_id_wellformed "$uuid:$ino" || return 1
+    echo "$uuid:$ino"
+}
+
+# crossing_id_wellformed <id>: <id> has the three parts of an identity, a
+# UUID, an inode number and a generation; empty is not one.
+crossing_id_wellformed() {
+    printf '%s\n' "$1" | grep -Eqx '[^:[:space:]]+:[0-9]+:[0-9]+'
+}
+
+# crossing_id_is <path> <id>: <path> has exactly identity <id>. Both sides
+# must be read and well formed: an identity that cannot be read, or an empty
+# recorded one, never matches, not even another empty one.
+crossing_id_is() {
+    local id
+    crossing_id_wellformed "$2" || return 1
+    id="$(crossing_id "$1")" || return 1
+    [ "$id" = "$2" ]
+}
+
+# crossing_absent <path>: nothing at all is at <path>, not even a symlink.
+crossing_absent() {
+    [ ! -e "$1" ] && [ ! -L "$1" ]
+}
+
+# crossing_head <dir>: the HEAD of the repository whose .git is <dir>/.git
+# (never one found further up); empty when there is none.
+crossing_head() {
+    [ -d "$1/.git" ] && [ ! -L "$1/.git" ] || return 0
+    run_as_repo_owner git --git-dir="$1/.git" rev-parse --verify --quiet HEAD 2>/dev/null || true
+}
+
+# ---- end of the verbatim copy ----
+# ---- verbatim from scripts/update.sh:520-531 (this release) ----
+# Is the unit serving? The service active AND the backend answering /health.
+# is-active alone is not enough: a backend that refuses to start (a schema
+# not at head, assert_schema_at_head in backend app/main.py) exits and is
+# started again under Restart=on-failure, and the unit reads as active for
+# part of every attempt. ExecStartPost (check-stack-health.sh) keeps the unit
+# "activating" until the containers are up, so is-active covers the db and
+# frontend; /health covers the backend, which answers only once its startup
+# checks have passed.
+backend_healthy() {
+    systemctl is-active --quiet dtk 2>/dev/null || return 1
+    curl -fsS --max-time 5 http://127.0.0.1:8000/health 2>/dev/null | grep -q '"status": *"ok"'
+}
+# ---- end of the verbatim copy ----
+# ---------------------------------------------------------------------------
+# A rollback across the merge left at done. rollback-across-merge.sh writes
+# its record at done once the old version answers /health and is recorded as
+# deployed, then removes, each durably and in this order, the crossing
+# record it undid, the crossed-merge sentinel (pre-update-SHA) and the
+# record itself. A record at done is finished business: across_done_settle
+# finishes what done left, in done's order, in either of two states, and
+# returns 0 then (ACROSS_DONE_STATE a or b), or when there is no record or it
+# is not at done; it returns 1, the record kept and the reason in
+# ACROSS_DONE_ERR, otherwise:
+#   (a) The old checkout (the record's preid) at the record's root, at its
+#       old commit; last-deployed-SHA that commit; dtk healthy; and no
+#       crossing record, or the one this rollback undid (its newid the
+#       record's rootid, its target the record's merged). That crossing
+#       record, then the sentinel when it reads crossed-merge, then the
+#       record are removed.
+#   (b) A crossing record at crossed whose rootid is the record's preid,
+#       whose old is the record's old and whose pre is the record's pre,
+#       with that checkout there at that commit, and last-deployed-SHA the
+#       old commit: the bridge has crossed again from the checkout the
+#       rollback restored, and that crossing is not this rollback's to
+#       remove; the record is removed. This depends on the bridge leaving
+#       last-deployed-SHA as it was while it crosses: 0f4b969:scripts/
+#       update.sh ends a crossing with exit 3 at line 3511, before any write
+#       of it, and writes it only at line 2921 (--resolve-forward) and line
+#       4164 (an update that completes).
+# The files it reads and removes are named here, once, for the three
+# scripts that carry this block (update.sh, rollback-update.sh,
+# rollback-across-merge.sh). The records are read with rollback-across-
+# merge.sh's checks (no symlinks, this user's, 0600 in a 0700 directory, the
+# exact header and fields). It uses crossing_id_is, crossing_head,
+# crossing_absent, backend_healthy and state_remove.
+# ---------------------------------------------------------------------------
+ACROSS_RECORD="/etc/dtk/rollback-across-merge"
+ACROSS_CROSS_RECORD="/etc/dtk/crossing"
+ACROSS_DEPLOYED_FILE="/var/lib/dtk/backups/last-deployed-SHA"
+ACROSS_SENTINEL_FILE="/var/lib/dtk/backups/pre-update-SHA"
+ACROSS_DONE_PY='
+import os, re, stat, sys
+def ok_file(f):
+    d = os.path.dirname(f)
+    sd, sf = os.lstat(d), os.lstat(f)
+    if not stat.S_ISDIR(sd.st_mode) or sd.st_uid != os.geteuid() or stat.S_IMODE(sd.st_mode) != 0o700:
+        sys.exit("%s must be a directory (not a symlink) owned by uid %d with mode 0700" % (d, os.geteuid()))
+    if not stat.S_ISREG(sf.st_mode) or sf.st_uid != os.geteuid() or stat.S_IMODE(sf.st_mode) != 0o600:
+        sys.exit("%s must be a regular file (not a symlink) owned by uid %d with mode 0600" % (f, os.geteuid()))
+FIELDS = ["step", "rule", "crossing", "root", "rootid", "pre", "post", "preid",
+          "old", "merged", "dump", "digest", "image", "flag",
+          "dbname", "dbuser", "dbhost", "dbport", "envkeep"]
+ID = re.compile(r"[^:\s]+:[0-9]+:[0-9]+\Z")
+SHA = re.compile(r"[0-9a-f]{40,64}\Z")
+rec, cross = sys.argv[1], sys.argv[2]
+try:
+    ok_file(rec)
+    text = open(rec, encoding="utf-8").read()
+    if text.endswith("\n"):
+        text = text[:-1]
+    lines = text.split("\n")
+    if lines[0] != "captua-rollback-across-merge 1" or len(lines) != len(FIELDS) + 1:
+        sys.exit("%s is not a rollback record this script reads" % rec)
+    v = {}
+    for key, line in zip(FIELDS, lines[1:]):
+        k, sep, value = line.partition(" ")
+        if k != key or not sep or not value or " " in value or "\r" in value:
+            sys.exit("%s: the line %r is not the field %s" % (rec, line, key))
+        v[key] = value
+    if v["step"] != "done":
+        print("notdone")
+        sys.exit(0)
+    if not ID.match(v["preid"]) or not ID.match(v["rootid"]) or not SHA.match(v["old"]) \
+            or not SHA.match(v["merged"]) or v["pre"] != v["root"] + ".pre-merge":
+        sys.exit("%s names no valid checkouts" % rec)
+    out = [v["root"], v["pre"], v["preid"], v["old"], v["rootid"], v["merged"]]
+    if os.path.lexists(cross):
+        ok_file(cross)
+        ctext = open(cross, encoding="utf-8").read()
+        if ctext.endswith("\n"):
+            ctext = ctext[:-1]
+        clines = ctext.split("\n")
+        if clines[0] != "captua-crossing 6":
+            sys.exit("%s is not a crossing record this script reads" % cross)
+        c = {}
+        for line in clines[1:]:
+            k, sep, value = line.partition(" ")
+            if sep and k not in c:
+                c[k] = value
+        out += ["crossing"] + [c.get(k) or "-" for k in ("step", "rootid", "old", "pre", "newid", "target")]
+    else:
+        out += ["nocrossing", "-", "-", "-", "-", "-", "-"]
+    print(" ".join(out))
+except (OSError, UnicodeError) as e:
+    sys.exit(str(e))
+'
+ACROSS_DONE_ERR=""
+ACROSS_DONE_STATE=""
+across_done_settle() {
+    local out root pre preid old rootid merged has step c_rootid c_old c_pre c_newid c_target deployed
+    ACROSS_DONE_ERR=""; ACROSS_DONE_STATE=""
+    crossing_absent "$ACROSS_RECORD" && return 0
+    if ! out="$(python3 -c "$ACROSS_DONE_PY" "$ACROSS_RECORD" "$ACROSS_CROSS_RECORD" 2>&1)"; then
+        ACROSS_DONE_ERR="$out"
+        return 1
+    fi
+    [ "$out" != notdone ] || return 1
+    read -r root pre preid old rootid merged has step c_rootid c_old c_pre c_newid c_target <<< "$out"
+    deployed="$(tr -d '[:space:]' < "$ACROSS_DEPLOYED_FILE" 2>/dev/null || true)"
+    if crossing_id_is "$root" "$preid" && [ "$(crossing_head "$root")" = "$old" ] \
+            && [ "$deployed" = "$old" ] \
+            && { [ "$has" = nocrossing ] || { [ "$c_newid" = "$rootid" ] && [ "$c_target" = "$merged" ]; }; } \
+            && backend_healthy; then
+        if [ "$has" = crossing ] && ! state_remove "$ACROSS_CROSS_RECORD"; then
+            ACROSS_DONE_ERR="could not remove $ACROSS_CROSS_RECORD"
+            return 1
+        fi
+        if [ "$(tr -d '[:space:]' < "$ACROSS_SENTINEL_FILE" 2>/dev/null)" = crossed-merge ] \
+                && ! state_remove "$ACROSS_SENTINEL_FILE"; then
+            ACROSS_DONE_ERR="could not remove $ACROSS_SENTINEL_FILE"
+            return 1
+        fi
+        ACROSS_DONE_STATE=a
+    elif [ "$has" = crossing ] && [ "$step" = crossed ] && [ "$c_rootid" = "$preid" ] \
+            && [ "$c_old" = "$old" ] && [ "$c_pre" = "$pre" ] && crossing_id_is "$pre" "$preid" \
+            && [ "$(crossing_head "$pre")" = "$old" ] && [ "$deployed" = "$old" ]; then
+        ACROSS_DONE_STATE=b
+    else
+        ACROSS_DONE_ERR="the rollback record is at done, but the unit is in neither state that finishes it (see across_done_settle)"
+        return 1
+    fi
+    if ! state_remove "$ACROSS_RECORD"; then
+        ACROSS_DONE_ERR="could not remove $ACROSS_RECORD"
+        ACROSS_DONE_STATE=""
+        return 1
+    fi
+    echo "→ A rollback across the merge to $old had finished; what its done phase left is removed."
+}
+across_done_settle || true
+if [ -e "$ACROSS_RECORD" ] || [ -L "$ACROSS_RECORD" ]; then
+    echo "✗ A rollback across the merge stopped part-way ($ACROSS_RECORD, phase:"
+    echo "  $(sed -n 's/^step //p' "$ACROSS_RECORD" 2>/dev/null | head -n 1 | grep . || echo unreadable)). This script does not resolve it; rollback-across-merge.sh"
+    echo "  does, from the merged checkout (at $(cd "$PROJECT_ROOT" 2>/dev/null && pwd -P), or at"
+    echo "  $(cd "$PROJECT_ROOT" 2>/dev/null && pwd -P).post-merge once the checkouts were exchanged):"
+    echo "      sudo <that checkout>/scripts/rollback-across-merge.sh --resume-after-restore"
+    echo "  Nothing has been changed — the database, the code and the service are"
+    echo "  as they were."
+    exit 1
+fi
+
 # A crossing to the merged layout, at any step, is not this script's to undo:
 # while its record exists (/etc/dtk/crossing, written by the bridge
 # release's update.sh and removed by the install that follows it), this
@@ -422,7 +689,8 @@ if not stat.S_ISREG(sf.st_mode) or sf.st_uid != os.geteuid() or stat.S_IMODE(sf.
     echo "  This script does not undo a crossing or go back across the merge. The"
     echo "  previous checkout is kept at:"
     echo "      ${cross_pre:-$(cd "$PROJECT_ROOT" 2>/dev/null && pwd -P).pre-merge}"
-    echo "  Going back across the merge starts from it."
+    echo "  Going back across the merge starts from it, with:"
+    echo "      sudo $(cd "$PROJECT_ROOT" 2>/dev/null && pwd -P)/scripts/rollback-across-merge.sh"
     echo "  Nothing has been changed — the database, the code and the service are"
     echo "  as they were."
     exit 1
@@ -440,7 +708,8 @@ if [ "$(tr -d '[:space:]' < "$SHA_FILE" 2>/dev/null)" = crossed-merge ]; then
     echo "  in the layout before the merge, and this script does not go back across"
     echo "  the merge. The previous checkout is kept at:"
     echo "      $(cd "$PROJECT_ROOT" 2>/dev/null && pwd -P).pre-merge"
-    echo "  Going back across the merge starts from it."
+    echo "  Going back across the merge starts from it, with:"
+    echo "      sudo $(cd "$PROJECT_ROOT" 2>/dev/null && pwd -P)/scripts/rollback-across-merge.sh"
     echo "  Nothing has been changed — the database, the code and the service are"
     echo "  as they were."
     exit 1

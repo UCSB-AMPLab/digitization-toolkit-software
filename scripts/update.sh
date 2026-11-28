@@ -575,8 +575,8 @@ frontend_image_id() {
 #     is stopped if it was started, the flag set again if it can be (a
 #     failure is reported, not retried), the record kept at its step. The
 #     next run refuses, printing the step, the dump, the commit and the ways
-#     out: restore that dump by hand, or the next release's rollback to
-#     <root>.pre-merge. Nothing in this release resolves it.
+#     out: restore that dump by hand, or the rollback across the merge to
+#     <root>.pre-merge (scripts/rollback-across-merge.sh).
 #   • From the flag's removal to the checkpoint, a reboot can start the new
 #     version: the flag is gone, and `starting` is not a systemd condition.
 #     This is an accepted limit; the next update run refuses on the record
@@ -878,11 +878,12 @@ crossing_unresolved() {
     echo "      ${CROSS_DUMP:-(not recorded)}"
     echo "  bound to crossed-merge: the database of $CROSS_OLD, the version before the"
     echo "  crossing. The code is $CROSS_TARGET."
-    echo "  Nothing in this release resolves this. The ways out:"
+    echo "  The ways out:"
     echo "    • restore that backup by hand (the database only; the code stays on"
     echo "      $CROSS_TARGET), then install again;"
-    echo "    • the next release's rollback to the previous checkout, kept at"
-    echo "      $CROSS_PRE_DIR."
+    echo "    • roll back across the merge, to the previous checkout kept at"
+    echo "      $CROSS_PRE_DIR:"
+    echo "          sudo $SCRIPT_DIR/rollback-across-merge.sh"
     echo "  Nothing has been changed; the crossing record ($CROSS_RECORD) is kept."
     exit 1
 }
@@ -1020,6 +1021,162 @@ crossing_check() {
     fi
     CROSSED=1
 }
+# A rollback across the merge (rollback-across-merge.sh) that stopped
+# part-way keeps its record in /etc/dtk until it is resolved; while it
+# exists this script refuses before anything changes, whatever else it
+# finds. The rollback script is in the merged checkout: here, or at
+# <root>.post-merge once the checkouts have been exchanged.
+# A record at done is finished business, removed here in the states
+# across_done_settle names (below), and this run goes on.
+# ---------------------------------------------------------------------------
+# A rollback across the merge left at done. rollback-across-merge.sh writes
+# its record at done once the old version answers /health and is recorded as
+# deployed, then removes, each durably and in this order, the crossing
+# record it undid, the crossed-merge sentinel (pre-update-SHA) and the
+# record itself. A record at done is finished business: across_done_settle
+# finishes what done left, in done's order, in either of two states, and
+# returns 0 then (ACROSS_DONE_STATE a or b), or when there is no record or it
+# is not at done; it returns 1, the record kept and the reason in
+# ACROSS_DONE_ERR, otherwise:
+#   (a) The old checkout (the record's preid) at the record's root, at its
+#       old commit; last-deployed-SHA that commit; dtk healthy; and no
+#       crossing record, or the one this rollback undid (its newid the
+#       record's rootid, its target the record's merged). That crossing
+#       record, then the sentinel when it reads crossed-merge, then the
+#       record are removed.
+#   (b) A crossing record at crossed whose rootid is the record's preid,
+#       whose old is the record's old and whose pre is the record's pre,
+#       with that checkout there at that commit, and last-deployed-SHA the
+#       old commit: the bridge has crossed again from the checkout the
+#       rollback restored, and that crossing is not this rollback's to
+#       remove; the record is removed. This depends on the bridge leaving
+#       last-deployed-SHA as it was while it crosses: 0f4b969:scripts/
+#       update.sh ends a crossing with exit 3 at line 3511, before any write
+#       of it, and writes it only at line 2921 (--resolve-forward) and line
+#       4164 (an update that completes).
+# The files it reads and removes are named here, once, for the three
+# scripts that carry this block (update.sh, rollback-update.sh,
+# rollback-across-merge.sh). The records are read with rollback-across-
+# merge.sh's checks (no symlinks, this user's, 0600 in a 0700 directory, the
+# exact header and fields). It uses crossing_id_is, crossing_head,
+# crossing_absent, backend_healthy and state_remove.
+# ---------------------------------------------------------------------------
+ACROSS_RECORD="/etc/dtk/rollback-across-merge"
+ACROSS_CROSS_RECORD="/etc/dtk/crossing"
+ACROSS_DEPLOYED_FILE="/var/lib/dtk/backups/last-deployed-SHA"
+ACROSS_SENTINEL_FILE="/var/lib/dtk/backups/pre-update-SHA"
+ACROSS_DONE_PY='
+import os, re, stat, sys
+def ok_file(f):
+    d = os.path.dirname(f)
+    sd, sf = os.lstat(d), os.lstat(f)
+    if not stat.S_ISDIR(sd.st_mode) or sd.st_uid != os.geteuid() or stat.S_IMODE(sd.st_mode) != 0o700:
+        sys.exit("%s must be a directory (not a symlink) owned by uid %d with mode 0700" % (d, os.geteuid()))
+    if not stat.S_ISREG(sf.st_mode) or sf.st_uid != os.geteuid() or stat.S_IMODE(sf.st_mode) != 0o600:
+        sys.exit("%s must be a regular file (not a symlink) owned by uid %d with mode 0600" % (f, os.geteuid()))
+FIELDS = ["step", "rule", "crossing", "root", "rootid", "pre", "post", "preid",
+          "old", "merged", "dump", "digest", "image", "flag",
+          "dbname", "dbuser", "dbhost", "dbport", "envkeep"]
+ID = re.compile(r"[^:\s]+:[0-9]+:[0-9]+\Z")
+SHA = re.compile(r"[0-9a-f]{40,64}\Z")
+rec, cross = sys.argv[1], sys.argv[2]
+try:
+    ok_file(rec)
+    text = open(rec, encoding="utf-8").read()
+    if text.endswith("\n"):
+        text = text[:-1]
+    lines = text.split("\n")
+    if lines[0] != "captua-rollback-across-merge 1" or len(lines) != len(FIELDS) + 1:
+        sys.exit("%s is not a rollback record this script reads" % rec)
+    v = {}
+    for key, line in zip(FIELDS, lines[1:]):
+        k, sep, value = line.partition(" ")
+        if k != key or not sep or not value or " " in value or "\r" in value:
+            sys.exit("%s: the line %r is not the field %s" % (rec, line, key))
+        v[key] = value
+    if v["step"] != "done":
+        print("notdone")
+        sys.exit(0)
+    if not ID.match(v["preid"]) or not ID.match(v["rootid"]) or not SHA.match(v["old"]) \
+            or not SHA.match(v["merged"]) or v["pre"] != v["root"] + ".pre-merge":
+        sys.exit("%s names no valid checkouts" % rec)
+    out = [v["root"], v["pre"], v["preid"], v["old"], v["rootid"], v["merged"]]
+    if os.path.lexists(cross):
+        ok_file(cross)
+        ctext = open(cross, encoding="utf-8").read()
+        if ctext.endswith("\n"):
+            ctext = ctext[:-1]
+        clines = ctext.split("\n")
+        if clines[0] != "captua-crossing 6":
+            sys.exit("%s is not a crossing record this script reads" % cross)
+        c = {}
+        for line in clines[1:]:
+            k, sep, value = line.partition(" ")
+            if sep and k not in c:
+                c[k] = value
+        out += ["crossing"] + [c.get(k) or "-" for k in ("step", "rootid", "old", "pre", "newid", "target")]
+    else:
+        out += ["nocrossing", "-", "-", "-", "-", "-", "-"]
+    print(" ".join(out))
+except (OSError, UnicodeError) as e:
+    sys.exit(str(e))
+'
+ACROSS_DONE_ERR=""
+ACROSS_DONE_STATE=""
+across_done_settle() {
+    local out root pre preid old rootid merged has step c_rootid c_old c_pre c_newid c_target deployed
+    ACROSS_DONE_ERR=""; ACROSS_DONE_STATE=""
+    crossing_absent "$ACROSS_RECORD" && return 0
+    if ! out="$(python3 -c "$ACROSS_DONE_PY" "$ACROSS_RECORD" "$ACROSS_CROSS_RECORD" 2>&1)"; then
+        ACROSS_DONE_ERR="$out"
+        return 1
+    fi
+    [ "$out" != notdone ] || return 1
+    read -r root pre preid old rootid merged has step c_rootid c_old c_pre c_newid c_target <<< "$out"
+    deployed="$(tr -d '[:space:]' < "$ACROSS_DEPLOYED_FILE" 2>/dev/null || true)"
+    if crossing_id_is "$root" "$preid" && [ "$(crossing_head "$root")" = "$old" ] \
+            && [ "$deployed" = "$old" ] \
+            && { [ "$has" = nocrossing ] || { [ "$c_newid" = "$rootid" ] && [ "$c_target" = "$merged" ]; }; } \
+            && backend_healthy; then
+        if [ "$has" = crossing ] && ! state_remove "$ACROSS_CROSS_RECORD"; then
+            ACROSS_DONE_ERR="could not remove $ACROSS_CROSS_RECORD"
+            return 1
+        fi
+        if [ "$(tr -d '[:space:]' < "$ACROSS_SENTINEL_FILE" 2>/dev/null)" = crossed-merge ] \
+                && ! state_remove "$ACROSS_SENTINEL_FILE"; then
+            ACROSS_DONE_ERR="could not remove $ACROSS_SENTINEL_FILE"
+            return 1
+        fi
+        ACROSS_DONE_STATE=a
+    elif [ "$has" = crossing ] && [ "$step" = crossed ] && [ "$c_rootid" = "$preid" ] \
+            && [ "$c_old" = "$old" ] && [ "$c_pre" = "$pre" ] && crossing_id_is "$pre" "$preid" \
+            && [ "$(crossing_head "$pre")" = "$old" ] && [ "$deployed" = "$old" ]; then
+        ACROSS_DONE_STATE=b
+    else
+        ACROSS_DONE_ERR="the rollback record is at done, but the unit is in neither state that finishes it (see across_done_settle)"
+        return 1
+    fi
+    if ! state_remove "$ACROSS_RECORD"; then
+        ACROSS_DONE_ERR="could not remove $ACROSS_RECORD"
+        ACROSS_DONE_STATE=""
+        return 1
+    fi
+    echo "→ A rollback across the merge to $old had finished; what its done phase left is removed."
+}
+across_done_settle || true
+if [ -e "$ACROSS_RECORD" ] || [ -L "$ACROSS_RECORD" ]; then
+    across="$SCRIPT_DIR/rollback-across-merge.sh"
+    [ ! -f "$(crossing_physical "$PROJECT_ROOT").post-merge/scripts/rollback-across-merge.sh" ] \
+        || across="$(crossing_physical "$PROJECT_ROOT").post-merge/scripts/rollback-across-merge.sh"
+    echo "✗ A rollback across the merge stopped part-way ($ACROSS_RECORD, phase:"
+    echo "  $(sed -n 's/^step //p' "$ACROSS_RECORD" 2>/dev/null | head -n 1 | grep . || echo unreadable)), so this update will not run. That script resolves it:"
+    echo "      sudo $across --resume-after-restore"
+    echo "  Run without --resume-after-restore, it prints the phase, the backup and"
+    echo "  the ways out."
+    [ -z "$ACROSS_DONE_ERR" ] || echo "  ($ACROSS_DONE_ERR.)"
+    echo "  Nothing has been changed."
+    exit 1
+fi
 crossing_check
 
 # An earlier update was left unresolved (see UNRESOLVED_FILE). Refuse before
@@ -2046,9 +2203,10 @@ crossed_on_exit() {
             echo "    • backup taken with the backend stopped, before the migration:"
             echo "      $(crossing_field dump | grep . || echo '(not recorded)')"
             echo ""
-            echo "  The next run refuses until this is resolved by hand: restore that backup"
-            echo "  (the database only), or, in the next release, roll back to the previous"
-            echo "  checkout." ;;
+            echo "  The next run refuses until this is resolved: restore that backup by hand"
+            echo "  (the database only), or roll back across the merge to the previous"
+            echo "  checkout:"
+            echo "      sudo $SCRIPT_DIR/rollback-across-merge.sh" ;;
     esac
     echo "  The previous checkout, before the merge, is kept at $CROSS_PRE_DIR."
     echo ""
@@ -3335,7 +3493,8 @@ echo "    $DUMP_FILE"
 if [ "$CROSSED" -eq 1 ]; then
     echo "  The previous checkout, before the merge, is kept at:"
     echo "    $CROSS_PRE_DIR"
-    echo "  Going back across the merge starts from it."
+    echo "  To go back to it, across the merge:"
+    echo "      sudo $SCRIPT_DIR/rollback-across-merge.sh"
 else
     echo "  If something looks wrong, you can roll back with:"
     echo "    sudo $SCRIPT_DIR/rollback-update.sh"
