@@ -735,9 +735,10 @@ settings_json() {
     fi
     # The paths go to sh as arguments, never to env: env would take a path
     # holding "=" for a variable.
-    if ! out="$( run_as_user env -i HOME="$DTK_USER_HOME" \
+    # The old checkout's Python writes no bytecode here: -B and PYTHONDONTWRITEBYTECODE=1.
+    if ! out="$( run_as_user env -i HOME="$DTK_USER_HOME" PYTHONDONTWRITEBYTECODE=1 \
             PATH="$DTK_USER_HOME/.pixi/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
-            /bin/sh -c 'cd "$1" && exec "$2" -c "$3" "$4" "$5"' sh "$c/backend" "$py" "$SETTINGS_PY" "$env" "$PROBE_FIELDS" 2>&1 )"; then
+            /bin/sh -c 'cd "$1" && exec "$2" -B -c "$3" "$4" "$5"' sh "$c/backend" "$py" "$SETTINGS_PY" "$env" "$PROBE_FIELDS" 2>&1 )"; then
         echo "the old checkout's settings module could not be run: $(printf '%s' "$out" | tail -n 1)"
         return 1
     fi
@@ -860,9 +861,10 @@ db_literal_check() {
         return 1
     fi
     # The paths go to sh as arguments, never to env (see settings_json).
-    if ! out="$( run_as_user env -i HOME="$DTK_USER_HOME" \
+    # The old checkout's Python writes no bytecode here: -B and PYTHONDONTWRITEBYTECODE=1.
+    if ! out="$( run_as_user env -i HOME="$DTK_USER_HOME" PYTHONDONTWRITEBYTECODE=1 \
             PATH="$DTK_USER_HOME/.pixi/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
-            /bin/sh -c 'cd "$1" && exec "$2" -c "$3" "$4"' sh "$c/backend" "$py" "$LITERAL_VALUES_PY" "$spec" 2>&1 )"; then
+            /bin/sh -c 'cd "$1" && exec "$2" -B -c "$3" "$4"' sh "$c/backend" "$py" "$LITERAL_VALUES_PY" "$spec" 2>&1 )"; then
         echo "$(printf '%s' "$out" | tail -n 1)"
         return 1
     fi

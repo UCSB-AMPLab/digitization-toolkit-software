@@ -1673,6 +1673,39 @@ setup_migrating "literal values: a multiline DATABASE_NAME"
 printf '%s\n' "DATABASE_NAME='dtk" "other'" >> "$PROJECT_ROOT/.env"
 refused "DATABASE_NAME" "literal"
 
+# ── No probe of the old checkout writes ────────────────────────────────────
+# The old checkout's own python runs its settings module and its env-file
+# reader; neither may leave bytecode (a __pycache__ folder or a .pyc file) in
+# the old checkout, which is kept as it was.
+# pyc_list <dir>: every __pycache__ folder and .pyc file under <dir>.
+pyc_list() { (cd "$1" 2>/dev/null && find . \( -name __pycache__ -o -name '*.pyc' \) -print | sort); }
+no_new_pyc() {  # no_new_pyc <dir>: <dir> has no bytecode the listing before lacked
+    pyc_list "$1" > "$CASE_DIR/pyc-after"
+    if cmp -s "$CASE_DIR/pyc-before" "$CASE_DIR/pyc-after"; then ok "no bytecode written in the old checkout"
+    else fail "bytecode written in the old checkout: $(comm -13 "$CASE_DIR/pyc-before" "$CASE_DIR/pyc-after" | tr '\n' ' ')"; fi
+}
+setup_migrating "no bytecode: a completed rollback"
+DUMP="$(crossed_dump)"; INO="$(pre_ino)"
+pyc_list "$PROJECT_ROOT.pre-merge" > "$CASE_DIR/pyc-before"
+: > "$CASE_DIR/log"
+run_across --yes
+eq "$RC" 0 "exit status"
+rolled_back "$DUMP" "$INO"
+no_new_pyc "$PROJECT_ROOT"
+
+setup_migrating "no bytecode: refused by the literal-values probe"
+echo 'PROJECTS_ROOT=/var/lib/dtk/projects/${USER}' >> "$PROJECT_ROOT/.env"
+pyc_list "$PROJECT_ROOT.pre-merge" > "$CASE_DIR/pyc-before"
+refused "PROJECTS_ROOT" "literal"
+no_new_pyc "$PROJECT_ROOT.pre-merge"
+
+setup_migrating "no bytecode: refused after the settings probe"
+echo "# db-port: 5544" >> "$PROJECT_ROOT/docker-compose.yml"
+echo "DATABASE_PORT=5544" >> "$PROJECT_ROOT/.env"
+pyc_list "$PROJECT_ROOT.pre-merge" > "$CASE_DIR/pyc-before"
+refused "5544" "5432"
+no_new_pyc "$PROJECT_ROOT.pre-merge"
+
 echo ""
 echo "rollback-across-merge: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
