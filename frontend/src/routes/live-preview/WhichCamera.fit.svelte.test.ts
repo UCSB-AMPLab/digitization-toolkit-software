@@ -244,7 +244,8 @@ for (const [w, h] of [
 						connected: { picamera2: 0, gphoto2: 0, chdk: 2 },
 						available: { picamera2: true, gphoto2: true, chdk: true },
 						mixed: false,
-						mismatch: false
+						mismatch: false,
+						ignoredEnvironment: null
 					}
 				});
 				const ambiguous: CameraSetup = {
@@ -284,7 +285,8 @@ for (const [w, h] of [
 						connected: { picamera2: 0, gphoto2: 0, chdk: 2 },
 						available: { picamera2: true, gphoto2: true, chdk: true },
 						mixed: false,
-						mismatch: false
+						mismatch: false,
+						ignoredEnvironment: null
 					}
 				});
 				vi.spyOn(camerasApi, 'listDevices').mockResolvedValue([

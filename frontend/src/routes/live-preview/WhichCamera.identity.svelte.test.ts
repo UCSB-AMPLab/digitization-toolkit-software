@@ -79,7 +79,8 @@ function kind(configured: string) {
 		connected: { picamera2: 0, gphoto2: 0, chdk: 0 },
 		available: { picamera2: true, gphoto2: true, chdk: true },
 		mixed: false,
-		mismatch: false
+		mismatch: false,
+		ignoredEnvironment: null
 	};
 	cameraKind.set({ status: 'ready', report });
 }
