@@ -30,7 +30,7 @@
 # compares bridge-update.sh with that commit's scripts/update.sh; without it
 # the check prints SKIP.
 #
-# Version: 0.4.0
+# Version: 0.3.1
 
 set -u
 

@@ -9,7 +9,7 @@
 # whole, byte for byte. Do not edit the copied part: refresh it from the
 # bridge commit instead (the suite checks it when that commit can be read).
 #
-# Version: 0.4.0
+# Version: 0.3.1
 # ---- verbatim from f532f6d:scripts/update.sh ----
 #!/bin/bash
 # Update Digitization Toolkit to the latest committed code.

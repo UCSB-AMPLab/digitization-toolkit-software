@@ -34,7 +34,7 @@
 # Each case states the failure it injects, through the fakes or through
 # update.sh's test-only DTK_UPDATE_FAIL_AT.
 #
-# Version: 0.4.0
+# Version: 0.3.1
 
 set -u
 

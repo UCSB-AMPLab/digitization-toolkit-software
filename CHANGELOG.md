@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog, and this project uses pre-1.0 semantic versioning.
 
+## [0.3.1] - 2026-11-28
+
+This release moves the frontend and the backend into this repository, on 0.3.0's code. Nothing in the interface changes. A unit on 0.3.0 crosses to the new layout in its update, and an update that stops during the move can be rolled back to 0.3.0.
+
+### The move to one repository
+- The frontend and backend histories are brought in under frontend/ and backend/ with their authors, dates and messages; the old repositories stay as they were.
+- On a unit on 0.3.0, scripts/update.sh builds the new checkout beside the old one and exchanges the two; the next run installs it, recording each phase in /etc/dtk/crossing. A run that fails before the migration is installed again from the start by the next run. A failure at or after the migration stops the service with nothing restored, and the next run refuses until the dump is restored by hand or the crossing is rolled back; it prints the step, the dump and both ways out.
+- Before any downtime a trial dump checks pg_dump and free space. The dump taken before the migration is checked and kept under a name that records the commit it belongs to.
+- scripts/rollback-across-merge.sh rolls a stopped crossing back to the previous checkout, restoring the dump when the migration had started, and verifies the restore by its data. After a completed crossing there is no rollback across the merge: problems are fixed forward, with an update.
+- The old checkout is kept beside the new one, at <checkout>.pre-merge.
+
+### Fixed
+- A unit that still had the retired wiki's checkout could not cross; the folder now stays, as it is, with the old checkout (NEH-441).
+
+### Maintainers
+- The system helper and the backend accept a drive's captua-projects folder as well as dtk-projects, and refuse a drive that has both, so a drive renamed by a later release works on either side of a rollback (NEH-438).
+- Commit ids under frontend/ and backend/ differ from the old repositories'. Pull request numbers in their messages refer to the old repositories' pull requests, not to this repository's.
+
 ## [0.3.0] - 2026-11-25
 
 This release adds unit modes, which decide what a unit sends outside, and pairing a unit with Fisqua from Settings. It adds Fisqua's queue to Queue, openings and pages that were never captured, a step that records which camera photographs which page, and a check of the cameras. It adds Canon PowerShot A2500 bodies under CHDK, with RAW+JPEG capture on them and on the T7. It adds a Network section to Settings and a testing space with its own account. Operators can free space on the card, and Captua keeps a reserve for its own work. An administrator can set a user's password, and everyone can change their own. The browser session moves into a cookie, so everyone signs in again after the update. A new unit is set up from its own screen with a wizard, a unit can ask for color card shots for each volume, an admin chooses the kind of camera in Settings, and each capture carries an id, so that a capture that timed out is neither lost nor taken twice.

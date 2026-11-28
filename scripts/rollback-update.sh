@@ -63,7 +63,7 @@
 #
 # WARNING: restoring a dump DISCARDS any data written since that dump was taken.
 #
-# Version: 0.4.0
+# Version: 0.3.1
 
 set -e
 

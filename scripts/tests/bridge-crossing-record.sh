@@ -13,7 +13,7 @@
 # caller sets them. Do not edit the copied part: refresh it from the bridge
 # commit instead.
 #
-# Version: 0.4.0
+# Version: 0.3.1
 
 # ---- verbatim from 0f4b969:scripts/update.sh:945-1004 ----
 CROSS_PY_CHECK='

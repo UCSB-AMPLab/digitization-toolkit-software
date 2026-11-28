@@ -27,6 +27,8 @@
 # small Python stand-in for util-linux flock(1) over the real flock(2), so
 # two helper processes exclude each other as they do on a unit. The lock
 # wait is shortened to 1 s in the copies.
+#
+# Version: 0.3.1
 
 set -u
 

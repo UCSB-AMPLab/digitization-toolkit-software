@@ -118,7 +118,7 @@
 # the durable write of <phase>. Never set either on an appliance in
 # service.
 #
-# Version: 0.4.0
+# Version: 0.3.1
 
 set -e
 

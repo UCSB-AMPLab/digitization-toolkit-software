@@ -16,7 +16,7 @@
 # Needs docker and the pinned postgres image on this machine (the bench Pi
 # has both); exits 2, having run nothing, without them.
 #
-# Version: 0.4.0
+# Version: 0.3.1
 
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"

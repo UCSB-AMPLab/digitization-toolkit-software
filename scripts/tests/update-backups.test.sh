@@ -17,7 +17,7 @@
 # written through write_dump (by take_dump), and that setup.sh creates the directory as
 # root:root 0700.
 #
-# Version: 0.4.0
+# Version: 0.3.1
 
 set -u
 

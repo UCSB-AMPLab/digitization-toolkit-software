@@ -25,7 +25,7 @@ here because a test's tmp_path may or may not share a device with `/`.
 
 Run with: python -m pytest tests/unit/test_storage_root_unusable.py
 
-Version: 0.1.0-beta
+Version: 0.3.1
 """
 
 import os
