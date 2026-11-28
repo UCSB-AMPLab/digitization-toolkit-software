@@ -1,4 +1,4 @@
-# Version: 0.3.0
+# Version: 0.3.1
 
 import json
 import logging
@@ -918,10 +918,25 @@ def activate_storage(
 
     from app.core.adopt_journal import storage_switch_guard
 
-    # The resulting projects root is `<path>/dtk-projects` (below). Not while
-    # an adoption is running or unfinished, unless that root is the one the
+    from app.core.storage_override import (
+        NEW_PROJECTS_DIR_NAME, PROJECTS_DIR_CHANGED_MESSAGE, PROJECTS_DIR_CONFLICT_MESSAGE,
+        PROJECTS_DIR_NAMES, PROJECTS_DIR_UNWRITABLE_MESSAGE, ProjectsDirConflict,
+        projects_dir_on_drive,
+    )
+
+    # The resulting projects root is the drive's projects folder
+    # (projects_dir_on_drive: dtk-projects or captua-projects, whichever
+    # exists; dtk-projects when neither does). A drive with both is refused
+    # below, after the guard, which then names dtk-projects. Not while an
+    # adoption is running or unfinished, unless that root is the one the
     # unfinished adoption's files are on (app.core.adopt_journal.storage_switch_guard).
-    with storage_switch_guard(Path(body.path) / "dtk-projects"):
+    try:
+        projects_path = projects_dir_on_drive(Path(body.path))
+        conflict = None
+    except ProjectsDirConflict as e:
+        projects_path = Path(body.path) / NEW_PROJECTS_DIR_NAME
+        conflict = str(e)
+    with storage_switch_guard(projects_path):
         target = Path(body.path)
         _refuse_usb_copy_drive(path=target)
         if not target.exists():
@@ -936,16 +951,49 @@ def activate_storage(
         if override_root_problem(target):
             raise HTTPException(status_code=400, detail="The path is not on a mounted drive.")
 
-        # Use a clearly-labelled subdirectory so files aren't dumped into the root.
-        projects_path = target / "dtk-projects"
-        try:
-            # Works directly when the filesystem is mounted with uid/gid options (exfat/vfat)
-            # or when the pi user already owns the mount root.
-            projects_path.mkdir(parents=True, exist_ok=True)
-        except PermissionError:
-            # ext4 / ext2 partitions freshly formatted have a root-owned filesystem root.
-            # The helper does mkdir -p and hands ownership to the invoking user in one
-            # step (the path must end in dtk-projects, which it does).
+        if conflict:
+            raise HTTPException(status_code=400, detail=conflict)
+
+        # A clearly-labelled subdirectory, so files aren't dumped into the root.
+        # These checks guard against what the request asks for and what is on
+        # the drive; they do not defend against code already running as pi
+        # changing the drive between the steps (pi has full sudo on a unit, so
+        # such code is already root). The helper validates the arguments
+        # passed here on the same terms. Creating a folder never makes two: only dtk-projects is ever created,
+        # with a plain mkdir that fails if it exists, and a captua-projects
+        # present right after it removes the new dtk-projects and refuses;
+        # captua-projects is used only if it exists.
+        need_helper = False
+        if projects_path.name == NEW_PROJECTS_DIR_NAME and not os.path.lexists(projects_path):
+            try:
+                # Works directly when the filesystem is mounted with uid/gid options (exfat/vfat)
+                # or when the pi user already owns the mount root.
+                os.mkdir(projects_path)
+            except PermissionError:
+                # ext4 / ext2 partitions freshly formatted have a root-owned filesystem root:
+                # the helper creates the folder.
+                need_helper = True
+            except FileExistsError:
+                raise HTTPException(status_code=409, detail=PROJECTS_DIR_CHANGED_MESSAGE)
+            else:
+                if any(os.path.lexists(target / name) for name in PROJECTS_DIR_NAMES
+                       if name != NEW_PROJECTS_DIR_NAME):
+                    try:
+                        os.rmdir(projects_path)
+                    except OSError:
+                        logger.warning("Could not remove the new %s beside the other projects folder", projects_path)
+                    raise HTTPException(status_code=400, detail=PROJECTS_DIR_CONFLICT_MESSAGE)
+        elif not projects_path.is_dir():
+            raise HTTPException(status_code=409, detail=PROJECTS_DIR_CHANGED_MESSAGE)
+        # A folder the backend's own user cannot write into, under either name,
+        # is handed to it by the helper too.
+        if not need_helper and not os.access(projects_path, os.W_OK | os.X_OK):
+            need_helper = True
+        if need_helper:
+            # The helper creates dtk-projects or takes an existing folder, and
+            # hands ownership to the invoking user (the path must end in
+            # dtk-projects or captua-projects, and it refuses a drive with
+            # both, as projects_dir_on_drive does).
             r1 = subprocess.run(
                 ["sudo", HELPER, "prepare-projects", str(projects_path)],
                 capture_output=True, text=True, timeout=10,
@@ -953,6 +1001,19 @@ def activate_storage(
             if r1.returncode != 0:
                 detail = r1.stderr.strip() or "Error creating the directory."
                 raise HTTPException(status_code=500, detail=f"Cannot create the directory: {detail}")
+
+        # Only a folder seen now, after the helper, is stored: still the drive's
+        # one projects folder, and a directory.
+        try:
+            seen = projects_dir_on_drive(target)
+        except ProjectsDirConflict as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if seen != projects_path or not projects_path.is_dir():
+            raise HTTPException(status_code=409, detail=PROJECTS_DIR_CHANGED_MESSAGE)
+        # The helper changes the owner and no mode, so a folder whose mode
+        # denies its owner writes is still unwritable after it.
+        if not os.access(projects_path, os.W_OK | os.X_OK):
+            raise HTTPException(status_code=409, detail=PROJECTS_DIR_UNWRITABLE_MESSAGE)
 
         set_storage_override(str(projects_path))
 

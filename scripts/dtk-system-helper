@@ -13,10 +13,14 @@
 #   - arbitrary `chown pi:pi <path>`: take ownership of /etc/shadow,
 #     /etc/sudoers.d, a setuid binary, ... → root.
 #   - arbitrary `mkdir`: create dirs anywhere, e.g. shadowing system paths.
-# This helper removes that primitive by validating every argument BEFORE any
-# privileged action and confining all filesystem effects to
-# /var/lib/dtk/mounts. Each validation below exists to close one of those
-# escalation paths. The helper FAILS CLOSED: any doubt → error + exit 1.
+# The backend therefore runs those actions only through this helper, which
+# validates every argument BEFORE any privileged action and confines all
+# filesystem effects to /var/lib/dtk/mounts. Each validation below exists to
+# close one of those escalation paths for the arguments the backend passes.
+# The helper FAILS CLOSED: any doubt → error + exit 1. On units today pi also
+# has passwordless sudo for every command (Raspberry Pi OS's default), so the
+# helper's validation holds only for the arguments the backend passes;
+# dropping that blanket rule is NEH-439.
 #
 # OWNERSHIP INVARIANT (TOCTOU defence): /var/lib/dtk/mounts is root-owned,
 # mode 0755, and this helper is the ONLY writer beneath it (enforced by
@@ -27,6 +31,34 @@
 # it creates the dir on mount (removing it again if the mount fails) and
 # removes it after a successful umount. The backend must NOT pre-create
 # mountpoints or clean them up itself — as `pi` it cannot.
+#
+# PROJECTS FOLDER NAME (prepare-projects): the path is canonicalized first,
+# so a symlink is judged by where it leads, and must then lie under
+# /var/lib/dtk/mounts and be named dtk-projects or captua-projects. That
+# confines its mkdir and chown to a folder of one of those two names on a
+# drive, never a system path. The canonical folder's directory may hold one
+# of the two names, never both (an entry of either name counts, a symlink
+# included): both present is refused before anything is created or chowned.
+# Creating a folder never makes two: captua-projects is never created, only
+# handed over where it already exists; dtk-projects is created with a plain
+# mkdir, which fails if it exists, and removed again (and the call refused)
+# if captua-projects is present right after it.
+#
+# The boundary: the helper validates the arguments the backend passes, which
+# come from the LAN-reachable API, against what is on the drive. It does not
+# defend against code already running as pi renaming or swapping entries on
+# the drive between its steps: pi has full sudo on a unit, so such code is
+# already root. Within that boundary, the helper binds its work to what it
+# validated. It works from inside the validated directory (cd -P, then the
+# canonical path must match), naming the folder relative to it, so a
+# component above it swapped for a symlink cannot move the work elsewhere.
+# It never follows a symlink when it changes ownership: chown -h, and only
+# after file tests show a real directory (-d and not -L); a folder it has
+# just created must still be the directory mkdir made (the same inode
+# number, stat -c %i without following a symlink, as right after mkdir).
+# Anything else is refused and left as it is. The helper changes no mode.
+# Nothing it decides on depends on translated text: it runs under LC_ALL=C,
+# and these checks read no translated output in any case.
 #
 # The backend depends on the verb contract; do not alter verb names, argument
 # order, or exit semantics without updating both.
@@ -52,7 +84,10 @@
 # which leaves port 80 empty until dtk starts: what pi could already do by
 # stopping dtk during an update. Neither verb touches dtk.
 #
-# Version: 0.3.0
+# Version: 0.3.1
+
+# The C locale for every command: nothing below may read translated output.
+export LC_ALL=C
 
 set -euf
 
@@ -62,6 +97,12 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
 readonly MOUNTS_ROOT="/var/lib/dtk/mounts"
+
+# The two names a drive's projects folder may have (prepare-projects). The
+# backend's app.core.storage_override.PROJECTS_DIR_NAMES holds the same two;
+# keep them in sync.
+readonly PROJECTS_DIR_NEW="dtk-projects"
+readonly PROJECTS_DIR_RENAMED="captua-projects"
 
 # The update page (update-page-start, update-page-stop). The marker and the
 # flag are update.sh's and rollback-update.sh's; keep these paths in sync.
@@ -185,7 +226,7 @@ cmd_umount() {
 
 cmd_prepare_projects() {
     [ "$#" -eq 1 ] || die "usage: prepare-projects <path>"
-    local raw="$1" canon base
+    local raw="$1" canon base parent
     reject_newlines "$raw"
     canon="$(realpath -m -- "$raw")" || die "cannot canonicalize path: $raw"
     case "$canon" in
@@ -193,10 +234,65 @@ cmd_prepare_projects() {
         *) die "path not under $MOUNTS_ROOT: $canon" ;;
     esac
     base="$(basename -- "$canon")"
-    [ "$base" = "dtk-projects" ] || die "projects dir must be named dtk-projects: $canon"
+    parent="$(dirname -- "$canon")"
+    case "$base" in
+        "$PROJECTS_DIR_NEW"|"$PROJECTS_DIR_RENAMED") : ;;
+        *) die "projects dir must be named $PROJECTS_DIR_NEW or $PROJECTS_DIR_RENAMED: $canon" ;;
+    esac
+    # Every step below names the folder relative to the validated parent,
+    # entered with cd -P: a component above it that is swapped for a symlink
+    # afterwards cannot lead mkdir or chown anywhere else.
+    cd -P -- "$parent" 2>/dev/null || die "cannot enter the drive's directory: $parent"
+    [ "$(pwd -P)" = "$parent" ] || die "the drive's directory is not where it was validated: $parent"
+    local have_new=0 have_renamed=0
+    if entry_present "$PROJECTS_DIR_NEW"; then have_new=1; fi
+    if entry_present "$PROJECTS_DIR_RENAMED"; then have_renamed=1; fi
+    [ "$have_new" -eq 0 ] || [ "$have_renamed" -eq 0 ] || die_both_projects_dirs "$parent"
+    if [ "$base" = "$PROJECTS_DIR_RENAMED" ] && [ "$have_renamed" -eq 0 ]; then
+        die "a new projects dir is named $PROJECTS_DIR_NEW, not $PROJECTS_DIR_RENAMED: $canon"
+    fi
+    if [ "$base" = "$PROJECTS_DIR_NEW" ] && [ "$have_renamed" -eq 1 ]; then
+        die "drive already has $PROJECTS_DIR_RENAMED; not creating $PROJECTS_DIR_NEW beside it: $parent"
+    fi
     resolve_owner
-    mkdir -p -- "$canon"
-    chown "$OWNER_UID:$OWNER_GID" -- "$canon"
+    local made="" seen
+    if [ "$base" = "$PROJECTS_DIR_NEW" ] && [ "$have_new" -eq 0 ]; then
+        mkdir -- "$PROJECTS_DIR_NEW" || die "cannot create $canon"
+        real_dir "$PROJECTS_DIR_NEW" || die "$canon is not the directory just created; left as it is"
+        made="$(inode_of "$PROJECTS_DIR_NEW")" || die "$canon is not the directory just created; left as it is"
+        if entry_present "$PROJECTS_DIR_RENAMED"; then
+            rmdir -- "$PROJECTS_DIR_NEW" 2>/dev/null || true
+            die_both_projects_dirs "$parent"
+        fi
+    fi
+    # Hand over only a real directory, and only the one just created when
+    # one was: same inode as right after mkdir. chown -h never follows a
+    # symlink that replaces it after this check.
+    real_dir "$base" || die "$canon is not a directory; left as it is"
+    seen="$(inode_of "$base")" || die "$canon is not a directory; left as it is"
+    [ -z "$made" ] || [ "$seen" = "$made" ] || die "$canon is not the directory just created; left as it is"
+    chown -h -- "$OWNER_UID:$OWNER_GID" "$base"
+}
+
+# Whether an entry of this name exists in the current directory, a symlink
+# included, dangling or not.
+entry_present() {
+    [ -e "$1" ] || [ -L "$1" ]
+}
+
+# Whether the entry is a directory and not a symlink to one. File tests,
+# not command output, so no locale is involved.
+real_dir() {
+    [ -d "$1" ] && [ ! -L "$1" ]
+}
+
+# The entry's inode number (stat without -L does not follow a symlink).
+inode_of() {
+    stat -c %i -- "$1" 2>/dev/null
+}
+
+die_both_projects_dirs() {
+    die "drive has both $PROJECTS_DIR_NEW and $PROJECTS_DIR_RENAMED; keep one of them: $1"
 }
 
 cmd_poweroff() {
@@ -379,7 +475,9 @@ Run only through the scoped sudoers rule (see install-system-helper.sh).
 Verbs:
   mount <device> <mountpoint>   mount a removable partition under /var/lib/dtk/mounts
   umount <mountpoint>           unmount it and remove the mountpoint
-  prepare-projects <path>       create <mount>/dtk-projects for the invoking user
+  prepare-projects <path>       create <mount>/dtk-projects for the invoking user,
+                                or hand over an existing <mount>/captua-projects;
+                                refused when the drive has both
   poweroff                      power the unit off
   reboot                        reboot the unit
   restart-backend               restart the dtk service (systemctl --no-block

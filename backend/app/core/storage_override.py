@@ -16,7 +16,7 @@ while the rest of the project is on the drive. Instead, everything that writes
 into the projects tree gets its root from writable_projects_dir, which raises
 StorageUnavailableError for such a root.
 
-Version: 0.3.0
+Version: 0.3.1
 """
 import json
 import logging
@@ -78,6 +78,53 @@ def clear_storage_override() -> None:
         logger.exception("[ERROR] Failed to clear storage override")
 
 
+# ---------------------------------------------------------------------------
+# The projects folder on a drive
+# ---------------------------------------------------------------------------
+#
+# A drive's projects folder is named dtk-projects or captua-projects. A drive
+# with neither gets dtk-projects; a drive with both is refused, because which
+# of the two holds the drive's projects cannot be told. scripts/dtk-system-helper
+# (prepare-projects) applies the same rule and holds the same two names.
+
+PROJECTS_DIR_NAMES = ("dtk-projects", "captua-projects")
+NEW_PROJECTS_DIR_NAME = PROJECTS_DIR_NAMES[0]
+
+PROJECTS_DIR_CONFLICT_MESSAGE = (
+    "The drive has both a dtk-projects folder and a captua-projects folder, so the folder that holds "
+    "its projects cannot be told. Keep one of the two, then activate the drive again."
+)
+
+
+PROJECTS_DIR_CHANGED_MESSAGE = (
+    "The drive's projects folder changed while the drive was being activated. Activate the drive again."
+)
+
+PROJECTS_DIR_UNWRITABLE_MESSAGE = (
+    "The drive's projects folder cannot be written. Make the folder writable, or use another drive, "
+    "then activate the drive again."
+)
+
+
+class ProjectsDirConflict(RuntimeError):
+    """The drive has a projects folder under both names. The message is meant for the operator."""
+
+
+def projects_dir_on_drive(mount: Path) -> Path:
+    """The projects folder on the drive at `mount`: `<mount>/<name>`.
+
+    The name is the one of PROJECTS_DIR_NAMES that exists in `mount`, or
+    NEW_PROJECTS_DIR_NAME when neither does. An entry of either name counts,
+    a symlink included, dangling or not. Raises ProjectsDirConflict when
+    both exist. Nothing is created here.
+    """
+    mount = Path(mount)
+    present = [name for name in PROJECTS_DIR_NAMES if os.path.lexists(mount / name)]
+    if len(present) > 1:
+        raise ProjectsDirConflict(PROJECTS_DIR_CONFLICT_MESSAGE)
+    return mount / (present[0] if present else NEW_PROJECTS_DIR_NAME)
+
+
 class StorageUnavailableError(RuntimeError):
     """The storage override names a projects root that cannot be written to.
 
@@ -99,7 +146,8 @@ def override_root_problem(root: Path) -> Optional[str]:
 
     The root must be an existing directory on a filesystem other than the root
     one. The check compares device numbers rather than calling
-    os.path.ismount: activation stores `<mount point>/dtk-projects`, and
+    os.path.ismount: activation stores `<mount point>/<projects folder>`
+    (projects_dir_on_drive), and
     accepts any existing directory as the mount point, so the root itself is
     never a mount point and its parent need not be one either. A directory with
     the root filesystem's device number is on the SD card, whatever its path,

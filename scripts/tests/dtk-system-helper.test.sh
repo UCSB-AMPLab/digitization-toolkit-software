@@ -1,7 +1,8 @@
 #!/bin/bash
 # Tests for scripts/dtk-system-helper: argument handling for the verbs that
 # take no arguments (poweroff, reboot, restart-backend), the update-page verbs
-# (update-page-start, update-page-stop) and the usage text.
+# (update-page-start, update-page-stop), the name rule of prepare-projects
+# and the usage text.
 #
 #   bash scripts/tests/dtk-system-helper.test.sh
 #
@@ -10,7 +11,10 @@
 # therefore never be reached, so each case runs a COPY of the helper whose
 # PATH line puts a directory of stubs first. Everything else in the copy is
 # the helper as shipped. The stub systemctl records its arguments and runs
-# nothing. The mount verbs are not covered here.
+# nothing. The mount and umount verbs are not covered here. For
+# prepare-projects the copy's mounts root is in the test's temporary directory,
+# and the copy runs $PREP_HOOK, when set, right after the verb's mkdir, so a
+# case can change the drive at that moment. The shipped helper has no hook.
 #
 # For the update-page verbs the copy's fixed paths (the marker update.sh and
 # rollback-update.sh write, the uid it must belong to, the unresolved-deployment
@@ -112,6 +116,16 @@ while True:
         time.sleep(0.02)
 sys.exit(subprocess.call(args) if args else 0)
 STUB
+cat > "$STUBS/stat" <<'STUB'
+#!/bin/sh
+# The real stat, unless FAKE_STAT_TRANSLATED=1: then its file types come out
+# translated, as under a Spanish locale with coreutils' messages installed.
+if [ "${FAKE_STAT_TRANSLATED:-0}" = 1 ]; then
+    /usr/bin/stat "$@" | sed -e 's/^directory/directorio/' -e 's/^symbolic link/enlace simbólico/'
+    exit 0
+fi
+exec /usr/bin/stat "$@"
+STUB
 chmod +x "$STUBS"/*
 
 # The update page's fixed paths, inside the work directory.
@@ -120,6 +134,9 @@ T_FLAG="$WORK/etc/dtk/unresolved-deployment"
 T_SRC="$WORK/share/dtk-update-page"
 T_RUN="$WORK/run/dtk-update-page"
 T_LOCK="$WORK/run/dtk-update-page.lock"
+# prepare-projects works under the mounts root, also inside the work
+# directory, with no symlink on the way to it (the helper canonicalizes).
+T_MOUNTS="$(cd "$WORK" && pwd -P)/mounts"
 mkdir -p "$WORK/run" "$WORK/etc/dtk" "$T_SRC"
 cp "$(dirname "$HERE")/update-page/index.html" "$(dirname "$HERE")/update-page/serve.py" "$T_SRC/"
 
@@ -133,6 +150,9 @@ make_copy() {   # make_copy <dest> <python3 path> <marker owner uid>
         -e "s#^readonly UPDATE_PAGE_PYTHON=.*#readonly UPDATE_PAGE_PYTHON=\"$2\"#" \
         -e "s#^readonly UPDATE_PAGE_LOCK=.*#readonly UPDATE_PAGE_LOCK=\"$T_LOCK\"#" \
         -e "s#^readonly UPDATE_PAGE_LOCK_WAIT=.*#readonly UPDATE_PAGE_LOCK_WAIT=1#" \
+        -e "s#^readonly MOUNTS_ROOT=.*#readonly MOUNTS_ROOT=\"$T_MOUNTS\"#" \
+        -e "/^[[:space:]]*mkdir \(-p -- \"\$canon\"\|-- \"\$PROJECTS_DIR_NEW\"\)/a\\
+[ -z \"\${PREP_HOOK:-}\" ] || \"\$PREP_HOOK\"" \
         "$HELPER" > "$1"
     chmod +x "$1"
 }
@@ -143,6 +163,14 @@ NOPY_COPY="$WORK/dtk-system-helper-nopython"
 make_copy "$NOPY_COPY" "$WORK/no-such-python3" "$ME"
 OTHER_COPY="$WORK/dtk-system-helper-otheruid"
 make_copy "$OTHER_COPY" /usr/bin/python3 "$((ME + 1))"
+if grep -q "^readonly MOUNTS_ROOT=\"$T_MOUNTS\"\$" "$COPY"; then ok; else
+    echo "FAIL [setup] the helper's MOUNTS_ROOT line was not found; prepare-projects would work under the real mounts root"
+    exit 1
+fi
+if [ "$(grep -c '^\[ -z "\${PREP_HOOK:-}" \] || "\$PREP_HOOK"$' "$COPY")" = 1 ]; then ok; else
+    echo "FAIL [setup] the PREP_HOOK line was not placed once after prepare-projects' mkdir"
+    exit 1
+fi
 if grep -q "^PATH=$STUBS:" "$COPY"; then ok; else
     echo "FAIL [setup] the helper's PATH line was not found; the cases below would call the real systemctl"
     exit 1
@@ -511,6 +539,176 @@ case_ "--help lists the update-page verbs"
 run -- --help
 expect_out "update-page-start"
 expect_out "update-page-stop"
+
+# ── prepare-projects ───────────────────────────────────────────────────────
+# A drive's projects folder is named dtk-projects or captua-projects, never
+# both. A drive with neither gets dtk-projects; captua-projects is accepted
+# only where it exists. The copy's mounts root is $T_MOUNTS. The owner passed
+# as sudo passes it is the uid running the test with a secondary group of
+# its (ALT_GID), while every fixture is made with the primary group, so a
+# handover shows as the group changing to ALT_GID, and a chown that should
+# not have happened changes the recorded tree.
+ME_GID="$(id -g)"
+ALT_GID="$(id -G | tr ' ' '\n' | grep -vx "$ME_GID" | head -n 1)"
+if [ -z "$ALT_GID" ]; then
+    echo "FAIL [setup] the user running the tests has no secondary group; prepare-projects cases need one"
+    exit 1
+fi
+DRIVE="$T_MOUNTS/sda1"
+OUTSIDE="$WORK/outside"
+VICTIM="$OUTSIDE/victim"
+fresh_drive() { rm -rf "$T_MOUNTS" "$OUTSIDE"; mkdir -p "$DRIVE" "$OUTSIDE"; : > "$VICTIM"; }
+tree_of() {
+    (cd "$T_MOUNTS" && find . -exec stat -c '%n %u:%g %a %F' {} + | LC_ALL=C sort)
+    (cd "$OUTSIDE" && find . -exec stat -c '%n %u:%g %a %F' {} + | LC_ALL=C sort)
+}
+prep() { run SUDO_UID="$ME" SUDO_GID="$ALT_GID" "${PREP_ENV[@]+"${PREP_ENV[@]}"}" -- prepare-projects "$@"; }
+PREP_ENV=()
+expect_dir()    { if [ -d "$1" ] && [ ! -L "$1" ]; then ok; else bad "no directory $1"; fi; }
+expect_absent() { if [ ! -e "$1" ] && [ ! -L "$1" ]; then ok; else bad "$1 exists"; fi; }
+expect_tree()   { local now; now="$(tree_of)"; if [ "$now" = "$1" ]; then ok; else bad "the tree changed: $now"; fi; }
+expect_group()  {   # expect_group <path> <gid>, without following a symlink
+    local g; g="$(stat -c %g -- "$1" 2>/dev/null)"
+    if [ "$g" = "$2" ]; then ok; else bad "$1 has group '$g', wanted $2"; fi
+}
+HOOK="$WORK/prep-hook"
+
+case_ "prepare-projects creates dtk-projects on a drive with neither folder"
+fresh_drive
+prep "$DRIVE/dtk-projects"
+expect_status 0
+expect_dir "$DRIVE/dtk-projects"
+expect_group "$DRIVE/dtk-projects" "$ALT_GID"
+expect_absent "$DRIVE/captua-projects"
+
+case_ "prepare-projects accepts an existing dtk-projects"
+fresh_drive; mkdir "$DRIVE/dtk-projects"
+prep "$DRIVE/dtk-projects"
+expect_status 0
+expect_dir "$DRIVE/dtk-projects"
+expect_group "$DRIVE/dtk-projects" "$ALT_GID"
+expect_absent "$DRIVE/captua-projects"
+
+case_ "prepare-projects accepts an existing captua-projects"
+fresh_drive; mkdir "$DRIVE/captua-projects"
+prep "$DRIVE/captua-projects"
+expect_status 0
+expect_dir "$DRIVE/captua-projects"
+expect_group "$DRIVE/captua-projects" "$ALT_GID"
+expect_absent "$DRIVE/dtk-projects"
+
+case_ "prepare-projects does not create captua-projects on a drive with neither folder"
+fresh_drive; BEFORE="$(tree_of)"
+prep "$DRIVE/captua-projects"
+expect_status 1
+expect_out "dtk-projects"
+expect_tree "$BEFORE"
+
+case_ "prepare-projects does not create dtk-projects beside a captua-projects"
+fresh_drive; mkdir "$DRIVE/captua-projects"; BEFORE="$(tree_of)"
+prep "$DRIVE/dtk-projects"
+expect_status 1
+expect_out "captua-projects"
+expect_tree "$BEFORE"
+
+for name in dtk-projects captua-projects; do
+  case_ "prepare-projects $name refuses a drive that has both folders, and changes nothing"
+  fresh_drive; mkdir "$DRIVE/dtk-projects" "$DRIVE/captua-projects"; BEFORE="$(tree_of)"
+  prep "$DRIVE/$name"
+  expect_status 1
+  expect_out "both dtk-projects and captua-projects"
+  expect_tree "$BEFORE"
+done
+
+case_ "prepare-projects refuses any other name"
+fresh_drive; BEFORE="$(tree_of)"
+prep "$DRIVE/projects"
+expect_status 1
+expect_out "projects dir must be named dtk-projects or captua-projects"
+expect_tree "$BEFORE"
+
+for name in dtk-projects captua-projects; do
+  case_ "prepare-projects refuses a $name that is a symlink out of the mounts root"
+  fresh_drive; ln -s "$OUTSIDE" "$DRIVE/$name"; BEFORE="$(tree_of)"
+  prep "$DRIVE/$name"
+  expect_status 1
+  expect_out "not under"
+  expect_tree "$BEFORE"
+
+  case_ "prepare-projects refuses a $name that is a symlink to another directory on the drive"
+  fresh_drive; mkdir "$DRIVE/other"; ln -s "$DRIVE/other" "$DRIVE/$name"; BEFORE="$(tree_of)"
+  prep "$DRIVE/$name"
+  expect_status 1
+  expect_out "projects dir must be named"
+  expect_tree "$BEFORE"
+done
+
+case_ "prepare-projects refuses a captua-projects that is a symlink to the drive's dtk-projects"
+fresh_drive; mkdir "$DRIVE/dtk-projects"; ln -s "$DRIVE/dtk-projects" "$DRIVE/captua-projects"; BEFORE="$(tree_of)"
+prep "$DRIVE/captua-projects"
+expect_status 1
+expect_out "both dtk-projects and captua-projects"
+expect_tree "$BEFORE"
+
+case_ "prepare-projects refuses when dtk-projects is replaced by a symlink right after its mkdir, and chowns nothing"
+fresh_drive
+printf '#!/bin/sh\nrmdir "%s" && ln -s "%s" "%s"\n' "$DRIVE/dtk-projects" "$VICTIM" "$DRIVE/dtk-projects" > "$HOOK"; chmod +x "$HOOK"
+PREP_ENV=(PREP_HOOK="$HOOK")
+prep "$DRIVE/dtk-projects"
+PREP_ENV=()
+expect_status 1
+expect_group "$VICTIM" "$ME_GID"
+if [ -L "$DRIVE/dtk-projects" ]; then ok; else bad "the replacement symlink was not left in place"; fi
+expect_group "$DRIVE/dtk-projects" "$ME_GID"
+
+case_ "prepare-projects removes its new dtk-projects and refuses when captua-projects appears right after the mkdir"
+fresh_drive
+printf '#!/bin/sh\nmkdir "%s"\n' "$DRIVE/captua-projects" > "$HOOK"; chmod +x "$HOOK"
+PREP_ENV=(PREP_HOOK="$HOOK")
+prep "$DRIVE/dtk-projects"
+PREP_ENV=()
+expect_status 1
+expect_out "both dtk-projects and captua-projects"
+expect_absent "$DRIVE/dtk-projects"
+expect_dir "$DRIVE/captua-projects"
+expect_group "$DRIVE/captua-projects" "$ME_GID"
+
+# Nothing in the helper depends on translated text: its own LC_ALL=C comes
+# first, and the folder checks read no translated output even without it.
+case_ "the helper's first command sets LC_ALL=C"
+FIRST="$(grep -vE '^[[:space:]]*(#|$)' "$HELPER" | head -n 1)"
+if [ "$FIRST" = "export LC_ALL=C" ]; then ok; else bad "first command is '$FIRST'"; fi
+
+case_ "prepare-projects creates dtk-projects when stat's file types are translated"
+fresh_drive
+PREP_ENV=(FAKE_STAT_TRANSLATED=1)
+prep "$DRIVE/dtk-projects"
+PREP_ENV=()
+expect_status 0
+expect_dir "$DRIVE/dtk-projects"
+expect_group "$DRIVE/dtk-projects" "$ALT_GID"
+
+case_ "prepare-projects hands over an existing captua-projects when stat's file types are translated"
+fresh_drive; mkdir "$DRIVE/captua-projects"
+PREP_ENV=(FAKE_STAT_TRANSLATED=1)
+prep "$DRIVE/captua-projects"
+PREP_ENV=()
+expect_status 0
+expect_group "$DRIVE/captua-projects" "$ALT_GID"
+
+case_ "prepare-projects still refuses a symlink swapped in after its mkdir when stat's file types are translated"
+fresh_drive
+printf '#!/bin/sh\nrmdir "%s" && ln -s "%s" "%s"\n' "$DRIVE/dtk-projects" "$VICTIM" "$DRIVE/dtk-projects" > "$HOOK"; chmod +x "$HOOK"
+PREP_ENV=(PREP_HOOK="$HOOK" FAKE_STAT_TRANSLATED=1)
+prep "$DRIVE/dtk-projects"
+PREP_ENV=()
+expect_status 1
+expect_group "$VICTIM" "$ME_GID"
+
+case_ "--help names both projects folders"
+run -- --help
+expect_out "prepare-projects"
+expect_out "captua-projects"
 
 # ── Who installs the helper ────────────────────────────────────────────────
 # setup.sh and install-service.sh install it on a new unit. update.sh
