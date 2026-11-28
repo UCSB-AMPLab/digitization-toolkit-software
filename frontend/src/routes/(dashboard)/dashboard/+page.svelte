@@ -61,7 +61,7 @@
 	// Version: 0.4.0
 
 	import { onDestroy, onMount } from 'svelte';
-	import { authStore } from '$lib/stores/auth';
+	import { authStore, type AuthUser } from '$lib/stores/auth';
 	import {
 		camerasApi,
 		cameraKindApi,
@@ -105,7 +105,7 @@
 	import RetakeBand from './RetakeBand.svelte';
 	import AttentionNotice from './AttentionNotice.svelte';
 
-	let currentUser = $state<any>(null);
+	let currentUser = $state<AuthUser | null>(null);
 	let userRole = $state('');
 
 	onMount(() => {
