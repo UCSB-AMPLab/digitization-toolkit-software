@@ -7,7 +7,7 @@
 # reinstalling, starting, done) are kept in /etc/dtk/rollback-across-merge.
 #
 #   bash scripts/tests/rollback-across-merge.test.sh
-#   BRIDGE_REPO=<a clone holding commit 0f4b969> bash scripts/tests/rollback-across-merge.test.sh
+#   BRIDGE_REPO=<a clone holding commit f532f6d> bash scripts/tests/rollback-across-merge.test.sh
 #
 # The scripts are run whole, against real git checkouts built in a
 # temporary directory: submodules backend and frontend, a superproject at A
@@ -26,7 +26,7 @@
 # whose role password, when db_password holds one, is the only one /health
 # answers for.
 #
-# With BRIDGE_REPO naming a repository that holds 0f4b969, one check
+# With BRIDGE_REPO naming a repository that holds f532f6d, one check
 # compares bridge-update.sh with that commit's scripts/update.sh; without it
 # the check prints SKIP.
 #
@@ -66,16 +66,16 @@ g() { git "$@" >/dev/null 2>&1; }
 
 # ── The bridge's update.sh: the copy, and the check against its commit ──────
 BRIDGE_COPY="$WORK/bridge-update.sh"
-sed '1,/^# ---- verbatim from 0f4b969:scripts\/update.sh ----$/d' "$HERE/bridge-update.sh" > "$BRIDGE_COPY"
+sed '1,/^# ---- verbatim from f532f6d:scripts\/update.sh ----$/d' "$HERE/bridge-update.sh" > "$BRIDGE_COPY"
 CASE="bridge-update.sh"
-if [ -n "${BRIDGE_REPO:-}" ] && git -C "$BRIDGE_REPO" cat-file -e 0f4b969 2>/dev/null; then
-    if git -C "$BRIDGE_REPO" show 0f4b969:scripts/update.sh | cmp -s - "$BRIDGE_COPY"; then
-        ok "the copy is byte for byte 0f4b969:scripts/update.sh"
+if [ -n "${BRIDGE_REPO:-}" ] && git -C "$BRIDGE_REPO" cat-file -e f532f6d 2>/dev/null; then
+    if git -C "$BRIDGE_REPO" show f532f6d:scripts/update.sh | cmp -s - "$BRIDGE_COPY"; then
+        ok "the copy is byte for byte f532f6d:scripts/update.sh"
     else
-        fail "the copy differs from 0f4b969:scripts/update.sh"
+        fail "the copy differs from f532f6d:scripts/update.sh"
     fi
 else
-    echo "  SKIP  $CASE: 0f4b969 cannot be read here (set BRIDGE_REPO), so the copy is not compared"
+    echo "  SKIP  $CASE: f532f6d cannot be read here (set BRIDGE_REPO), so the copy is not compared"
 fi
 
 # ── Fakes (update-crossed.test.sh's, with the database kept in db_content) ──
