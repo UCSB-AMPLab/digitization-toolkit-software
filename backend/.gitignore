@@ -1,0 +1,11 @@
+.venv
+.pixi
+__pycache__
+*.db
+data
+.env
+_data/
+_logs/
+*.pdf
+*.backup
+.DS_Store

@@ -1,0 +1,18 @@
+# Pinned by multi-arch index digest for golden-card reproducibility;
+# refresh deliberately with `docker buildx imagetools inspect <image:tag>` when updating.
+FROM python:3.11-slim@sha256:e031123e3d85762b141ad1cbc56452ba69c6e722ebf2f042cc0dc86c47c0d8b3
+WORKDIR /app
+
+# System deps. git is required: requirements.txt installs pychdk from
+# git+https, and without git pip fails with "Cannot find command 'git'" and
+# the image does not build.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential curl git libcap-dev && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+
+EXPOSE 8000
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
