@@ -98,6 +98,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 # shellcheck source=captua-env.sh
 . "$SCRIPT_DIR/captua-env.sh"
+# The old and new name of everything a unit carries (the rename phase, the
+# old update lock).
+# shellcheck source=captua-names.sh
+. "$SCRIPT_DIR/captua-names.sh"
 
 ASSUME_YES=0
 DO_PULL=1
@@ -148,6 +152,19 @@ case "$KILL_AT" in
        echo "  Known: term:checkpointed (test only)."
        exit 2 ;;
 esac
+# Test only: CAPTUA_RENAME_KILL_AT=<point> makes the rename phase send this
+# script SIGKILL, a power cut, at one point: rename:<row> right after the
+# row's work and before the record says it is done; role:created and
+# role:renamed inside the database row, after the temporary superuser is
+# created and after the role is renamed. Never set it on an appliance in
+# service. state:first comes after the state row's first rename, and
+# finish:between between the finish row's two boot guards.
+RENAME_KILL_AT="${CAPTUA_RENAME_KILL_AT:-}"
+case "$RENAME_KILL_AT" in
+    ""|rename:service|rename:docker|rename:state|rename:volatile|rename:settings|rename:database|rename:systemd|rename:files|rename:kiosk|rename:boot|rename:origin|rename:finish|role:created|role:renamed|state:first|finish:between) ;;
+    *) echo "✗ CAPTUA_RENAME_KILL_AT='$RENAME_KILL_AT' is not a point this script knows (test only)."
+       exit 2 ;;
+esac
 HEALTH_TIMEOUT="$(captua_env UPDATE_HEALTH_TIMEOUT 300)"
 HEALTH_POLL="$(captua_env UPDATE_HEALTH_POLL 5)"
 
@@ -156,54 +173,85 @@ HEALTH_POLL="$(captua_env UPDATE_HEALTH_POLL 5)"
 # so two runs cannot interleave a stop, a backup, a migration and a restore.
 # The file is opened without truncating it, so a refused run can read the
 # holder's pid; the holder writes its own once it has the lock.
-# NOTE(R2): 0.3.2's scripts take 0.3.1's update lock (its old name in
-# scripts/captua-names.sh) first and then this one, so that they exclude
-# 0.3.1's.
+# Two locks are taken, in this order: the old one (its name in
+# scripts/captua-names.sh), on descriptor 9, which 0.3.2's scripts take and
+# hold across their hand-over, then CAPTUA_LOCK_FILE, on descriptor 8. A
+# 0.3.2 script cannot then start beside this one, nor this one beside it.
+CAPTUA_OLD_LOCK_FILE="$(captua_name_old /run/captua-update.lock)"
 CAPTUA_LOCK_FILE="/run/captua-update.lock"
 # held, or none when flock is not installed; passed on at the hand-over.
 UPDATE_LOCK=none
-take_update_lock() {
+# lock_busy <file>: the refusal when another run holds <file>.
+lock_busy() {
     local holder
+    holder="$(head -n 1 "$1" 2>/dev/null | tr -dc '0-9')"
+    echo "✗ Another update or rollback is running (pid ${holder:-unknown}). This one"
+    echo "  will not run alongside it; wait for it to finish, then run this again."
+    exit 1
+}
+# take_new_lock: CAPTUA_LOCK_FILE on descriptor 8. A descriptor 8 already
+# open on it is this process's (an earlier script of this run, before a
+# hand-over) and is locked again, never opened anew: opening the file onto 8
+# would close the old descriptor and release the lock.
+take_new_lock() {
+    # The two names on one file: descriptor 9 holds it already.
+    if fd_is 9 "$CAPTUA_LOCK_FILE"; then
+        return 0
+    fi
+    if ! fd_is 8 "$CAPTUA_LOCK_FILE"; then
+        if ! exec 8<>"$CAPTUA_LOCK_FILE"; then
+            echo "✗ Could not open $CAPTUA_LOCK_FILE."
+            exit 1
+        fi
+    fi
+    flock -n 8 || lock_busy "$CAPTUA_LOCK_FILE"
+    printf '%s\n' "$$" > "$CAPTUA_LOCK_FILE" 2>/dev/null || true
+}
+# fd_is <descriptor> <file>: the descriptor is open on that file.
+fd_is() {
+    python3 -c 'import os, sys
+try:
+    a = os.fstat(int(sys.argv[1]))
+    b = os.stat(sys.argv[2])
+except OSError:
+    sys.exit(1)
+sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 1)' "$1" "$2" 2>/dev/null
+}
+take_update_lock() {
     if ! command -v flock >/dev/null 2>&1; then
         echo "⚠ flock is not installed: another update or rollback is not ruled out."
         return 0
     fi
-    if ! exec 9<>"$CAPTUA_LOCK_FILE"; then
-        echo "✗ Could not open $CAPTUA_LOCK_FILE."
+    if ! exec 9<>"$CAPTUA_OLD_LOCK_FILE"; then
+        echo "✗ Could not open $CAPTUA_OLD_LOCK_FILE."
         exit 1
     fi
-    if ! flock -n 9; then
-        holder="$(head -n 1 "$CAPTUA_LOCK_FILE" 2>/dev/null | tr -dc '0-9')"
-        echo "✗ Another update or rollback is running (pid ${holder:-unknown}). This one"
-        echo "  will not run alongside it; wait for it to finish, then run this again."
-        exit 1
-    fi
-    printf '%s\n' "$$" > "$CAPTUA_LOCK_FILE" 2>/dev/null || true
+    flock -n 9 || lock_busy "$CAPTUA_OLD_LOCK_FILE"
+    printf '%s\n' "$$" > "$CAPTUA_OLD_LOCK_FILE" 2>/dev/null || true
+    take_new_lock
     UPDATE_LOCK=held
 }
-# handover_lock_check: in a handed-over run the lock is still the one the
+# handover_lock_check: in a handed-over run the old lock is still the one the
 # previous update.sh took, in this same process. exec keeps the pid, so the
 # pid in the lock file stays right, and keeps descriptor 9 open, so the lock
 # stays held with no moment between the two scripts when it is free. The
 # descriptor is never opened again here: opening the file anew onto 9 would
 # close the old descriptor and release the lock. Checked: the marker's pid is
-# this process, descriptor 9 is open on the lock file, and flock on it
+# this process, descriptor 9 is open on the old lock file, and flock on it
 # succeeds (it does on the descriptor that holds the lock, and fails while
-# another descriptor holds it). A run that does not pass is refused before
-# anything else and restores nothing: another update or rollback may hold
-# the lock.
+# another descriptor holds it). Then CAPTUA_LOCK_FILE is taken, or taken
+# again on descriptor 8 when the previous script held it there. A run that
+# does not pass is refused before anything else and restores nothing:
+# another update or rollback may hold a lock.
 handover_lock_check() {
     local why=""
     if [ "${CAPTUA_UPDATE_HANDOVER_PID:-}" != "$$" ]; then
         why="the marker names process ${CAPTUA_UPDATE_HANDOVER_PID:-(none)}, and this is $$"
     elif [ "${CAPTUA_UPDATE_HANDOVER_LOCK:-}" = held ]; then
-        if ! python3 -c 'import os, sys
-a = os.fstat(9)
-b = os.stat(sys.argv[1])
-sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 1)' "$CAPTUA_LOCK_FILE" 2>/dev/null; then
-            why="descriptor 9 is not open on $CAPTUA_LOCK_FILE"
+        if ! fd_is 9 "$CAPTUA_OLD_LOCK_FILE"; then
+            why="descriptor 9 is not open on $CAPTUA_OLD_LOCK_FILE"
         elif ! flock -n 9; then
-            why="the lock on $CAPTUA_LOCK_FILE is held, and not through descriptor 9"
+            why="the lock on $CAPTUA_OLD_LOCK_FILE is held, and not through descriptor 9"
         fi
     elif [ "${CAPTUA_UPDATE_HANDOVER_LOCK:-}" = none ]; then
         if command -v flock >/dev/null 2>&1; then
@@ -219,6 +267,7 @@ sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 1)' "$CAPTUA_LOC
         echo "  hold the lock. Run update.sh without the marker."
         exit 1
     fi
+    [ "$CAPTUA_UPDATE_HANDOVER_LOCK" != held ] || take_new_lock
     UPDATE_LOCK="$CAPTUA_UPDATE_HANDOVER_LOCK"
 }
 if [ "$HANDOVER_IN" -eq 1 ]; then
@@ -494,6 +543,1179 @@ state_publish() {
     python3 -c "$STATE_PY" publish 0 "$1" "$2"
 }
 
+# ---------------------------------------------------------------------------
+# The rename phase. A unit that still carries the dtk names (0.3.2 and
+# earlier) moves to the captua names once, on its first update to this
+# release, before anything else in that update reads or writes state. The
+# names are in scripts/captua-names.sh. The phase runs from the checkout
+# where it is (R2b moves the checkout itself).
+#
+# The record. One file, RENAME_RECORD, beside the directories the phase
+# renames and never inside one of them, so that it is at the same path
+# before, during and after the phase, whichever row a run stopped at. It is
+# root's, 0600, written durably (state_write: a temporary file, fsync,
+# rename, then the directory and the one above it fsynced). Its lines:
+#   captua-rename 1
+#   from <commit>        the version that ran before the phase
+#   role <name>          the database's bootstrap role before the phase
+#   origin <url>         the checkout's origin before the phase
+#   enabled <units>      the old units that were enabled, comma-separated
+#   active <units>       the old units that were active
+#   file <path>          one line per old file or unit present before the phase
+#   row <row> <state>    one line per row, in order: pending, started or done
+#   install <step>       after the phase: installing, migrating, starting, done
+#   dump <path>          at migrating: the dump taken with the backend stopped
+# The first write happens before the phase changes anything; every row is
+# marked started before its work and done after it, so a power cut or a
+# failure resumes at the first row not done, and a rollback reads which rows
+# were done and what each found. A row that is not marked started, and finds
+# both its old and its new names (or neither, where one is required),
+# refuses, naming the row, and nothing further is changed; a row marked
+# started finishes what it began.
+#
+# The rows, in this order:
+#   service   dtk is stopped and disabled, with dtk-secrets, so that nothing
+#             starts on a reboot while the phase runs; captua is enabled
+#             only by finish.
+#   docker    the containers of the dtk compose project are removed (their
+#             bind mounts name /var/lib/dtk: one restarted by Docker after
+#             the state row would create an empty /var/lib/dtk and an empty
+#             database in it), and the frontend image is tagged
+#             captua-frontend; the dtk-frontend tags stay.
+#   state     /var/lib/dtk, /var/log/dtk and /etc/dtk renamed, each in one
+#             rename on its own filesystem. Everything after reads them by
+#             their new names.
+#   volatile  the update page's files in /run removed (they last one boot);
+#             the old update lock stays: descriptor 9 holds it.
+#   settings  the DTK_ keys in .env and offsite.env rewritten to CAPTUA_,
+#             and the old data and log paths in their values.
+#   database  the bootstrap role renamed by ALTER ROLE through a temporary
+#             superuser, with the database under the captua project on its
+#             bind mount, then DATABASE_USER in .env.
+#   systemd   the units and dtk.service.d installed under their captua
+#             names from this checkout, the old ones disabled and removed.
+#   files     the installed files: the helper, its sudoers file and the
+#             update page from install-system-helper.sh, the others copied
+#             under their new names with the names in them rewritten; the old
+#             ones removed. After systemd, which creates captua.service.d.
+#   kiosk     the kiosk's login block and triggerhappy's drop-in rewritten.
+#   boot      the boot toggle renamed.
+#   origin    the checkout's origin set to RENAME_ORIGIN.
+#   finish    captua enabled where dtk was, the start flag set (the rename
+#             record owns it until the install reaches starting).
+# No row needs the network.
+#
+# After the phase the update runs as any update, on the new names, with
+# one difference: the version before it cannot run under them, so a failure
+# never puts its code back (see renamed_on_exit). The record's install line
+# carries the install's step, as the crossing record's does.
+# ---------------------------------------------------------------------------
+RENAME_RECORD="/var/lib/captua-rename"
+RENAME_ROWS="service docker state volatile settings database systemd files kiosk boot origin finish"
+RENAME_ORIGIN="https://github.com/UCSB-AMPLab/captua.git"
+RENAME_TMP_ROLE="captua_rename_tmp"
+RENAME_PROFILE="$CAPTUA_USER_HOME/.bash_profile"
+RENAME_THD_DROPIN="/etc/systemd/system/triggerhappy.service.d/run-as-root.conf"
+# Set from the record (rename_load): whether the phase must run, whether the
+# install after it is under way, and whether this run changed anything.
+RENAME_NEEDED=0
+RENAMED=0
+RENAME_CHANGED=0
+RENAME_BEGUN=0
+RENAME_REFUSED=0
+# The unit that serves: captua, or the old unit before the phase.
+SERVING_UNIT=captua
+RENAME_AT=""
+RENAME_FROM=""
+RENAME_ROLE=""
+RENAME_ORIGIN_OLD=""
+RENAME_ENABLED=""
+RENAME_ACTIVE=""
+RENAME_FILES=""
+RENAME_INSTALL=""
+RENAME_DUMP=""
+
+# names_of <kind>: "<old>|<new>" for each name of that kind; absolute paths
+# only with --abs.
+names_of() {
+    local entry rest
+    for entry in "${CAPTUA_NAMES[@]}"; do
+        [ "${entry%%|*}" = "$1" ] || continue
+        rest="${entry#*|}"
+        if [ "${2:-}" = --abs ]; then
+            case "$rest" in /*) ;; *) continue ;; esac
+        fi
+        printf '%s\n' "$rest"
+    done
+}
+# rename_path_map: the path names, the checkout's left out (R2b moves it).
+rename_path_map() {
+    local checkout
+    checkout="$(captua_name_old /home/pi/captua)"
+    names_of path | grep -vF "$checkout|"
+}
+# rename_new_path <path>: <path> with an old directory prefix (a path name)
+# replaced by its new one; unchanged when it has none.
+rename_new_path() {
+    local pair o n
+    while IFS= read -r pair; do
+        o="${pair%%|*}"; n="${pair#*|}"
+        case "$1" in
+            "$o") printf '%s' "$n"; return 0 ;;
+            "$o"/*) printf '%s' "$n${1#"$o"}"; return 0 ;;
+        esac
+    done < <(rename_path_map)
+    printf '%s' "$1"
+}
+rename_absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+# rename_old_path <path>: <path> with a new directory prefix replaced by its
+# old one; unchanged when it has none.
+rename_old_path() {
+    local pair o n
+    while IFS= read -r pair; do
+        o="${pair%%|*}"; n="${pair#*|}"
+        case "$1" in
+            "$n") printf '%s' "$o"; return 0 ;;
+            "$n"/*) printf '%s' "$o${1#"$n"}"; return 0 ;;
+        esac
+    done < <(rename_path_map)
+    printf '%s' "$1"
+}
+rename_present() { [ -e "$1" ] || [ -L "$1" ]; }
+
+# The map RENAME_PY applies to a file's text: every path, unit and installed
+# file name, longest first, the checkout's path left out.
+rename_text_map() {
+    local pair checkout
+    checkout="$(captua_name_old /home/pi/captua)"
+    { names_of path; names_of unit; names_of installed-file; } | while IFS= read -r pair; do
+        [ "${pair%%|*}" != "$checkout" ] || continue
+        printf '%s\n' "$pair"
+    done
+}
+# RENAME_PY: the phase's file work, each durable.
+#   rename <old> <new>        os.rename on one filesystem, then both
+#                             directories fsynced; refused across two.
+#   samefs <old> <new>        0 when <old> and <new>'s directory share one.
+#   copymap <old> <new>       <new> written with <old>'s text through the
+#                             map on stdin ("old|new" lines), <old>'s mode
+#                             and owner; a directory copied file by file.
+#   install <src> <new> <mode> <checkout>
+#                             <new> written from <src>, with /home/pi/captua
+#                             replaced by <checkout>, root's.
+#   sub <file> <from> <to>    <from> replaced by <to> in <file>, in place,
+#                             through a temporary file: its mode and owner kept.
+#   env check|apply <file>... the DTK_ settings (see rename_settings).
+#   envset <file> <key> <value>  <key>'s value set.
+RENAME_PY='
+import os, re, shutil, stat, sys
+def fsync_dir(p):
+    fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+def write(path, data, mode, uid, gid):
+    tmp = path + ".rename-tmp"
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        os.fchmod(fd, mode)
+        try:
+            os.fchown(fd, uid, gid)
+        except PermissionError:
+            pass
+        while data:
+            data = data[os.write(fd, data):]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.rename(tmp, path)
+    fsync_dir(os.path.dirname(path) or ".")
+def mapped(text, pairs):
+    for old, new in pairs:
+        text = text.replace(old, new)
+    return text
+def read_pairs():
+    pairs = []
+    for line in sys.stdin.read().splitlines():
+        old, sep, new = line.partition("|")
+        if sep and old:
+            pairs.append((old, new))
+    pairs.sort(key=lambda p: -len(p[0]))
+    return pairs
+op = sys.argv[1]
+if op == "samefs":
+    a = os.lstat(sys.argv[2]).st_dev
+    b = os.stat(os.path.dirname(sys.argv[3])).st_dev
+    sys.exit(0 if a == b else 1)
+elif op == "rename":
+    old, new = sys.argv[2], sys.argv[3]
+    if os.lstat(old).st_dev != os.stat(os.path.dirname(new)).st_dev:
+        sys.exit("%s and %s are on different filesystems" % (old, os.path.dirname(new)))
+    os.rename(old, new)
+    fsync_dir(os.path.dirname(new))
+    if os.path.dirname(old) != os.path.dirname(new):
+        fsync_dir(os.path.dirname(old))
+elif op == "copymap":
+    old, new = sys.argv[2], sys.argv[3]
+    pairs = read_pairs()
+    def one(src, dst):
+        st = os.lstat(src)
+        if stat.S_ISLNK(st.st_mode):
+            target = mapped(os.readlink(src), pairs)
+            if os.path.lexists(dst):
+                os.unlink(dst)
+            os.symlink(target, dst)
+            return
+        with open(src, "rb") as f:
+            data = f.read()
+        try:
+            data = mapped(data.decode("utf-8"), pairs).encode("utf-8")
+        except UnicodeDecodeError:
+            pass
+        write(dst, data, stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid)
+    if os.path.isdir(old) and not os.path.islink(old):
+        st = os.stat(old)
+        os.makedirs(new, exist_ok=True)
+        os.chmod(new, stat.S_IMODE(st.st_mode))
+        for name in sorted(os.listdir(old)):
+            one(os.path.join(old, name), os.path.join(new, mapped(name, pairs)))
+        fsync_dir(new)
+    else:
+        one(old, new)
+elif op == "install":
+    src, new, mode, checkout = sys.argv[2], sys.argv[3], int(sys.argv[4], 8), sys.argv[5]
+    with open(src, encoding="utf-8") as f:
+        text = f.read().replace("/home/pi/captua", checkout)
+    os.makedirs(os.path.dirname(new), exist_ok=True)
+    write(new, text.encode("utf-8"), mode, 0, 0)
+elif op == "sub":
+    path, frm, to = sys.argv[2], sys.argv[3], sys.argv[4]
+    st = os.stat(path)
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if frm in text:
+        write(path, text.replace(frm, to).encode("utf-8"), stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid)
+elif op in ("env", "envset"):
+    LINE = re.compile(r"^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+    if op == "envset":
+        path, key, value = sys.argv[2], sys.argv[3], sys.argv[4]
+        st = os.stat(path)
+        out, seen = [], False
+        for line in open(path, encoding="utf-8").read().split("\n"):
+            m = LINE.match(line)
+            if m and m.group(2) == key:
+                line = "%s%s=%s" % (m.group(1), key, value)
+                seen = True
+            out.append(line)
+        if not seen:
+            if out and out[-1] == "":
+                out[-1:] = ["%s=%s" % (key, value), ""]
+            else:
+                out.append("%s=%s" % (key, value))
+        write(path, "\n".join(out).encode("utf-8"), stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid)
+        sys.exit(0)
+    mode, files = sys.argv[2], sys.argv[3:]
+    prefixes = read_pairs()
+    def value_of(v):
+        for old, new in prefixes:
+            v = re.sub(re.escape(old) + r"(?=$|[/\"\x27\s:])", new, v)
+        return v
+    # The value a shell gives the line: the text inside one pair of matching
+    # quotes, or a bare word. Anything else is not read here (None).
+    BARE = re.compile(r"[^\s\x27\"#$\\`;&|<>()]*\Z")
+    def effective(v):
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\x27\"" and v[0] not in v[1:-1] \
+                and (v[0] == "\x27" or not re.search(r"[$`\\]", v[1:-1])):
+            return v[1:-1]
+        if BARE.match(v):
+            return v
+        return None
+    conflicts, todo, plans = [], False, []
+    for path in files:
+        if not os.path.exists(path):
+            continue
+        lines = open(path, encoding="utf-8").read().split("\n")
+        keys = {}
+        for line in lines:
+            m = LINE.match(line)
+            if m:
+                keys.setdefault(m.group(2), effective(value_of(m.group(3))))
+        out = []
+        for line in lines:
+            m = LINE.match(line)
+            if not m:
+                out.append(line)
+                continue
+            lead, key, value = m.groups()
+            new_value = value_of(value)
+            if key.startswith("DTK_"):
+                todo = True
+                new_key = "CAPTUA_" + key[4:]
+                if new_key in keys:
+                    mine = effective(new_value)
+                    if mine is None or keys[new_key] is None or keys[new_key] != mine:
+                        conflicts.append("%s (in %s: %s and %s differ)" % (new_key, path, key, new_key))
+                    continue
+                out.append("%s%s=%s" % (lead, new_key, new_value))
+                continue
+            if new_value != value:
+                todo = True
+            out.append("%s%s=%s" % (lead, key, new_value))
+        plans.append((path, "\n".join(out)))
+    if conflicts:
+        print("; ".join(conflicts))
+        sys.exit(3)
+    if mode == "check":
+        print("todo" if todo else "done")
+        sys.exit(0)
+    for path, text in plans:
+        st = os.stat(path)
+        write(path, text.encode("utf-8"), stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid)
+else:
+    sys.exit("unknown operation " + op)
+'
+rename_py() { python3 -c "$RENAME_PY" "$@"; }
+
+# rename_record_ok: the record is a regular file of this user, mode 0600.
+rename_record_ok() {
+    python3 -c "$CROSS_PY_CHECK"'
+file_ok(sys.argv[1])' "$RENAME_RECORD" 2>/dev/null
+}
+rename_row_state() {
+    local v="RENAME_ROW_$1"
+    printf '%s' "${!v:-pending}"
+}
+# rename_load: the record read into the RENAME_ variables. Without a record,
+# the phase is needed when the unit has any of its old state, data or units.
+rename_load() {
+    local key rest row
+    RENAME_NEEDED=0; RENAMED=0
+    for row in $RENAME_ROWS; do printf -v "RENAME_ROW_$row" '%s' pending; done
+    if rename_absent "$RENAME_RECORD"; then
+        if rename_present "$(captua_name_old /var/lib/captua)" \
+                || rename_present "$(captua_name_old /etc/systemd/system/captua.service)"; then
+            RENAME_NEEDED=1
+            # Nothing renamed yet: the version serving runs as the old unit.
+            SERVING_UNIT="$(captua_name_old captua.service)"
+            SERVING_UNIT="${SERVING_UNIT%.service}"
+        fi
+        return 0
+    fi
+    if ! rename_record_ok || [ "$(head -n 1 "$RENAME_RECORD" 2>/dev/null)" != "captua-rename 1" ]; then
+        echo "✗ $RENAME_RECORD, the record of the move to the captua names, is not one"
+        echo "  this script reads (a regular file of this user, mode 0600, whose first"
+        echo "  line is 'captua-rename 1'). Nothing has been changed. See:"
+        echo "      sudo cat $RENAME_RECORD"
+        exit 1
+    fi
+    RENAME_FILES=""
+    while IFS=' ' read -r key rest; do
+        case "$key" in
+            from) RENAME_FROM="$rest" ;;
+            role) RENAME_ROLE="$rest" ;;
+            origin) RENAME_ORIGIN_OLD="$rest" ;;
+            enabled) RENAME_ENABLED="$rest" ;;
+            active) RENAME_ACTIVE="$rest" ;;
+            file) RENAME_FILES="$RENAME_FILES$rest"$'\n' ;;
+            row)
+                case " $RENAME_ROWS " in *" ${rest%% *} "*) ;; *) continue ;; esac
+                printf -v "RENAME_ROW_${rest%% *}" '%s' "${rest#* }" ;;
+            install) RENAME_INSTALL="$rest" ;;
+            dump) RENAME_DUMP="$rest" ;;
+        esac
+    done < <(tail -n +2 "$RENAME_RECORD")
+    for row in $RENAME_ROWS; do
+        if [ "$(rename_row_state "$row")" != done ]; then
+            RENAME_NEEDED=1
+        fi
+    done
+    # An unfinished record: the phase or its install has begun, and a failure
+    # from here is the rename recovery's, before this run writes anything.
+    SERVING_UNIT=captua
+    # Every row done, and no install line yet: the phase ends by writing it.
+    [ -n "$RENAME_INSTALL" ] || RENAME_NEEDED=1
+    if [ "$RENAME_NEEDED" -eq 1 ] || [ "$RENAME_INSTALL" != done ]; then
+        RENAME_BEGUN=1
+    fi
+    if [ "$RENAME_NEEDED" -ne 1 ] && [ "$RENAME_INSTALL" != done ]; then
+        RENAMED=1
+    fi
+}
+rename_render() {
+    local row f
+    echo "captua-rename 1"
+    echo "from ${RENAME_FROM:--}"
+    echo "role ${RENAME_ROLE:--}"
+    echo "origin ${RENAME_ORIGIN_OLD:--}"
+    echo "enabled ${RENAME_ENABLED:--}"
+    echo "active ${RENAME_ACTIVE:--}"
+    printf '%s' "$RENAME_FILES" | while IFS= read -r f; do
+        [ -z "$f" ] || echo "file $f"
+    done
+    for row in $RENAME_ROWS; do
+        echo "row $row $(rename_row_state "$row")"
+    done
+    [ -z "$RENAME_INSTALL" ] || echo "install $RENAME_INSTALL"
+    [ -z "$RENAME_DUMP" ] || echo "dump $RENAME_DUMP"
+}
+# rename_write: the record as the variables say, durably. Non-zero on
+# failure; every caller stops there.
+rename_write() {
+    if ! state_write 600 "$RENAME_RECORD" "$(rename_render)"$'\n'; then
+        echo "✗ Could not write $RENAME_RECORD, the record of the move to the captua names."
+        return 1
+    fi
+    RENAME_CHANGED=1
+}
+rename_set_row() {
+    printf -v "RENAME_ROW_$1" '%s' "$2"
+    rename_write
+}
+# rename_set_install <step> [dump]: the install's step after the phase.
+rename_set_install() {
+    RENAME_INSTALL="$1"
+    [ -z "${2:-}" ] || RENAME_DUMP="$2"
+    rename_write
+}
+rename_kill_point() {
+    if [ "$RENAME_KILL_AT" = "$1" ]; then
+        kill -KILL $$
+    fi
+}
+# rename_refuse <line>...: print the lines and end the run, changing nothing.
+rename_refuse() {
+    local line
+    for line in "$@"; do echo "$line"; done
+    if rename_present "$RENAME_RECORD"; then
+        echo "  Nothing has been changed by this run; the record ($RENAME_RECORD) is kept."
+    else
+        echo "  Nothing has been changed."
+    fi
+    RENAME_REFUSED=1
+    exit 1
+}
+
+# rename_unclean <line>...: a refusal of the checks before the next row.
+# Without a record nothing has changed (rename_refuse); with one, the phase
+# has begun, and the run ends through the rename recovery, the unit left as
+# the earlier run left it.
+rename_unclean() {
+    local line
+    if rename_absent "$RENAME_RECORD"; then
+        rename_refuse "$@"
+    fi
+    for line in "$@"; do echo "$line"; done
+    exit 1
+}
+
+# ── Detection: each prints done, todo, or "mixed: <why>". ──────────────────
+# rename_pair_state <old> <new> <required> <started>: one name.
+rename_pair_state() {
+    if rename_present "$1" && rename_present "$2"; then
+        if [ "$4" = started ]; then echo todo; else echo "mixed: both $1 and $2 exist"; fi
+    elif rename_present "$1"; then
+        echo todo
+    elif rename_present "$2"; then
+        echo done
+    elif [ "$3" = required ]; then
+        echo "mixed: neither $1 nor $2 exists"
+    else
+        echo done
+    fi
+}
+# rename_pairs_state <started> <required-old>...: the state of every pair on
+# stdin ("old|new"), the worst one.
+rename_pairs_state() {
+    local started="$1" pair st req out=done
+    shift
+    while IFS= read -r pair; do
+        [ -n "$pair" ] || continue
+        req=optional
+        case " $* " in *" ${pair%%|*} "*) req=required ;; esac
+        st="$(rename_pair_state "${pair%%|*}" "${pair#*|}" "$req" "$started")"
+        case "$st" in
+            mixed:*) echo "$st"; return 0 ;;
+            todo) out=todo ;;
+        esac
+    done
+    echo "$out"
+}
+rename_state_pairs() {
+    names_of path | while IFS= read -r pair; do
+        case "${pair%%|*}" in
+            "$(captua_name_old /var/lib/captua)"|"$(captua_name_old /var/log/captua)"|"$(captua_name_old /etc/captua)") printf '%s\n' "$pair" ;;
+        esac
+    done
+}
+rename_boot_pair() {
+    printf '%s|%s\n' "$(captua_name_old /boot/firmware/captua-no-kiosk)" /boot/firmware/captua-no-kiosk
+}
+rename_volatile_paths() {
+    local o
+    for o in /run/captua-update-page /run/captua-update-page.lock /run/captua-update-page.wanted; do
+        captua_name_old "$o"; echo
+    done
+}
+rename_unit_pairs() { names_of unit --abs; }
+rename_unit_names() { names_of unit | grep -v '^/'; }
+# The installed files, one line per new name: the helper's files first.
+rename_file_pairs() {
+    names_of installed-file --abs | sort -t '|' -k2,2 -u
+}
+rename_helper_new() {
+    case "$1" in
+        /usr/local/bin/captua-system-helper|/etc/sudoers.d/captua-system-helper|/usr/local/share/captua-update-page) return 0 ;;
+    esac
+    return 1
+}
+rename_docker() {
+    # "old-project new-project old-image new-image"
+    local p i
+    p="$(names_of docker | sed -n 's/^name: \([^|]*\)|name: \(.*\)$/\1 \2/p' | head -n 1)"
+    i="$(names_of docker | grep -v '^name: ' | head -n 1)"
+    printf '%s %s %s\n' "$p" "${i%%|*}" "${i#*|}"
+}
+rename_detect() {
+    local row="$1" started st old_p new_p old_i new_i oc nc oi ni f
+    started="$(rename_row_state "$row")"
+    case "$row" in
+        service|finish|database) echo todo ;;
+        docker)
+            read -r old_p new_p old_i new_i < <(rename_docker)
+            if ! oc="$(docker ps -aq --filter "label=com.docker.compose.project=$old_p" 2>/dev/null)" \
+                    || ! nc="$(docker ps -aq --filter "label=com.docker.compose.project=$new_p" 2>/dev/null)"; then
+                echo "mixed: Docker does not answer (docker ps failed), so its containers cannot be counted"
+                return 0
+            fi
+            oi="$(docker image inspect --format '{{.Id}}' "$old_i:latest" 2>/dev/null || true)"
+            ni="$(docker image inspect --format '{{.Id}}' "$new_i:latest" 2>/dev/null || true)"
+            if [ -n "$oc" ] && [ -n "$nc" ]; then
+                echo "mixed: containers of both the $old_p and the $new_p compose projects exist"
+            elif [ -n "$oi" ] && [ -n "$ni" ] && [ "$oi" != "$ni" ] && [ "$started" != started ]; then
+                echo "mixed: $old_i:latest and $new_i:latest are different images"
+            elif [ -n "$oc" ] || { [ -n "$oi" ] && [ -z "$ni" ]; }; then
+                echo todo
+            else
+                echo done
+            fi ;;
+        state) rename_state_pairs | rename_pairs_state "$started" "$(captua_name_old /var/lib/captua)" ;;
+        volatile)
+            st=done
+            while IFS= read -r f; do
+                if rename_present "$f"; then st=todo; fi
+            done < <(rename_volatile_paths)
+            echo "$st" ;;
+        settings)
+            if ! st="$(rename_path_map | rename_py env check "$PROJECT_ROOT/.env" \
+                    "$(captua_name_old /var/lib/captua)/offsite.env" /var/lib/captua/offsite.env 2>&1)"; then
+                echo "mixed: a setting is under both its DTK_ and its CAPTUA_ name, with different values: $st"
+            else
+                echo "$st"
+            fi ;;
+        systemd) rename_unit_pairs | rename_pairs_state "$started" ;;
+        files) rename_file_pairs | rename_pairs_state "$started" ;;
+        kiosk)
+            st=done
+            if grep -qF "$(captua_name_old /boot/firmware/captua-no-kiosk)" "$RENAME_PROFILE" 2>/dev/null \
+                    || grep -qF "$(captua_name_old /usr/local/sbin/captua-thd-sync)" "$RENAME_THD_DROPIN" 2>/dev/null; then
+                st=todo
+            fi
+            echo "$st" ;;
+        boot) rename_boot_pair | rename_pairs_state "$started" ;;
+        origin) echo todo ;;
+    esac
+}
+
+# ── Before the phase: what refuses it, with nothing changed. ───────────────
+rename_preflight() {
+    local old_etc old_lib f row st pair flagged rc changed
+    old_etc="$(captua_name_old /etc/captua)"
+    old_lib="$(captua_name_old /var/lib/captua)"
+    # The checkout is the commit this run installs, as committed: no index
+    # entry hides a change (assume-unchanged, skip-worktree), and the tracked
+    # files and the index equal HEAD, by the --no-pull check's definitions
+    # (flagged_index_entries, tracked_files_modified). Every way into the
+    # phase passes here, before its next row.
+    rc=0; flagged="$(flagged_index_entries)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ -n "$flagged" ]; then
+        rename_unclean "✗ The move to the captua names does not start: tracked files are marked" \
+            "  assume-unchanged or skip-worktree (or the index could not be read), so git" \
+            "  does not report changes to them. The files (a lowercase tag is" \
+            "  assume-unchanged, S is skip-worktree):" \
+            "$(printf '%s\n' "$flagged" | sed 's/^/      /')" \
+            "  Clear the flag on each file, look at what git then reports, and run this" \
+            "  again:" \
+            "      sudo -u $REPO_USER git -C $PROJECT_ROOT update-index --no-assume-unchanged --no-skip-worktree <file>"
+    fi
+    rc=0; tracked_files_modified || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        changed="$( { run_as_repo_owner git -C "$PROJECT_ROOT" diff HEAD --name-only; run_as_repo_owner git -C "$PROJECT_ROOT" diff --cached HEAD --name-only; } 2>/dev/null | sort -u)"
+        rename_unclean "✗ The move to the captua names does not start: the checkout has modified" \
+            "  tracked files (changed or staged), or this could not be read:" \
+            "$(printf '%s\n' "${changed:-(could not be listed)}" | sed 's/^/      /')" \
+            "  See: sudo -u $REPO_USER git -C $PROJECT_ROOT status --short"
+    fi
+    # The backups directory, under whichever name it has now: what step 1's
+    # secure_backup_dir refuses, refused here instead.
+    f="$BACKUP_DIR"
+    if rename_absent "$f" && rename_present "$(rename_old_path "$f")"; then f="$(rename_old_path "$f")"; fi
+    if [ -L "$f" ]; then
+        rename_unclean "✗ $f is a symbolic link. The pre-update backups hold password hashes" \
+            "  and must be in a directory of their own. Move the link aside and run this again."
+    elif [ -e "$f" ] && [ ! -d "$f" ]; then
+        rename_unclean "✗ $f exists and is not a directory. Move it aside and run this again."
+    fi
+    for f in "$old_etc/crossing" /etc/captua/crossing; do
+        if rename_present "$f"; then
+            rename_refuse "✗ $f, a crossing record, exists: this unit has not finished crossing" \
+                "  to the merged layout. This unit takes 0.3.1 first, then this update."
+        fi
+    done
+    for f in "$old_etc/rollback-across-merge" /etc/captua/rollback-across-merge; do
+        if rename_present "$f" && [ "$(sed -n 's/^step //p' "$f" 2>/dev/null | head -n 1)" != done ]; then
+            rename_refuse "✗ $f, a rollback across the merge that has not finished, exists." \
+                "  This unit takes 0.3.1 first, then this update."
+        fi
+    done
+    for f in "$old_lib/backups/unresolved-deployment" "$old_etc/unresolved-deployment"; do
+        if rename_present "$f"; then
+            rename_refuse "✗ $f exists: an earlier update was left unresolved, so this update" \
+                "  will not run. It recorded:" \
+                "$(sed 's/^/      /' "$old_lib/backups/unresolved-deployment" 2>/dev/null || echo '      (no record)')" \
+                "  Resolve it with the rollback that record names, then run this again."
+        fi
+    done
+    # The role the database row renames, as this run read DATABASE_USER from
+    # .env: the old role or the new one, a plain role name.
+    if [ "$(rename_row_state database)" != done ]; then
+        pair="$(names_of db-role | head -n 1)"
+        if ! printf '%s\n' "$DATABASE_USER" | grep -Eqx '[A-Za-z_][A-Za-z0-9_]*' \
+                || { [ "$DATABASE_USER" != "${pair%%|*}" ] && [ "$DATABASE_USER" != "${pair#*|}" ]; }; then
+            rename_refuse "✗ DATABASE_USER in $PROJECT_ROOT/.env is '$DATABASE_USER'; the move to the" \
+                "  captua names renames the role ${pair%%|*} to ${pair#*|} and knows no other." \
+                "  Find out which role this unit's database uses before going on."
+        fi
+    fi
+    # Every row's state, before anything changes.
+    for row in $RENAME_ROWS; do
+        [ "$(rename_row_state "$row")" != done ] || continue
+        st="$(rename_detect "$row")"
+        case "$st" in
+            mixed:*)
+                if [ "$row" = settings ]; then
+                    rename_refuse "✗ The move to the captua names cannot go on at its $row row: ${st#mixed: }." \
+                        "  Decide which value this unit should keep, delete one of the two lines by hand," \
+                        "  then run the update again."
+                fi
+                rename_refuse "✗ The move to the captua names cannot go on at its $row row: ${st#mixed: }." \
+                    "  Find out which of the two holds this unit's data and remove the other," \
+                    "  then run this again." ;;
+        esac
+    done
+    if [ "$(rename_row_state state)" != done ]; then
+        while IFS= read -r pair; do
+            rename_present "${pair%%|*}" || continue
+            if [ -L "${pair%%|*}" ]; then
+                rename_refuse "✗ ${pair%%|*} is a symbolic link; the move to the captua names renames" \
+                    "  a directory, not a link."
+            fi
+            if ! rename_py samefs "${pair%%|*}" "${pair#*|}"; then
+                rename_refuse "✗ ${pair%%|*} is not on the filesystem of $(dirname "${pair#*|}"), so it" \
+                    "  cannot be renamed to ${pair#*|} in one step."
+            fi
+        done < <(rename_state_pairs)
+    fi
+}
+
+# ── The rows' work. Each is idempotent: it finishes what a run cut off
+# began. ────────────────────────────────────────────────────────────────────
+# rename_unit_state <unit>: stopped (the unit inactive or failed, with no
+# main PID, and no backend process), running, or unknown when a check itself
+# fails. The wait and the exit report both use it.
+rename_unit_state() {
+    local u="$1" state pid rc
+    state="$(systemctl show "$u" -p ActiveState --value 2>/dev/null)" || { echo unknown; return 0; }
+    pid="$(systemctl show "$u" -p MainPID --value 2>/dev/null)" || { echo unknown; return 0; }
+    case "$state" in inactive|failed|"") ;; *) echo running; return 0 ;; esac
+    { [ -z "$pid" ] || [ "$pid" = 0 ]; } || { echo running; return 0; }
+    rc=0; pgrep -f '[u]vicorn app[.]main:app' >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+        0) echo backend ;;
+        1) echo stopped ;;
+        *) echo unknown ;;
+    esac
+}
+rename_old_unit_wait() {
+    local i
+    for i in $(seq 1 30); do
+        [ "$(rename_unit_state "$1")" != stopped ] || return 0
+        sleep 2
+    done
+    return 1
+}
+rename_do_service() {
+    local main secrets page u
+    main="$(captua_name_old captua.service)"
+    secrets="$(captua_name_old captua-secrets.service)"
+    page="$(captua_name_old captua-update-page.service)"
+    systemctl stop "$page" 2>/dev/null || true
+    systemctl stop "$main" 2>/dev/null || true
+    systemctl stop captua.service 2>/dev/null || true
+    for u in "$main" "$secrets"; do
+        systemctl is-enabled --quiet "$u" 2>/dev/null || continue
+        if ! systemctl disable "$u" >/dev/null 2>&1 || systemctl is-enabled --quiet "$u" 2>/dev/null; then
+            echo "✗ Could not disable $u; the move to the captua names does not go on"
+            echo "  while it would start on a reboot."
+            return 1
+        fi
+    done
+    if ! rename_old_unit_wait "$main" || ! rename_old_unit_wait captua.service; then
+        echo "✗ The backend did not stop ($main is still active, or a uvicorn process"
+        echo "  survives); the move to the captua names does not go on beside it."
+        return 1
+    fi
+}
+rename_do_docker() {
+    local old_p new_p old_i new_i oi ni left
+    read -r old_p new_p old_i new_i < <(rename_docker)
+    # A Docker that does not answer is not one with no containers: every
+    # listing below must succeed for the row to pass.
+    if ! docker ps -q >/dev/null 2>&1; then
+        echo "✗ Docker does not answer (docker ps failed), so the containers of the"
+        echo "  $old_p compose project cannot be removed or counted."
+        return 1
+    fi
+    docker compose -p "$old_p" down --remove-orphans >/dev/null 2>&1 || true
+    if ! left="$(docker ps -aq --filter "label=com.docker.compose.project=$old_p" 2>/dev/null)"; then
+        echo "✗ Docker does not answer (docker ps failed) after removing the $old_p containers."
+        return 1
+    fi
+    if [ -n "$left" ]; then
+        echo "✗ The containers of the $old_p compose project could not all be removed:"
+        docker ps -a --filter "label=com.docker.compose.project=$old_p" --format '    {{.Names}}  ({{.Status}})' 2>/dev/null || true
+        return 1
+    fi
+    oi="$(docker image inspect --format '{{.Id}}' "$old_i:latest" 2>/dev/null || true)"
+    ni="$(docker image inspect --format '{{.Id}}' "$new_i:latest" 2>/dev/null || true)"
+    if [ -n "$oi" ] && [ -z "$ni" ]; then
+        docker tag "$oi" "$new_i:latest" || { echo "✗ Could not tag $oi as $new_i:latest."; return 1; }
+    fi
+}
+rename_do_state() {
+    local pair o n
+    while IFS= read -r pair; do
+        o="${pair%%|*}"; n="${pair#*|}"
+        rename_present "$o" || continue
+        rename_absent "$n" || { echo "✗ Both $o and $n exist."; return 1; }
+        rename_py rename "$o" "$n" || { echo "✗ Could not rename $o to $n."; return 1; }
+        echo "    $o → $n"
+        rename_kill_point state:first
+    done < <(rename_state_pairs)
+}
+rename_do_volatile() {
+    local f
+    while IFS= read -r f; do
+        rename_present "$f" || continue
+        rm -rf "$f" || { echo "✗ Could not remove $f."; return 1; }
+    done < <(rename_volatile_paths)
+}
+rename_do_settings() {
+    rename_path_map | rename_py env apply "$PROJECT_ROOT/.env" /var/lib/captua/offsite.env
+}
+rename_psql() {   # rename_psql <user> <sql>
+    $COMPOSE exec -T db psql -v ON_ERROR_STOP=1 -U "$1" -d "$DATABASE_NAME" -Atc "$2"
+}
+rename_oid10() {   # prints "<user it answered as> <bootstrap role>"
+    local u r
+    for u in "$@"; do
+        [ -n "$u" ] && [ "$u" != - ] || continue
+        if r="$(rename_psql "$u" 'SELECT rolname FROM pg_authid WHERE oid = 10' 2>/dev/null)" && [ -n "$r" ]; then
+            printf '%s %s\n' "$u" "$r"
+            return 0
+        fi
+    done
+    return 1
+}
+rename_do_database() {
+    local old new pair i as role env_user tmp_exists
+    pair="$(names_of db-role | head -n 1)"
+    new="${pair#*|}"
+    old="${RENAME_ROLE:-}"
+    [ -n "$old" ] && [ "$old" != - ] || old="${pair%%|*}"
+    # As this run read it from .env (sourced, above), not as the file spells it.
+    env_user="$DATABASE_USER"
+    echo "    Starting the database under the new compose project..."
+    $COMPOSE up -d db
+    for i in $(seq 1 30); do
+        $COMPOSE exec -T db pg_isready -d "$DATABASE_NAME" >/dev/null 2>&1 && break
+        if [ "$i" -eq 30 ]; then echo "✗ The database did not become ready after 60s."; return 1; fi
+        sleep 2
+    done
+    if ! read -r as role < <(rename_oid10 "$env_user" "$old" "$new" "$RENAME_TMP_ROLE"); then
+        echo "✗ Could not connect to the database as $env_user, $old, $new or $RENAME_TMP_ROLE."
+        return 1
+    fi
+    if [ "$role" = "$old" ] && [ "$old" != "$new" ]; then
+        if [ "$env_user" != "$old" ]; then
+            echo "✗ The database's bootstrap role is $old, and .env names $env_user."
+            return 1
+        fi
+        tmp_exists="$(rename_psql "$as" "SELECT 1 FROM pg_roles WHERE rolname = '$RENAME_TMP_ROLE'")" || return 1
+        if [ "$tmp_exists" != 1 ]; then
+            rename_psql "$as" "CREATE ROLE $RENAME_TMP_ROLE WITH SUPERUSER LOGIN" >/dev/null || return 1
+        fi
+        rename_kill_point role:created
+        rename_psql "$RENAME_TMP_ROLE" "ALTER ROLE \"$old\" RENAME TO \"$new\"" >/dev/null || return 1
+        rename_kill_point role:renamed
+        read -r as role < <(rename_oid10 "$new" "$RENAME_TMP_ROLE") || return 1
+    fi
+    if [ "$role" != "$new" ]; then
+        echo "✗ The database's bootstrap role is $role, neither $old nor $new."
+        return 1
+    fi
+    tmp_exists="$(rename_psql "$new" "SELECT 1 FROM pg_roles WHERE rolname = '$RENAME_TMP_ROLE'")" || return 1
+    if [ "$tmp_exists" = 1 ]; then
+        rename_psql "$new" "DROP ROLE $RENAME_TMP_ROLE" >/dev/null || return 1
+    fi
+    if [ "$env_user" != "$new" ]; then
+        rename_py envset "$PROJECT_ROOT/.env" DATABASE_USER "$new" || return 1
+    fi
+    DATABASE_USER="$new"
+    echo "    role $old → $new"
+}
+# rename_unit_source <new path>: the file in this checkout a unit is
+# installed from; empty for one copied from its old file.
+rename_unit_source() {
+    case "$1" in
+        /etc/systemd/system/captua.service) echo "$SCRIPT_DIR/captua.service" ;;
+        /etc/systemd/system/captua-secrets.service) echo "$SCRIPT_DIR/captua-secrets.service" ;;
+        /etc/systemd/system/captua-mdns-alias.service) echo "$SCRIPT_DIR/captua-mdns-alias.service" ;;
+        /etc/systemd/system/captua.service.d/unresolved.conf) echo "$SCRIPT_DIR/captua-unresolved.conf" ;;
+        /etc/systemd/system/captua.service.d/update-page.conf) echo "$SCRIPT_DIR/captua-update-page.conf" ;;
+    esac
+}
+rename_install_one() {   # rename_install_one <old> <new>
+    local src f
+    if [ -d "$1" ] && [ ! -L "$1" ]; then
+        mkdir -p "$2" && chmod 0755 "$2" || return 1
+        for f in "$1"/* "$1"/.[!.]*; do
+            rename_present "$f" || continue
+            rename_install_one "$f" "$2/$(basename "$f")" || return 1
+        done
+        return 0
+    fi
+    src="$(rename_unit_source "$2")"
+    if [ -n "$src" ]; then
+        rename_py install "$src" "$2" 0644 "$PROJECT_ROOT"
+    else
+        rename_text_map | rename_py copymap "$1" "$2"
+    fi
+}
+rename_do_systemd() {
+    local pair o n u
+    while IFS= read -r pair; do
+        o="${pair%%|*}"; n="${pair#*|}"
+        rename_present "$o" || continue
+        rename_install_one "$o" "$n" || { echo "✗ Could not install $n."; return 1; }
+    done < <(rename_unit_pairs)
+    # Enabled as the old ones were, but captua itself only by finish.
+    while IFS= read -r pair; do
+        o="${pair%%|*}"; n="${pair#*|}"
+        case ",$RENAME_ENABLED," in *",$o,"*) ;; *) continue ;; esac
+        systemctl disable "$o" >/dev/null 2>&1 || true
+        [ "$n" = captua.service ] || systemctl enable "$n" >/dev/null 2>&1 \
+            || { echo "✗ Could not enable $n."; return 1; }
+    done < <(rename_unit_names)
+    while IFS= read -r pair; do
+        o="${pair%%|*}"
+        rename_present "$o" || continue
+        rm -rf "$o" || { echo "✗ Could not remove $o."; return 1; }
+        echo "    $o → ${pair#*|}"
+    done < <(rename_unit_pairs)
+    systemctl daemon-reload
+}
+rename_do_files() {
+    local pair o n helper=0
+    while IFS= read -r pair; do
+        if rename_helper_new "${pair#*|}" && rename_present "${pair%%|*}"; then helper=1; fi
+    done < <(names_of installed-file --abs)
+    if [ "$helper" -eq 1 ]; then
+        "$SCRIPT_DIR/install-system-helper.sh" || { echo "✗ install-system-helper.sh failed."; return 1; }
+    fi
+    while IFS= read -r pair; do
+        o="${pair%%|*}"; n="${pair#*|}"
+        rename_present "$o" || continue
+        if ! rename_helper_new "$n" && rename_absent "$n"; then
+            rename_install_one "$o" "$n" || { echo "✗ Could not install $n."; return 1; }
+        fi
+        rm -rf "$o" || { echo "✗ Could not remove $o."; return 1; }
+        echo "    $o → $n"
+    done < <(names_of installed-file --abs)
+}
+rename_do_kiosk() {
+    local o n
+    o="$(captua_name_old /boot/firmware/captua-no-kiosk)"
+    if [ -f "$RENAME_PROFILE" ]; then
+        rename_py sub "$RENAME_PROFILE" "$o" /boot/firmware/captua-no-kiosk || return 1
+    fi
+    o="$(captua_name_old /usr/local/sbin/captua-thd-sync)"
+    if [ -f "$RENAME_THD_DROPIN" ]; then
+        rename_py sub "$RENAME_THD_DROPIN" "$o" /usr/local/sbin/captua-thd-sync || return 1
+    fi
+}
+rename_do_boot() {
+    local o
+    o="$(captua_name_old /boot/firmware/captua-no-kiosk)"
+    rename_present "$o" || return 0
+    rename_py rename "$o" /boot/firmware/captua-no-kiosk
+}
+rename_origin_is_old() {
+    printf '%s\n' "$1" | grep -Eqx '(https://github\.com/|git@github\.com:|ssh://git@github\.com/)UCSB-AMPLab/digitization-toolkit-software(\.git)?/?'
+}
+rename_do_origin() {
+    local url
+    # As configured: get-url would apply an insteadOf rewrite (NEH-217).
+    url="$(run_as_repo_owner git -C "$PROJECT_ROOT" config --get remote.origin.url 2>/dev/null || true)"
+    if rename_origin_is_old "$url"; then
+        run_as_repo_owner git -C "$PROJECT_ROOT" remote set-url origin "$RENAME_ORIGIN" \
+            || { echo "✗ Could not set the checkout's origin to $RENAME_ORIGIN."; return 1; }
+        echo "    origin → $RENAME_ORIGIN"
+    elif [ "$url" != "$RENAME_ORIGIN" ]; then
+        echo "    origin left as it is: $url"
+    fi
+}
+rename_do_finish() {
+    local alias
+    # The start flag first, durably, with its drop-in: captua is enabled only
+    # once it cannot start on a reboot. The flag stays until the install after
+    # the phase reaches starting.
+    if ! { mkdir -p "$UNRESOLVED_FLAG_DIR" && chmod 0700 "$UNRESOLVED_FLAG_DIR" \
+            && state_write 600 "$UNRESOLVED_FLAG" "" && ensure_unresolved_dropin; }; then
+        echo "✗ Could not set the start flag $UNRESOLVED_FLAG."
+        return 1
+    fi
+    # The drop-in is written by ensure_unresolved_dropin with plain writes:
+    # on disk, with the flag, before anything can start captua.
+    sync
+    rename_kill_point finish:between
+    case ",$RENAME_ENABLED," in
+        *",$(captua_name_old captua.service),"*)
+            systemctl enable captua.service >/dev/null 2>&1 || { echo "✗ Could not enable captua."; return 1; } ;;
+    esac
+    alias="$(captua_name_old captua-mdns-alias.service)"
+    case ",$RENAME_ACTIVE," in
+        *",$alias,"*) systemctl restart captua-mdns-alias.service >/dev/null 2>&1 || true ;;
+    esac
+}
+
+# rename_phase: the phase, from the first row not done.
+rename_phase() {
+    local row pair u enabled="" active="" st
+    rename_preflight
+    SERVING_UNIT=captua
+    if rename_absent "$RENAME_RECORD"; then
+        RENAME_FROM="${RESTORE_SHA:-}"
+        [ -n "$RENAME_FROM" ] || RENAME_FROM="$(tr -d '[:space:]' < "$(captua_name_old /var/lib/captua)/backups/last-deployed-SHA" 2>/dev/null || true)"
+        [ -n "$RENAME_FROM" ] || RENAME_FROM="$(tr -d '[:space:]' < "$LAST_DEPLOYED_SHA_FILE" 2>/dev/null || true)"
+        RENAME_ROLE="$DATABASE_USER"
+        RENAME_ORIGIN_OLD="$(run_as_repo_owner git -C "$PROJECT_ROOT" config --get remote.origin.url 2>/dev/null || true)"
+        while IFS= read -r pair; do
+            u="${pair%%|*}"
+            if systemctl is-enabled --quiet "$u" 2>/dev/null; then enabled="$enabled${enabled:+,}$u"; fi
+            if systemctl is-active --quiet "$u" 2>/dev/null; then active="$active${active:+,}$u"; fi
+        done < <(rename_unit_names)
+        RENAME_ENABLED="$enabled"; RENAME_ACTIVE="$active"
+        RENAME_FILES="$( { rename_state_pairs; rename_unit_pairs; names_of installed-file --abs; rename_boot_pair; } \
+            | while IFS= read -r pair; do
+                if rename_present "${pair%%|*}"; then printf '%s\n' "${pair%%|*}"; fi
+            done | sort -u)"$'\n'
+        echo "→ Moving this unit to the captua names (record: $RENAME_RECORD)..."
+        rename_write || exit 1
+    else
+        echo "→ Moving this unit to the captua names, from the record $RENAME_RECORD..."
+    fi
+    for row in $RENAME_ROWS; do
+        [ "$(rename_row_state "$row")" != done ] || continue
+        st="$(rename_detect "$row")"
+        case "$st" in
+            mixed:*) echo "✗ The move to the captua names stopped at its $row row: ${st#mixed: }."; exit 1 ;;
+        esac
+        rename_set_row "$row" started || exit 1
+        echo "  • $row"
+        if ! "rename_do_$row"; then
+            echo "✗ The move to the captua names stopped at its $row row."
+            exit 1
+        fi
+        rename_kill_point "rename:$row"
+        # The row's own writes (renames, installs, removals, under /etc, /usr,
+        # /var and /boot) on disk before the record says done: sync flushes
+        # every filesystem.
+        sync
+        rename_set_row "$row" done || exit 1
+    done
+    RENAME_NEEDED=0
+    RENAMED=1
+    rename_set_install installing || exit 1
+    echo "  ✓ The unit carries the captua names."
+    echo ""
+}
+
+# renamed_on_exit <status>: the end of a run that did not succeed once the
+# phase had begun. The version before the phase cannot run under the new
+# names, so the code is never moved back and the database never restored
+# here; the unit is stopped, the start flag set, and the record says where
+# the next run starts.
+renamed_on_exit() {
+    local rc="$1" row="" r svc_line flag_line
+    set +e
+    if [ -d "$BACKUP_DIR" ]; then start_trap_log; fi
+    [ -z "$DUMP_FILE" ] || rm -f "$(partial_name "$DUMP_FILE")" 2>/dev/null
+    [ -z "$RESTORE_DUMP" ] || rm -f "$(partial_name "$RESTORE_DUMP")" 2>/dev/null
+    for r in $RENAME_ROWS; do
+        if [ "$(rename_row_state "$r")" != done ]; then row="$r"; break; fi
+    done
+    if [ "$RENAME_INSTALL" = done ]; then
+        echo ""
+        echo "✗ The update ended after the new version answered /health and was recorded"
+        echo "  as deployed. It is left running."
+        echo ""
+        end_trap "$rc"
+    fi
+    echo ""
+    echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+    if [ -n "$row" ]; then
+        echo "  THE MOVE TO THE CAPTUA NAMES STOPPED (row: $row)"
+    else
+        echo "  THE UPDATE AFTER THE MOVE TO THE CAPTUA NAMES FAILED (step: ${RENAME_INSTALL:-installing})"
+    fi
+    echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+    echo ""
+    if [ -z "$row" ]; then
+        systemctl stop captua 2>/dev/null
+        if wait_backend_stopped; then
+            $COMPOSE down --remove-orphans >/dev/null 2>&1
+            svc_line="stopped"
+        else
+            svc_line="asked to stop, but the backend was still running after 60s (systemctl status captua)"
+        fi
+        if rename_absent "$UNRESOLVED_FLAG"; then
+            if ( mkdir -p "$UNRESOLVED_FLAG_DIR" && chmod 0700 "$UNRESOLVED_FLAG_DIR" \
+                    && state_write 600 "$UNRESOLVED_FLAG" "" ) 2>/dev/null && ensure_unresolved_dropin 2>/dev/null; then
+                flag_line="kept from starting by $UNRESOLVED_FLAG, set again"
+            else
+                flag_line="⚠ the start flag $UNRESOLVED_FLAG could not be set again: captua is NOT kept from starting on a reboot"
+            fi
+        else
+            flag_line="kept from starting by $UNRESOLVED_FLAG"
+        fi
+    else
+        # Read back, not assumed: what runs now, and what a reboot starts.
+        # Each unit as it was read, and the backend process on its own.
+        local u st units="" prc starts=""
+        for u in "$(captua_name_old captua.service)" captua.service; do
+            st="$(rename_unit_state "$u")"
+            case "$st" in
+                running) st="$u is still active (systemctl status $u)" ;;
+                unknown) st="$u: state unknown (it could not be read)" ;;
+                *) st="$u inactive" ;;
+            esac
+            units="$units${units:+; }$st"
+            if systemctl is-enabled --quiet "$u" 2>/dev/null; then
+                if [ "$u" = captua.service ] && rename_present "$UNRESOLVED_FLAG" \
+                        && grep -qF "ConditionPathExists=!$UNRESOLVED_FLAG" "$UNRESOLVED_DROPIN" 2>/dev/null; then
+                    continue
+                fi
+                starts="$starts${starts:+, }$u"
+            fi
+        done
+        prc=0; pgrep -f '[u]vicorn app[.]main:app' >/dev/null 2>&1 || prc=$?
+        case "$prc" in
+            0) svc_line="$units; a backend process survives (pgrep -af uvicorn)" ;;
+            1) svc_line="$units; no backend process" ;;
+            *) svc_line="$units; whether a backend process survives could not be read" ;;
+        esac
+        if [ -n "$starts" ]; then
+            flag_line="⚠ $starts is enabled: it starts on a reboot"
+        else
+            flag_line="nothing starts it on a reboot"
+        fi
+    fi
+    echo "  State of the unit:"
+    echo "    • code: ${CURRENT_SHA:-$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null)}, not moved back: the"
+    echo "      version before (${RENAME_FROM:-unknown}) does not run under the captua names"
+    echo "    • service: $svc_line"
+    echo "    • on a reboot: $flag_line"
+    echo "    • record: $RENAME_RECORD"
+    if [ -n "$row" ] || [ "${RENAME_INSTALL:-installing}" = installing ]; then
+        echo "    • database: not migrated by this run"
+        echo ""
+        if [ -n "$row" ]; then
+            echo "  The next run goes on from the $row row, then installs this version:"
+        else
+            echo "  The next run installs this version again, from the start, with new backups:"
+        fi
+        echo "      sudo $SCRIPT_DIR/update.sh"
+    else
+        echo "    • database: NOT restored. The migration had begun, and the new version"
+        echo "      may have been started and saved data."
+        echo "    • backup taken with the backend stopped, before the migration:"
+        echo "      ${RENAME_DUMP:-(not recorded)}"
+        echo ""
+        echo "  The next run refuses until this is resolved: restore that backup by hand"
+        echo "  (the database only), then install again."
+    fi
+    echo ""
+    show_update_page_if_unresolved
+    end_trap "$rc"
+}
+
+# rename_refused_on_exit <status>: the end of a refused run with the record
+# on disk; nothing to report beyond the refusal.
+rename_refused_on_exit() {
+    end_trap "$1"
+}
+
+# rename_check: a run that finds the install after the phase stopped at
+# migrating or starting refuses, as crossing_unresolved does.
+rename_check() {
+    case "$RENAME_INSTALL" in
+        migrating|starting) ;;
+        *) return 0 ;;
+    esac
+    if [ "$RESOLVE_FORWARD" -eq 1 ]; then
+        rename_refuse "✗ --resolve-forward does not apply after the move to the captua names" \
+            "  ($RENAME_RECORD, install step: $RENAME_INSTALL)."
+    fi
+    echo "✗ The install after the move to the captua names stopped before it was"
+    echo "  recorded as deployed (step: $RENAME_INSTALL), so this update will not run."
+    if [ "$RENAME_INSTALL" = migrating ]; then
+        echo "  The migration had begun: the database may be migrated or partly migrated."
+    else
+        echo "  The new version was started, or was about to be, and may have saved data."
+    fi
+    echo "  The backup taken with the backend stopped, before the migration, is:"
+    echo "      ${RENAME_DUMP:-(not recorded)}"
+    echo "  The way out: restore that backup by hand (the database only), then set"
+    echo "  the record's install line back to installing and run this again."
+    rename_refuse
+}
+
+# rename_handover_values: what a handed-over run took over from the previous
+# update.sh names the old paths and image; from here they are the new ones.
+# The saved pre-update tag stays under its old name, which is kept.
+rename_handover_values() {
+    local old_i new_i
+    [ -z "$MODS_DIR" ] || MODS_DIR="$(rename_new_path "$MODS_DIR")"
+    read -r _ _ old_i new_i < <(rename_docker)
+    case "$FRONTEND_IMAGE" in
+        "$old_i") FRONTEND_IMAGE="$new_i" ;;
+        "$old_i":*|"$old_i"@*) FRONTEND_IMAGE="$new_i${FRONTEND_IMAGE#"$old_i"}" ;;
+    esac
+}
+
 # The dumps, and their binding to a commit. A dump this script publishes is
 # named
 #   pre-update-<YYYYmmdd-HHMMSS>[-stopped].for-<commit>.sql.gz
@@ -598,7 +1820,7 @@ cd "$PROJECT_ROOT"
 # frontend; /health covers the backend, which answers only once its startup
 # checks have passed.
 backend_healthy() {
-    systemctl is-active --quiet captua 2>/dev/null || return 1
+    systemctl is-active --quiet "$SERVING_UNIT" 2>/dev/null || return 1
     curl -fsS --max-time 5 http://127.0.0.1:8000/health 2>/dev/null | grep -q '"status": *"ok"'
 }
 
@@ -671,10 +1893,9 @@ frontend_image_id() {
 # A record at a bridge step (building, copying, exchanging, renaming,
 # discarding, discarded) is the bridge's to settle, from <root>.pre-merge.
 # ---------------------------------------------------------------------------
-# NOTE(R2): before its rename phase, 0.3.2's update.sh reads these records
-# under their old names (scripts/captua-names.sh), and it refuses a crossing
-# record, or a rollback-across-merge record not at done: such a unit takes
-# 0.3.1 first. After the rename phase none exists.
+# Before the rename phase, rename_preflight reads these records under their
+# old names too (scripts/captua-names.sh), and refuses a crossing record, or
+# a rollback-across-merge record not at done: such a unit takes 0.3.1 first.
 CROSS_RECORD="$UNRESOLVED_FLAG_DIR/crossing"
 CROSSED=0
 CROSS_ROOT=""
@@ -1137,10 +2358,9 @@ crossing_check() {
 # exact header and fields). It uses crossing_id_is, crossing_head,
 # crossing_absent, backend_healthy and state_remove.
 # ---------------------------------------------------------------------------
-# NOTE(R2): before its rename phase, 0.3.2's update.sh reads these records
-# under their old names (scripts/captua-names.sh), and it refuses a crossing
-# record, or a rollback-across-merge record not at done: such a unit takes
-# 0.3.1 first. After the rename phase none exists.
+# Before the rename phase, rename_preflight reads these records under their
+# old names too (scripts/captua-names.sh), and refuses a crossing record, or
+# a rollback-across-merge record not at done: such a unit takes 0.3.1 first.
 ACROSS_RECORD="/etc/captua/rollback-across-merge"
 ACROSS_CROSS_RECORD="/etc/captua/crossing"
 ACROSS_DEPLOYED_FILE="/var/lib/captua/backups/last-deployed-SHA"
@@ -1247,6 +2467,11 @@ across_done_settle() {
 # update.sh made them before it pulled, and found no record that stops an
 # update, and no crossing (a crossed install does not pull, so it never hands
 # over).
+# The rename phase's record (see rename_load): whether this unit still has
+# its old names, and whether an install after the phase is under way. A
+# stopped install refuses here (rename_check).
+rename_load
+rename_check
 [ "$HANDOVER_IN" -eq 1 ] || across_done_settle || true
 if [ "$HANDOVER_IN" -ne 1 ] && { [ -e "$ACROSS_RECORD" ] || [ -L "$ACROSS_RECORD" ]; }; then
     across="$SCRIPT_DIR/rollback-across-merge.sh"
@@ -1281,7 +2506,8 @@ record_field() {
 UNRESOLVED_KIND=""
 # A crossed install (crossing_check, above) owns the flag: the crossing set
 # it, and no record goes with it.
-if [ "$HANDOVER_IN" -ne 1 ] && [ "$CROSSED" -ne 1 ] && ! { [ -e "$UNRESOLVED_FILE" ] || [ -L "$UNRESOLVED_FILE" ]; } && [ -e "$UNRESOLVED_FLAG" ]; then
+# So does the rename record, from the phase to the end of the install after it.
+if [ "$HANDOVER_IN" -ne 1 ] && [ "$CROSSED" -ne 1 ] && ! { rename_present "$RENAME_RECORD" && [ "$RENAME_INSTALL" != done ]; } && ! { [ -e "$UNRESOLVED_FILE" ] || [ -L "$UNRESOLVED_FILE" ]; } && [ -e "$UNRESOLVED_FLAG" ]; then
     echo "✗ $UNRESOLVED_FLAG exists without its record, so this update will not run."
     echo "  An earlier update or rollback could not write $UNRESOLVED_FILE, or it"
     echo "  was removed by hand. While the flag exists systemd does not start captua."
@@ -2309,6 +3535,14 @@ on_exit() {
     if [ "$CROSSED" -eq 1 ]; then
         crossed_on_exit "$rc"
     fi
+    # A refusal of the rename phase with its record on disk changes nothing
+    # and puts nothing back: the record says where the next run starts.
+    if [ "$RENAME_REFUSED" -eq 1 ] && rename_present "$RENAME_RECORD"; then
+        rename_refused_on_exit "$rc"
+    fi
+    if [ "$RENAME_CHANGED" -eq 1 ] || [ "$RENAME_BEGUN" -eq 1 ] || [ "$RENAMED" -eq 1 ]; then
+        renamed_on_exit "$rc"
+    fi
     # Every step below handles its own failures; one failing must not abort
     # the rest of the restore.
     set +e
@@ -2367,7 +3601,7 @@ on_exit() {
             echo "  ⚠ The checkout is back on the previous version ($RESTORE_SHA), but"
             echo "    the service is not answering /health. It was not stopped by this"
             echo "    update; it may already have been down. Check:"
-            echo "      systemctl status captua;  journalctl -u captua -n 50"
+            echo "      systemctl status $SERVING_UNIT;  journalctl -u $SERVING_UNIT -n 50"
         fi
         echo ""
     fi
@@ -2648,6 +3882,77 @@ if [ "$HANDOVER_IN" -eq 1 ]; then
     handover_accept
 fi
 
+# record_frontend_image: the running frontend image, kept under a
+# pre-update tag. A run that renames does it after the phase.
+record_frontend_image() {
+    FRONTEND_IMAGE="$(frontend_image_name || true)"
+    SAVED_FRONTEND_IMAGE="$(frontend_image_id || true)"
+    if [ -z "$SAVED_FRONTEND_IMAGE" ] && [ -n "$FRONTEND_IMAGE" ]; then
+        SAVED_FRONTEND_IMAGE="$(docker image inspect --format '{{.Id}}' "$FRONTEND_IMAGE" 2>/dev/null || true)"
+    fi
+    if [ -n "$SAVED_FRONTEND_IMAGE" ] && [ -n "$FRONTEND_IMAGE" ]; then
+        # The repository part of the name: no digest, and no tag after the last
+        # slash (a registry host may carry a port).
+        FRONTEND_REPO="${FRONTEND_IMAGE%%@*}"
+        case "${FRONTEND_REPO##*/}" in
+            *:*) FRONTEND_REPO="${FRONTEND_REPO%:*}" ;;
+        esac
+        SAVED_FRONTEND_TAG="$FRONTEND_REPO:pre-update-${RUN_TS:-$(date +%Y%m%d-%H%M%S)}"
+        if docker tag "$SAVED_FRONTEND_IMAGE" "$SAVED_FRONTEND_TAG" >/dev/null 2>&1; then
+            # The newest few, as with the dumps.
+            docker image ls "$FRONTEND_REPO" --format '{{.Tag}}' 2>/dev/null \
+                | grep '^pre-update-' | sort -r | tail -n +$((KEEP_DUMPS + 1)) \
+                | while read -r old_tag; do
+                    docker image rm "$FRONTEND_REPO:$old_tag" >/dev/null 2>&1 || true
+                done
+        else
+            SAVED_FRONTEND_TAG=""
+        fi
+    fi
+
+    echo "→ Recorded what is running, to put back if the update fails:"
+    if [ "$CROSSED" -eq 1 ]; then
+        echo "    code:     (a crossed install: a failure leaves the checkout on $PRE_HEAD)"
+    else
+        echo "    code:     ${RESTORE_SHA:-(unknown — a failure will leave the checkout where it is)}"
+    fi
+    if [ -n "$SAVED_FRONTEND_TAG" ]; then
+        echo "    frontend: $SAVED_FRONTEND_IMAGE (kept as $SAVED_FRONTEND_TAG)"
+    elif [ -n "$SAVED_FRONTEND_IMAGE" ]; then
+        echo "    frontend: $SAVED_FRONTEND_IMAGE (could not be tagged; it may be pruned)"
+    else
+        echo "    frontend: (unknown)"
+    fi
+    if [ -z "$SAVED_FRONTEND_TAG" ]; then
+        echo ""
+        echo "  ⚠⚠ THE FRONTEND IMAGE COULD NOT BE KEPT: $( [ -z "$FRONTEND_IMAGE" ] && echo "Compose did not give its name" || echo "no image for $FRONTEND_IMAGE could be found or tagged")."
+        echo "     If this update fails after the rebuild, the frontend will NOT be put"
+        echo "     back, and the restored version will run with the new build's frontend."
+    fi
+    echo ""
+}
+
+# The rename phase starts only once the checkout is at the commit this run
+# installs, with no tracked file modified; everything before it runs on the
+# names the unit has. So: in a handed-over run, right after the hand-over (the
+# previous update.sh saved and reset local modifications and fast-forwarded
+# before it). In a direct pull run, after 0b's save-and-reset and its
+# fast-forward: the hand-over there execs the fetched update.sh, which runs
+# the phase as a handed-over run; only a fetched script that takes no
+# hand-over leaves it to this one. In a --no-pull run, after 0a, which
+# refuses a modified tracked file. A run that renames records the frontend
+# image after the phase, under its new name (0a leaves it).
+if [ "$RENAME_NEEDED" -eq 1 ] && [ "$HANDOVER_IN" -eq 1 ]; then
+    rename_phase
+    rename_handover_values
+    [ -n "$SAVED_FRONTEND_IMAGE" ] || record_frontend_image
+fi
+rename_direct_phase() {
+    [ "$RENAME_NEEDED" -eq 1 ] && [ "$HANDOVER_IN" -ne 1 ] || return 0
+    rename_phase
+    record_frontend_image
+}
+
 if [ -n "$FAIL_AT" ] && [ "$HANDOVER_IN" -ne 1 ]; then
     echo "⚠ CAPTUA_UPDATE_FAIL_AT=$FAIL_AT is set: this run will fail on purpose (test only)."
     echo ""
@@ -2676,10 +3981,16 @@ if [ "$HANDOVER_IN" -ne 1 ]; then
     # A file that cannot be read is not a file that is not there.
     # PREV_RECORD_STATE carries which it was, so that the messages here and in
     # step 2 can say which.
+    # Before the rename phase the record is under its old name.
+    PREV_RECORD_FILE="$LAST_DEPLOYED_SHA_FILE"
+    if [ "$RENAME_NEEDED" -eq 1 ] && rename_absent "$PREV_RECORD_FILE" \
+            && rename_present "$(rename_old_path "$PREV_RECORD_FILE")"; then
+        PREV_RECORD_FILE="$(rename_old_path "$PREV_RECORD_FILE")"
+    fi
     PREV_DEPLOYED_SHA=""
-    if [ ! -e "$LAST_DEPLOYED_SHA_FILE" ]; then
+    if [ ! -e "$PREV_RECORD_FILE" ]; then
         PREV_RECORD_STATE=absent
-    elif ! PREV_DEPLOYED_SHA="$(cat "$LAST_DEPLOYED_SHA_FILE" 2>/dev/null)"; then
+    elif ! PREV_DEPLOYED_SHA="$(cat "$PREV_RECORD_FILE" 2>/dev/null)"; then
         PREV_RECORD_STATE=unreadable
         PREV_DEPLOYED_SHA=""
     elif [ -z "$PREV_DEPLOYED_SHA" ]; then
@@ -2717,15 +4028,15 @@ if [ "$HANDOVER_IN" -ne 1 ]; then
         echo "✗ There is no record of which version this unit is running, so a failed"
         echo "  update could not be undone. Nothing has been changed."
         case "$PREV_RECORD_STATE" in
-            present) echo "  $LAST_DEPLOYED_SHA_FILE names '$PREV_DEPLOYED_SHA', which is not a commit in this checkout." ;;
-            *) echo "  $LAST_DEPLOYED_SHA_FILE is $PREV_RECORD_STATE." ;;
+            present) echo "  $PREV_RECORD_FILE names '$PREV_DEPLOYED_SHA', which is not a commit in this checkout." ;;
+            *) echo "  $PREV_RECORD_FILE is $PREV_RECORD_STATE." ;;
         esac
         if [ "$DO_PULL" -eq 0 ]; then
             echo "  With --no-pull the checkout is already the new code, so it cannot stand"
             echo "  in for that record. Write the commit this unit runs (the one checked"
             echo "  out before the new code was put in place) into the record, then run"
             echo "  this again:"
-            echo "      echo <commit> | sudo tee $LAST_DEPLOYED_SHA_FILE"
+            echo "      echo <commit> | sudo tee $PREV_RECORD_FILE"
         fi
         exit 1
     fi
@@ -2801,51 +4112,7 @@ if [ "$HANDOVER_IN" -ne 1 ]; then
         fi
     fi
 
-    FRONTEND_IMAGE="$(frontend_image_name || true)"
-    SAVED_FRONTEND_IMAGE="$(frontend_image_id || true)"
-    if [ -z "$SAVED_FRONTEND_IMAGE" ] && [ -n "$FRONTEND_IMAGE" ]; then
-        SAVED_FRONTEND_IMAGE="$(docker image inspect --format '{{.Id}}' "$FRONTEND_IMAGE" 2>/dev/null || true)"
-    fi
-    if [ -n "$SAVED_FRONTEND_IMAGE" ] && [ -n "$FRONTEND_IMAGE" ]; then
-        # The repository part of the name: no digest, and no tag after the last
-        # slash (a registry host may carry a port).
-        FRONTEND_REPO="${FRONTEND_IMAGE%%@*}"
-        case "${FRONTEND_REPO##*/}" in
-            *:*) FRONTEND_REPO="${FRONTEND_REPO%:*}" ;;
-        esac
-        SAVED_FRONTEND_TAG="$FRONTEND_REPO:pre-update-$RUN_TS"
-        if docker tag "$SAVED_FRONTEND_IMAGE" "$SAVED_FRONTEND_TAG" >/dev/null 2>&1; then
-            # The newest few, as with the dumps.
-            docker image ls "$FRONTEND_REPO" --format '{{.Tag}}' 2>/dev/null \
-                | grep '^pre-update-' | sort -r | tail -n +$((KEEP_DUMPS + 1)) \
-                | while read -r old_tag; do
-                    docker image rm "$FRONTEND_REPO:$old_tag" >/dev/null 2>&1 || true
-                done
-        else
-            SAVED_FRONTEND_TAG=""
-        fi
-    fi
-
-    echo "→ Recorded what is running, to put back if the update fails:"
-    if [ "$CROSSED" -eq 1 ]; then
-        echo "    code:     (a crossed install: a failure leaves the checkout on $PRE_HEAD)"
-    else
-        echo "    code:     ${RESTORE_SHA:-(unknown — a failure will leave the checkout where it is)}"
-    fi
-    if [ -n "$SAVED_FRONTEND_TAG" ]; then
-        echo "    frontend: $SAVED_FRONTEND_IMAGE (kept as $SAVED_FRONTEND_TAG)"
-    elif [ -n "$SAVED_FRONTEND_IMAGE" ]; then
-        echo "    frontend: $SAVED_FRONTEND_IMAGE (could not be tagged; it may be pruned)"
-    else
-        echo "    frontend: (unknown)"
-    fi
-    if [ -z "$SAVED_FRONTEND_TAG" ]; then
-        echo ""
-        echo "  ⚠⚠ THE FRONTEND IMAGE COULD NOT BE KEPT: $( [ -z "$FRONTEND_IMAGE" ] && echo "Compose did not give its name" || echo "no image for $FRONTEND_IMAGE could be found or tagged")."
-        echo "     If this update fails after the rebuild, the frontend will NOT be put"
-        echo "     back, and the restored version will run with the new build's frontend."
-    fi
-    echo ""
+    [ "$RENAME_NEEDED" -eq 1 ] || record_frontend_image
 fi
 
 # ---------------------------------------------------------------------------
@@ -2923,7 +4190,13 @@ if [ "$DO_PULL" -eq 1 ] && [ "$HANDOVER_IN" -ne 1 ]; then
     LOCAL_DIRTY="$(run_as_repo_owner git -C "$PROJECT_ROOT" diff HEAD --name-only)"
 
     if [ -n "$LOCAL_DIRTY" ]; then
-        MODS_DIR="/var/lib/captua/local-mods-$(date +%Y%m%d-%H%M%S)"
+        # Under the state directory's name as it is now: the old one until
+        # the rename phase moves it (rename_handover_values follows it).
+        MODS_DIR="$STATE_DIR"
+        if rename_absent "$MODS_DIR" && rename_present "$(rename_old_path "$MODS_DIR")"; then
+            MODS_DIR="$(rename_old_path "$MODS_DIR")"
+        fi
+        MODS_DIR="$MODS_DIR/local-mods-$(date +%Y%m%d-%H%M%S)"
         echo ""
         echo "  ⚠ This unit has locally modified files. Saving them to:"
         echo "      $MODS_DIR"
@@ -3007,6 +4280,8 @@ if [ "$DO_PULL" -eq 1 ] && [ "$HANDOVER_IN" -ne 1 ]; then
     fail_point fetched
     hand_over
 fi
+# --no-pull, or a fetched update.sh that took no hand-over: the phase here.
+rename_direct_phase
 
 # ---------------------------------------------------------------------------
 # 1. Note the commit being installed. Step 0b has already pulled (or --no-pull
@@ -3215,7 +4490,10 @@ if [ "$NEEDS_INTERNET" -eq 1 ]; then
         case "$reply" in
             y|Y|yes|YES) echo "" ;;
             *) echo ""
-               if [ "$RESTORE_ARMED" -eq 1 ]; then
+               if [ "$RENAME_CHANGED" -eq 1 ] || [ "$RENAME_BEGUN" -eq 1 ] || [ "$RENAMED" -eq 1 ]; then
+                   echo "Aborted by operator. The move to the captua names has begun, so"
+                   echo "nothing is put back; the state of the unit follows."
+               elif [ "$RESTORE_ARMED" -eq 1 ]; then
                    echo "Aborted by operator. Putting the code back..."
                else
                    echo "Aborted by operator. The code and the service are as they were;"
@@ -3586,6 +4864,13 @@ if [ "$CROSSED" -eq 1 ]; then
         echo "  Not migrating without it."
         exit 1
     fi
+elif [ "$RENAMED" -eq 1 ]; then
+    # After the rename phase the record is the rename record, at migrating,
+    # naming the verified dump; the start flag is set already (finish).
+    if ! rename_set_install migrating "$RESTORE_DUMP"; then
+        echo "  Not migrating without it."
+        exit 1
+    fi
 elif ! write_unresolved_marker migrated-not-restored; then
     # Nothing has been migrated: whatever of the record and the flag went
     # down would only keep the previous version from starting again.
@@ -3620,6 +4905,15 @@ echo ""
 # (the accepted limit, see crossing_check's rules).
 if [ "$CROSSED" -eq 1 ]; then
     if ! crossing_set_phase starting; then
+        echo "  Not starting the new version."
+        exit 1
+    fi
+    if ! state_remove "$UNRESOLVED_FLAG"; then
+        echo "✗ Could not remove $UNRESOLVED_FLAG; not starting the new version."
+        exit 1
+    fi
+elif [ "$RENAMED" -eq 1 ]; then
+    if ! rename_set_install starting; then
         echo "  Not starting the new version."
         exit 1
     fi
@@ -3682,6 +4976,19 @@ if [ "$CROSSED" -eq 1 ]; then
     fi
     echo "→ The crossing is complete: the crossing record ($CROSS_RECORD) is removed."
     echo ""
+# After the rename phase: last-deployed-SHA, then the record's install line
+# at done, both durable, then the frontend record.
+elif [ "$RENAMED" -eq 1 ]; then
+    if ! state_write 644 "$LAST_DEPLOYED_SHA_FILE" "$CURRENT_SHA"$'\n'; then
+        echo "✗ Could not write $LAST_DEPLOYED_SHA_FILE."
+        exit 1
+    fi
+    rename_set_install done || exit 1
+    DEPLOYED_IMAGE="$(frontend_image_id || true)"
+    if [ -z "$DEPLOYED_IMAGE" ] || ! state_write 644 "$LAST_DEPLOYED_FRONTEND_FILE" "sha: $CURRENT_SHA"$'\n'"image: $DEPLOYED_IMAGE"$'\n'; then
+        rm -f "$LAST_DEPLOYED_FRONTEND_FILE" || true
+    fi
+    RENAMED=0
 # Success: record this commit as the last good deploy, and disarm the trap.
 # Never write "unknown" — that would destroy a valid record (from
 # provisioning or a previous update) and break the next rollback.
@@ -3729,6 +5036,9 @@ if [ "$CROSSED" -eq 1 ]; then
     echo "    $CROSS_PRE_DIR"
     echo "  Once a crossing is complete there is no rollback across the merge:"
     echo "  a problem with this version is fixed with a later update."
+elif [ "$RENAME_CHANGED" -eq 1 ]; then
+    echo "  This update moved the unit to the captua names (record: $RENAME_RECORD)."
+    echo "  rollback-update.sh does not move it back to the dtk names."
 else
     echo "  If something looks wrong, you can roll back with:"
     echo "    sudo $SCRIPT_DIR/rollback-update.sh"

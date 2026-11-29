@@ -687,6 +687,10 @@ for sub in backend frontend; do
 done
 sed "$TESTPATHS" "$SCRIPTS/update.sh" > "$MK/scripts/update.sh"
 sed "$TESTPATHS" "$SCRIPTS/rollback-update.sh" > "$MK/scripts/rollback-update.sh"
+# captua-names.sh with its new names through the same paths, and its old
+# names (but the old update lock) under the case's state directory, where
+# none exists, so the rename phase finds nothing to do.
+sed "s/'/\"/g; /|\/run\/dtk-update.lock|/!s#^\(    \"[a-z-]*|\)/#\1@OLD@#; $TESTPATHS; s#@OLD@#\$DTK_TEST_STATE/old-names/#" "$SCRIPTS/captua-names.sh" > "$MK/scripts/captua-names.sh"
 if [ -f "$SCRIPTS/rollback-across-merge.sh" ]; then
     sed "$TESTPATHS" "$SCRIPTS/rollback-across-merge.sh" > "$MK/scripts/rollback-across-merge.sh"
 fi
