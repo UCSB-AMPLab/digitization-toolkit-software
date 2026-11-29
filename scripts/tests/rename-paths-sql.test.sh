@@ -1,18 +1,22 @@
 #!/bin/bash
-# rename-paths-sql.test.sh: the rename phase's paths row SQL (update.sh's
-# rename_paths_sql), against a real Postgres.
+# rename-paths-sql.test.sh: the paths row SQL of the rename phase and of its
+# rollback (captua-rename.sh's rename_paths_sql), against a real Postgres.
 #
-# The function and its quoting helper are extracted from scripts/update.sh
-# and their SQL run against a throwaway container of the image the unit's
-# Compose file pins, with no network and nothing pulled, in tables shaped as
-# the two the row rewrites (record_images, colour_card_shots).
+# The function and its quoting helper are extracted from
+# scripts/captua-rename.sh and their SQL run against a throwaway container
+# of the image the unit's Compose file pins, with no network and nothing
+# pulled, in tables shaped as the two the row rewrites (record_images,
+# colour_card_shots).
 #
 # Cases: a card path and a drive path move to /var/lib/captua/; a path under
 # another root, one under /var/lib/dtkx/ and a NULL thumbnail are left; a
 # path holding % and _ is rewritten as text; the counts it prints are the
 # rows it changed; a second run changes nothing and prints zeros; a table
 # left out of the list is not touched; the count mode counts only exact
-# prefixes.
+# prefixes; the reverse run (/var/lib/captua/ to /var/lib/dtk/) gives back
+# the table as it was before the forward run, with a row written after the
+# forward run brought to /var/lib/dtk/ too, and a path under
+# /var/lib/captuax/ left.
 #
 # Needs docker and the pinned postgres image on this machine (the bench Pi
 # has both); exits 2, having run nothing, without them.
@@ -40,11 +44,11 @@ chmod 700 "$WORK"
 CONTAINER="rename-paths-sql-$$"
 trap 'docker rm -f "$CONTAINER" >/dev/null 2>&1; rm -rf "$WORK"' EXIT
 
-# The functions, as update.sh has them.
+# The functions, as captua-rename.sh has them.
 for fn in rename_sql_quote rename_paths_sql; do
-    awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{" { p = 1 } p { print } p && /^}/ { exit }' "$SCRIPTS/update.sh"
+    awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{" { p = 1 } p { print } p && /^}/ { exit }' "$SCRIPTS/captua-rename.sh"
 done > "$WORK/functions.sh"
-grep -q '^rename_paths_sql() {' "$WORK/functions.sh" || { echo "rename-paths-sql: rename_paths_sql not found in update.sh"; exit 1; }
+grep -q '^rename_paths_sql() {' "$WORK/functions.sh" || { echo "rename-paths-sql: rename_paths_sql not found in captua-rename.sh"; exit 1; }
 # shellcheck source=/dev/null
 . "$WORK/functions.sh"
 
@@ -81,6 +85,9 @@ eq "$(rename_paths_sql overflow /var/lib/dtk/ /var/lib/captua/ record_images col
     "record_images.file_path=1 record_images.thumbnail_path=0 colour_card_shots.file_path=0 colour_card_shots.preview_path=0" \
     "the 512-character one is counted: it would not fit once rewritten"
 psql_c -c "DELETE FROM record_images WHERE id = 9" >/dev/null
+# The tables before any forward run, for the reverse run's round trip.
+snapshot() { psql_c -c "SELECT string_agg(r::text, ' ' ORDER BY id) FROM record_images r"; psql_c -c "SELECT string_agg(c::text, ' ' ORDER BY id) FROM colour_card_shots c"; }
+original="$(snapshot)"
 
 CASE="count"
 eq "$(rename_paths_sql count /var/lib/dtk/ /var/lib/captua/ record_images colour_card_shots | psql_c)" 8 "eight values begin with exactly /var/lib/dtk/"
@@ -116,6 +123,25 @@ CASE="one transaction"
 # A failing statement inside rolls the whole of it back.
 out="$( { rename_paths_sql update /var/lib/captua/ /var/lib/dtk/ record_images | sed 's/^COMMIT;$/SELECT 1\/0;\nCOMMIT;/'; } | psql_c 2>&1)"
 eq "$(row 1)" "/var/lib/captua/projects/p1/img.tif /var/lib/captua/projects/p1/thumbnails/img.jpg" "an error before COMMIT leaves every column as it was"
+
+CASE="reverse"
+psql_c >/dev/null <<'SQL'
+INSERT INTO record_images VALUES
+  (10, '/var/lib/captua/projects/p1/written-after.tif', '/var/lib/captua/projects/p1/thumbnails/written-after.jpg'),
+  (11, '/var/lib/captuax/projects/w.tif', NULL);
+SQL
+eq "$(rename_paths_sql overflow /var/lib/captua/ /var/lib/dtk/ record_images colour_card_shots | psql_c | paste -sd ' ' -)" \
+    "record_images.file_path=0 record_images.thumbnail_path=0 colour_card_shots.file_path=0 colour_card_shots.preview_path=0" \
+    "nothing overflows: the old prefix is the shorter"
+eq "$(rename_paths_sql count /var/lib/captua/ /var/lib/dtk/ record_images colour_card_shots | psql_c)" 10 "ten values begin with exactly /var/lib/captua/"
+out="$(rename_paths_sql update /var/lib/captua/ /var/lib/dtk/ record_images colour_card_shots | psql_c)"
+eq "$(printf '%s' "$out" | paste -sd ' ' -)" "record_images.file_path=5 record_images.thumbnail_path=3 colour_card_shots.file_path=1 colour_card_shots.preview_path=1" "it prints the rows it changed, per column"
+eq "$(row 10)" "/var/lib/dtk/projects/p1/written-after.tif /var/lib/dtk/projects/p1/thumbnails/written-after.jpg" "a row written after the forward run carries /var/lib/dtk/"
+eq "$(row 11)" "/var/lib/captuax/projects/w.tif NULL" "/var/lib/captuax/ is left"
+psql_c -c "DELETE FROM record_images WHERE id IN (10, 11)" >/dev/null
+eq "$(snapshot)" "$original" "the round trip gives back the tables as they were"
+out="$(rename_paths_sql update /var/lib/captua/ /var/lib/dtk/ record_images colour_card_shots | psql_c)"
+eq "$(printf '%s' "$out" | paste -sd ' ' -)" "record_images.file_path=0 record_images.thumbnail_path=0 colour_card_shots.file_path=0 colour_card_shots.preview_path=0" "a second reverse run changes nothing"
 
 echo ""
 echo "rename-paths-sql: $PASS passed, $FAIL failed"

@@ -52,6 +52,18 @@
 #      pre-update-state-* record update.sh writes (NEH-218). A successful
 #      rollback also removes update.sh's unresolved-deployment record.
 #
+# On a unit that its update to 0.3.3 moved to the captua names (the rename
+# record, /var/lib/captua-rename), a rollback to the version from before the
+# move also moves the unit back to the dtk names, through the record's
+# reverse rows (scripts/captua-rename.sh): after the stop, the rows up to the
+# checkout's; after step 3, the environment's, the units' and the installed
+# files'; in step 4 the dump is restored with the bootstrap role it belongs
+# to, and the role and the stored paths are then brought to the dtk names;
+# before step 5, the old units are enabled. A run cut anywhere is resumed by
+# running the kept copy again, which every stop names under the directory's
+# name at that moment. The record is removed last. Only a unit whose update
+# to 0.3.3 completed is moved back.
+#
 # Usage:
 #   sudo ./scripts/rollback-update.sh                       # newest dump
 #   sudo ./scripts/rollback-update.sh <dump-file.sql.gz>    # a specific dump
@@ -63,7 +75,7 @@
 #
 # WARNING: restoring a dump DISCARDS any data written since that dump was taken.
 #
-# Version: 0.3.1
+# Version: 0.3.3
 
 set -e
 
@@ -72,9 +84,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 THIS_SCRIPT="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 
 # CAPTUA_<X> first, then DTK_<X>, as in captua-env.sh. Defined here rather
-# than sourced from it: the kept copy of this script under /var/lib/captua runs
-# with no scripts/ directory beside it, and tests/captua-env.test.sh checks
-# that the two definitions stay identical.
+# than sourced from it: the kept copy of this script under the state
+# directory carries only captua-names.sh and captua-rename.sh beside it, and
+# tests/captua-env.test.sh checks that the two definitions stay identical.
 # NOTE(R2): 0.3.2's update rewrites a unit's keys to CAPTUA_ before the new
 # code starts. The fallback goes in the first release after every unit has
 # taken 0.3.2.
@@ -96,8 +108,8 @@ captua_env() {
 }
 
 # Durable state, the same code as update.sh's (this script runs from a copy
-# of itself and sources nothing from the checkout). Here only the removal of
-# stale partial dumps uses it.
+# of itself, beside which only captua-names.sh and captua-rename.sh are kept).
+# The removal of stale partial dumps and the rename record's writes use it.
 #   state_write <mode> <path> <content>
 #               a fresh temporary file, <path>.tmp, created exclusively
 #               with <mode>, written, fsynced, renamed over
@@ -206,40 +218,97 @@ state_publish() {
     python3 -c "$STATE_PY" publish 0 "$1" "$2"
 }
 
-# Everything this script keeps outside the checkout lives here -- outside,
-# because step 3 replaces the checkout, scripts/ included, and anything a
-# second run needs has to survive that.
-STATE_DIR="/var/lib/captua"
-BACKUP_DIR="$STATE_DIR/backups"
-SHA_FILE="$BACKUP_DIR/pre-update-SHA"
-REF_FILE="$BACKUP_DIR/pre-update-ref"
-# What the unit believes is deployed. update.sh writes it on success; this
-# script has to correct it when it takes the code back, or the unit reports a
-# version it is no longer running (NEH-272).
-LAST_DEPLOYED_SHA_FILE="$BACKUP_DIR/last-deployed-SHA"
-# update.sh's record of an unresolved deployment, and the flag a systemd
-# drop-in turns into a start condition for captua (update.sh, UNRESOLVED_FILE).
-# A rollback that restores both code and the database the record names
-# removes them; nothing else here does.
-UNRESOLVED_FILE="$BACKUP_DIR/unresolved-deployment"
-UNRESOLVED_FLAG="/etc/captua/unresolved-deployment"
-UNRESOLVED_FLAG_DIR="/etc/captua"
-UNRESOLVED_DROPIN="/etc/systemd/system/captua.service.d/unresolved.conf"
-SYSTEM_HELPER="/usr/local/bin/captua-system-helper"
-UPDATE_PAGE_MARKER="/run/captua-update-page.wanted"
+# The old and new names (scripts/captua-names.sh), and the rename record
+# with the rows' work that update.sh shares (scripts/captua-rename.sh),
+# sourced from beside this script: the checkout's scripts/, or the state
+# directory, where the kept copy is kept with them.
+# shellcheck source=captua-names.sh
+. "$SCRIPT_DIR/captua-names.sh"
+# shellcheck source=captua-rename.sh
+. "$SCRIPT_DIR/captua-rename.sh"
+RENAME_KILL_AT="${CAPTUA_RENAME_KILL_AT:-}"
+
+# rb_paths: every path and name this script uses, under the names the unit
+# has now. A unit part-way back to the dtk names (the rename record's back
+# lines) has each part under the name its reverse row left: the state
+# directories after the state row, the units after the systemd row, the
+# system helper and the update page's marker after the files row, the
+# checkout after the checkout row. With no record, or none begun, they
+# are all the captua names.
+rb_paths() {
+    local lib=/var/lib/captua etc=/etc/captua was_lib="${STATE_DIR:-}"
+    UNIT=captua
+    SYSTEM_HELPER="/usr/local/bin/captua-system-helper"
+    UPDATE_PAGE_MARKER="/run/captua-update-page.wanted"
+    # rb_moved <row> <new path>: the row is done, or begun with <new path> gone.
+    rb_moved() {
+        [ "$(rename_back_row "$1")" = done ] && return 0
+        [ "$(rename_back_row "$1")" = started ] && rename_absent "$2"
+    }
+    if rb_moved state /var/lib/captua; then
+        lib="$(captua_name_old /var/lib/captua)"; etc="$(captua_name_old /etc/captua)"
+    fi
+    if rb_moved systemd /etc/systemd/system/captua.service; then
+        UNIT="$(captua_name_old captua.service)"; UNIT="${UNIT%.service}"
+    fi
+    # The marker is the one the installed helper reads: both change name at
+    # the files row.
+    if rb_moved files /usr/local/bin/captua-system-helper; then
+        SYSTEM_HELPER="$(captua_name_old /usr/local/bin/captua-system-helper)"
+        UPDATE_PAGE_MARKER="$(captua_name_old /run/captua-update-page.wanted)"
+    fi
+    if rb_moved checkout /home/pi/captua; then
+        PROJECT_ROOT="$(captua_name_old /home/pi/captua)"
+    fi
+    COMPOSE="docker compose -f $PROJECT_ROOT/docker-compose.yml -f $PROJECT_ROOT/docker-compose.pi.yml"
+    # Everything this script keeps outside the checkout lives here -- outside,
+    # because step 3 replaces the checkout, scripts/ included, and anything a
+    # second run needs has to survive that.
+    STATE_DIR="$lib"
+    BACKUP_DIR="$STATE_DIR/backups"
+    SHA_FILE="$BACKUP_DIR/pre-update-SHA"
+    REF_FILE="$BACKUP_DIR/pre-update-ref"
+    # What the unit believes is deployed. update.sh writes it on success; this
+    # script has to correct it when it takes the code back, or the unit
+    # reports a version it is no longer running (NEH-272).
+    LAST_DEPLOYED_SHA_FILE="$BACKUP_DIR/last-deployed-SHA"
+    # update.sh's record of an unresolved deployment, and the flag a systemd
+    # drop-in turns into a start condition for the unit (update.sh,
+    # UNRESOLVED_FILE). A rollback that restores both code and the database
+    # the record names removes them; nothing else here does.
+    UNRESOLVED_FILE="$BACKUP_DIR/unresolved-deployment"
+    UNRESOLVED_FLAG_DIR="$etc"
+    UNRESOLVED_FLAG="$UNRESOLVED_FLAG_DIR/unresolved-deployment"
+    UNRESOLVED_DROPIN="/etc/systemd/system/$UNIT.service.d/unresolved.conf"
+    # Written just before the code moves and removed once the move is
+    # verified. On a later run its presence means a move to the commit it
+    # names was interrupted, so a tree that is part-way there is the
+    # expected state and not a refusal (see 1b).
+    ROLLBACK_MARKER="$STATE_DIR/rollback-in-progress"
+    # A copy of this script, taken before the move, with the two scripts it
+    # sources beside it. Afterwards the one in scripts/ is the target's --
+    # older, or on some targets absent -- so every "run this again" below
+    # names the copy.
+    ROLLBACK_SCRIPT_COPY="$STATE_DIR/rollback-update.sh"
+    STEMS_AT_RISK_FILE="$BACKUP_DIR/rollback-stems-at-risk"
+    STORAGE_OVERRIDE_FILE="$STATE_DIR/storage-override.json"
+    # A dump under the state directory follows it.
+    if [ -n "$was_lib" ] && [ "$was_lib" != "$lib" ] && [ -n "${DUMP_FILE:-}" ]; then
+        case "$DUMP_FILE" in "$was_lib"/*) DUMP_FILE="$lib${DUMP_FILE#"$was_lib"}" ;; esac
+    fi
+    if [ -n "${RESUME_CMD:-}" ] && [ -f "$ROLLBACK_SCRIPT_COPY" ]; then
+        RESUME_CMD="$(printf '%q' "$ROLLBACK_SCRIPT_COPY") --project-root=$(printf '%q' "$PROJECT_ROOT")"
+        [ "$ASSUME_YES" -ne 1 ] || RESUME_CMD="$RESUME_CMD --yes"
+        [ "$ACCEPT_LOST_STEMS" -ne 1 ] || RESUME_CMD="$RESUME_CMD --accept-lost-stems"
+        RESUME_CMD="$RESUME_CMD $(printf '%q' "$DUMP_FILE")"
+    fi
+}
+rb_paths
+
 # Set when this run found a record before it began. A record this run writes
 # itself (before its DROP) is cleared when its own load is verified.
 HAD_RECORD=0
 [ -e "$UNRESOLVED_FILE" ] && HAD_RECORD=1
-# Written just before the code moves and removed once the move is verified. On
-# a later run its presence means a move to the commit it names was
-# interrupted, so a tree that is part-way there is the expected state and not
-# a refusal (see 1b).
-ROLLBACK_MARKER="$STATE_DIR/rollback-in-progress"
-# A copy of this script, taken before the move. Afterwards the one in
-# scripts/ is the target's -- older, or on some targets absent -- so every
-# "run this again" below names the copy.
-ROLLBACK_SCRIPT_COPY="$STATE_DIR/rollback-update.sh"
 
 USAGE="Usage: sudo ./scripts/rollback-update.sh [--yes] [--accept-lost-stems] [--project-root=PATH] [<dump-file.sql.gz>]"
 ASSUME_YES=0
@@ -282,33 +351,69 @@ else
 fi
 
 # One update or rollback at a time. update.sh and rollback-update.sh (and
-# its kept copy under /var/lib/captua) take the same lock, held until they exit,
-# so two runs cannot interleave a stop, a backup, a migration and a restore.
-# The file is opened without truncating it, so a refused run can read the
+# its kept copy under the state directory) take the same locks, held until
+# they exit, so two runs cannot interleave a stop, a backup, a migration and
+# a restore. Two locks, in update.sh's order: the old one (its name in
+# scripts/captua-names.sh), which 0.3.2's scripts take, on descriptor 9, then
+# CAPTUA_LOCK_FILE on descriptor 8, unless the two names are one file. Each
+# file is opened without truncating it, so a refused run can read the
 # holder's pid; the holder writes its own once it has the lock.
-# NOTE(R2): 0.3.2's scripts take 0.3.1's update lock (its old name in
-# scripts/captua-names.sh) first and then this one, so that they exclude
-# 0.3.1's.
+CAPTUA_OLD_LOCK_FILE="$(captua_name_old /run/captua-update.lock)"
 CAPTUA_LOCK_FILE="/run/captua-update.lock"
-take_update_lock() {
+lock_one() {   # lock_one <descriptor> <file>
     local holder
-    if ! command -v flock >/dev/null 2>&1; then
-        echo "⚠ flock is not installed: another update or rollback is not ruled out."
-        return 0
-    fi
-    if ! exec 9<>"$CAPTUA_LOCK_FILE"; then
-        echo "✗ Could not open $CAPTUA_LOCK_FILE."
+    if ! eval "exec $1<>\"\$2\""; then
+        echo "✗ Could not open $2."
         exit 1
     fi
-    if ! flock -n 9; then
-        holder="$(head -n 1 "$CAPTUA_LOCK_FILE" 2>/dev/null | tr -dc '0-9')"
+    if ! flock -n "$1"; then
+        holder="$(head -n 1 "$2" 2>/dev/null | tr -dc '0-9')"
         echo "✗ Another update or rollback is running (pid ${holder:-unknown}). This one"
         echo "  will not run alongside it; wait for it to finish, then run this again."
         exit 1
     fi
-    printf '%s\n' "$$" > "$CAPTUA_LOCK_FILE" 2>/dev/null || true
+    printf '%s\n' "$$" > "$2" 2>/dev/null || true
+}
+take_update_lock() {
+    if ! command -v flock >/dev/null 2>&1; then
+        echo "⚠ flock is not installed: another update or rollback is not ruled out."
+        return 0
+    fi
+    lock_one 9 "$CAPTUA_OLD_LOCK_FILE"
+    if ! python3 -c 'import os, sys
+try:
+    a, b = os.fstat(9), os.stat(sys.argv[1])
+    sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 1)
+except OSError:
+    sys.exit(1)' "$CAPTUA_LOCK_FILE" 2>/dev/null; then
+        lock_one 8 "$CAPTUA_LOCK_FILE"
+    fi
 }
 take_update_lock
+
+# The rename record. A unit moved to the captua names by its update to
+# 0.3.3, whose pre-update commit is the version from before the move (the
+# record's from line), goes back to that version under the dtk names: this
+# run reverses the record's rows as well (RB=1). So does any run once a
+# reverse row has begun. Any other rollback on a unit with a record is an
+# ordinary one, under the captua names.
+RB=0
+RB_BEGUN=0
+if rename_present "$RENAME_RECORD"; then
+    rename_read || exit 1
+    rename_back_begun && RB_BEGUN=1
+    rb_paths
+    if [ "$RB_BEGUN" -eq 1 ] || [ "$(tr -d '[:space:]' < "$SHA_FILE" 2>/dev/null)" = "$RENAME_FROM" ]; then
+        RB=1
+        if [ "$RENAME_INSTALL" != done ]; then
+            echo "✗ $RENAME_RECORD says the install after the move to the captua names"
+            echo "  did not finish (install: ${RENAME_INSTALL:-none}). This script moves a unit back"
+            echo "  only from a completed update to 0.3.3; such a unit is repaired by hand."
+            echo "  Nothing has been changed."
+            exit 1
+        fi
+    fi
+fi
 
 # Load DB credentials the same way update.sh / docker compose do.
 if [ -f "$PROJECT_ROOT/.env" ]; then
@@ -333,6 +438,12 @@ else
     CAPTUA_USER="$(stat -c %U "$PROJECT_ROOT" 2>/dev/null || whoami)"
 fi
 CAPTUA_USER_HOME=$(eval echo "~$CAPTUA_USER")
+# What the reverse rows of the rename run as, and edit (captua-rename.sh).
+PIXI_BIN="$CAPTUA_USER_HOME/.pixi/bin/pixi"
+run_as_user() {
+    sudo -u "$CAPTUA_USER" env HOME="$CAPTUA_USER_HOME" PATH="$CAPTUA_USER_HOME/.pixi/bin:$PATH" "$@"
+}
+RENAME_PROFILE="$CAPTUA_USER_HOME/.bash_profile"
 
 COMPOSE="docker compose -f $PROJECT_ROOT/docker-compose.yml -f $PROJECT_ROOT/docker-compose.pi.yml"
 
@@ -360,9 +471,9 @@ tree_clean() {
 # "uvicorn app.main:app"). Same check as update.sh.
 backend_fully_stopped() {
     local state pid
-    state="$(systemctl show captua -p ActiveState --value 2>/dev/null)"
+    state="$(systemctl show "$UNIT" -p ActiveState --value 2>/dev/null)"
     case "$state" in inactive|failed) ;; *) return 1 ;; esac
-    pid="$(systemctl show captua -p MainPID --value 2>/dev/null)"
+    pid="$(systemctl show "$UNIT" -p MainPID --value 2>/dev/null)"
     [ -z "$pid" ] || [ "$pid" = 0 ] || return 1
     ! pgrep -f '[u]vicorn app[.]main:app' >/dev/null 2>&1
 }
@@ -372,7 +483,7 @@ ensure_unresolved_dropin() {
     local want
     want="$(printf '%s\n' \
         "# Written by scripts/update.sh. While $UNRESOLVED_FLAG exists an update" \
-        "# was left unresolved (see $UNRESOLVED_FILE) and captua must not start." \
+        "# was left unresolved (see $UNRESOLVED_FILE) and $UNIT must not start." \
         "[Unit]" \
         "ConditionPathExists=!$UNRESOLVED_FLAG")"
     if [ "$(cat "$UNRESOLVED_DROPIN" 2>/dev/null)" != "$want" ]; then
@@ -504,7 +615,7 @@ crossing_head() {
 }
 
 # ---- end of the verbatim copy ----
-# ---- verbatim from scripts/update.sh:520-531 (this release) ----
+# ---- from scripts/update.sh:520-531 (this release), with the unit's name in UNIT ----
 # Is the unit serving? The service active AND the backend answering /health.
 # is-active alone is not enough: a backend that refuses to start (a schema
 # not at head, assert_schema_at_head in backend app/main.py) exits and is
@@ -514,7 +625,7 @@ crossing_head() {
 # frontend; /health covers the backend, which answers only once its startup
 # checks have passed.
 backend_healthy() {
-    systemctl is-active --quiet captua 2>/dev/null || return 1
+    systemctl is-active --quiet "$UNIT" 2>/dev/null || return 1
     curl -fsS --max-time 5 http://127.0.0.1:8000/health 2>/dev/null | grep -q '"status": *"ok"'
 }
 # ---- end of the verbatim copy ----
@@ -555,10 +666,10 @@ backend_healthy() {
 # under their old names (scripts/captua-names.sh), and it refuses a crossing
 # record, or a rollback-across-merge record not at done: such a unit takes
 # 0.3.1 first. After the rename phase none exists.
-ACROSS_RECORD="/etc/captua/rollback-across-merge"
-ACROSS_CROSS_RECORD="/etc/captua/crossing"
-ACROSS_DEPLOYED_FILE="/var/lib/captua/backups/last-deployed-SHA"
-ACROSS_SENTINEL_FILE="/var/lib/captua/backups/pre-update-SHA"
+ACROSS_RECORD="$UNRESOLVED_FLAG_DIR/rollback-across-merge"
+ACROSS_CROSS_RECORD="$UNRESOLVED_FLAG_DIR/crossing"
+ACROSS_DEPLOYED_FILE="$LAST_DEPLOYED_SHA_FILE"
+ACROSS_SENTINEL_FILE="$SHA_FILE"
 ACROSS_DONE_PY='
 import os, re, stat, sys
 def ok_file(f):
@@ -1013,7 +1124,8 @@ if [ -n "$TARGET_SHA" ]; then
     # file the checkout may have removed.
     if [ "$THIS_SCRIPT" -ef "$ROLLBACK_SCRIPT_COPY" ] && [ -f "$ROLLBACK_SCRIPT_COPY" ] && [ ! -L "$ROLLBACK_SCRIPT_COPY" ]; then
         :
-    elif cp "$THIS_SCRIPT" "$ROLLBACK_SCRIPT_COPY.tmp" 2>/dev/null \
+    elif cp "$SCRIPT_DIR/captua-names.sh" "$SCRIPT_DIR/captua-rename.sh" "$STATE_DIR/" 2>/dev/null \
+            && cp "$THIS_SCRIPT" "$ROLLBACK_SCRIPT_COPY.tmp" 2>/dev/null \
             && chmod 755 "$ROLLBACK_SCRIPT_COPY.tmp" 2>/dev/null \
             && mv -f "$ROLLBACK_SCRIPT_COPY.tmp" "$ROLLBACK_SCRIPT_COPY" 2>/dev/null; then
         :
@@ -1332,8 +1444,6 @@ fi
 #     acceptance there and in the restore record. A database that cannot be
 #     asked is a refusal: a check that cannot answer is not a negative answer.
 # ---------------------------------------------------------------------------
-STEMS_AT_RISK_FILE="$BACKUP_DIR/rollback-stems-at-risk"
-STORAGE_OVERRIDE_FILE="$STATE_DIR/storage-override.json"
 
 # The projects roots to look under, one per line, no duplicates.
 stem_roots() {
@@ -1421,6 +1531,11 @@ check_dump_images() {
             /*) full="$path" ;;
             *)  full="$PROJECT_ROOT/backend/$path" ;;
         esac
+        # A dump from either side of the rename holds either names; the disk
+        # holds the ones the unit has now.
+        if [ "$RB" -eq 1 ]; then
+            if [ "$(rename_back_row state)" = done ]; then full="$(rename_old_path "$full")"; else full="$(rename_new_path "$full")"; fi
+        fi
         if [ -e "$full" ]; then
             printf '%s\t1\t\n' "$rec"
         else
@@ -1462,6 +1577,10 @@ stem_guard_refuse_unanswered() {
     exit 1
 }
 
+# Once the reversal has begun the question was answered by the run that
+# began it, and the database must not be started under names it no longer
+# has.
+if [ "$RB_BEGUN" -ne 1 ]; then
 echo "→ Checking for volumes the restore would cut off from their files..."
 if ! RUNNING_DB="$($COMPOSE ps --services --status running 2>/dev/null)"; then
     stem_guard_refuse_unanswered "docker compose ps failed"
@@ -1627,6 +1746,44 @@ else
     echo "  None."
 fi
 echo ""
+fi
+
+# The move back to the dtk names, asked before anything changes: no reverse
+# row found mixed; no stored path under the new checkout, which no row
+# rewrites; and the package registries the environment's install reads
+# answer (a conda channel host from the old version's lockfile, and PyPI).
+rb_refuse() {
+    local line
+    for line in "$@"; do echo "$line"; done
+    echo "  Nothing has been changed by this run."
+    stem_guard_db_down 2>/dev/null || true
+    exit 1
+}
+if [ "$RB" -eq 1 ]; then
+    if RB_MIXED="$(rename_back_mixed)"; then
+        rb_refuse "✗ The move back to the dtk names cannot go back at its ${RB_MIXED%%:*} row: ${RB_MIXED#*: }."
+    fi
+    # The database answers before the stop, which a later run is past.
+    if [ "$RB_BEGUN" -ne 1 ]; then
+        if ! RB_C="$(rename_checkout_paths_count row /home/pi/captua/)"; then
+            rb_refuse "✗ Could not count the stored paths under /home/pi/captua/."
+        fi
+        if [ "$RB_C" != 0 ]; then
+            rb_refuse "✗ $RB_C stored image path(s) begin with /home/pi/captua/, which this rollback does" \
+                "  not rewrite. Find out where those files are before going on."
+        fi
+    fi
+    if [ "$(rename_back_row environment)" != done ]; then
+        RB_CONDA="$(run_as_repo_owner git -C "$PROJECT_ROOT" show "$RENAME_FROM:backend/pixi.lock" 2>/dev/null \
+            | grep -oE 'https://[A-Za-z0-9.-]+' | grep -vE '//(pypi\.org|files\.pythonhosted\.org|github\.com)$' | head -n 1)"
+        for RB_HOST in "${RB_CONDA:-https://conda.anaconda.org}" https://pypi.org; do
+            if ! curl -sS -o /dev/null --max-time 5 "$RB_HOST/" >/dev/null 2>&1; then
+                rb_refuse "✗ ${RB_HOST#https://} did not answer. Going back to the dtk names installs the" \
+                    "  backend's environment again from the packages there. Run this again on a network."
+            fi
+        done
+    fi
+fi
 
 echo "This will:"
 echo "  • RESTORE the database from:"
@@ -1703,17 +1860,41 @@ trap 'show_update_page_if_unresolved' EXIT
 # ---------------------------------------------------------------------------
 echo "→ Stopping the appliance..."
 mark_update_page
-systemctl stop captua 2>/dev/null || true
+systemctl stop "$UNIT" 2>/dev/null || true
 $COMPOSE down --remove-orphans >/dev/null 2>&1 || true
 # The database is about to be replaced: nothing may still be writing to it.
 if ! wait_backend_stopped; then
-    echo "✗ The backend did not stop (systemctl status captua; pgrep -af uvicorn)."
+    echo "✗ The backend did not stop (systemctl status $UNIT; pgrep -af uvicorn)."
     echo "  Nothing has been restored; the code and the database are as they were."
     exit 1
 fi
 # The stack is down: the update page answers on port 80 until the start.
 show_update_page
 echo ""
+
+# rb_rows <row>...: reverse rows of the rename, each followed by the names
+# it leaves (rb_paths). A row that stops ends the run with the command that
+# goes on from it, the kept copy under the name its directory has now.
+rb_rows() {
+    local row
+    for row in "$@"; do
+        [ "$row" != volatile ] || end_update_page
+        if ! rename_back "$row"; then
+            rb_paths
+            echo ""
+            echo "✗ The rollback stopped part-way, at the move back to the dtk names. The unit"
+            echo "  is stopped, and nothing starts it on a reboot. Run this again to go on:"
+            echo "      sudo $RESUME_CMD"
+            exit 1
+        fi
+        rb_paths
+        [ "$row" != checkout ] || cd "$PROJECT_ROOT"
+    done
+}
+if [ "$RB" -eq 1 ]; then
+    echo "→ Moving this unit back to the dtk names (record: $RENAME_RECORD)..."
+    rb_rows finish origin boot kiosk paths database settings volatile docker state checkout
+fi
 
 # ---------------------------------------------------------------------------
 # 3. Return the code to the pre-update commit (pins respected — no --remote).
@@ -1769,7 +1950,7 @@ stop_before_restore() {
         echo "  '$ROLLBACK_BACKUP_CREATED' ($PREV_SUPER)."
     fi
     echo ""
-    if code_never_moved; then
+    if [ "$RB" -ne 1 ] && code_never_moved; then
         echo "  The code never moved: the unit is still on $PREV_SUPER."
         rm -f "$ROLLBACK_MARKER"
         if [ -e "$UNRESOLVED_FLAG" ]; then
@@ -1782,13 +1963,13 @@ stop_before_restore() {
         fi
         echo "→ Starting the appliance..."
         end_update_page
-        systemctl start captua || true
+        systemctl start "$UNIT" || true
         sleep 5
-        if systemctl is-active --quiet captua; then
+        if systemctl is-active --quiet "$UNIT"; then
             echo "  ✓ Running the version it was running before this script started."
         else
             echo "  ⚠ The appliance did not come back up, although nothing was"
-            echo "    rolled back. Check:  journalctl -u captua -n 50"
+            echo "    rolled back. Check:  journalctl -u $UNIT -n 50"
         fi
         echo ""
         echo "  Clear what is named above and run this script again."
@@ -1957,6 +2138,11 @@ if [ -n "$TARGET_SHA" ]; then
     # commit is redeployed.
     echo ""
 fi
+# With the version before the move checked out: its environment, units and
+# installed files under the dtk names.
+if [ "$RB" -eq 1 ]; then
+    rb_rows environment systemd files
+fi
 # ---------------------------------------------------------------------------
 # 4. Restore the database.
 #    The irreversible step, and deliberately the last one that can fail. The
@@ -1995,7 +2181,7 @@ done
 
 if ! backend_fully_stopped; then
     echo "✗ A backend is running again; the database was NOT dropped."
-    echo "  The dump at $DUMP_FILE is intact. Stop captua and run this again:"
+    echo "  The dump at $DUMP_FILE is intact. Stop $UNIT and run this again:"
     echo "      sudo $RESUME_CMD"
     $COMPOSE down --remove-orphans >/dev/null 2>&1 || true
     exit 1
@@ -2005,6 +2191,19 @@ fi
 # record goes down first, as update.sh does before its own DROP: a run killed
 # anyway (a power cut) leaves the record, and the flag keeps captua from
 # starting until a later run completes the restore.
+# A rollback of the rename restores into a cluster whose bootstrap role is
+# the dump's owner (pre-update dumps of 0.3.3 belong to captua, older ones
+# to dtkadmin): the role is renamed to it first, and back after the load.
+if [ "$RB" -eq 1 ]; then
+    RB_OWNER="$(gunzip -c "$DUMP_FILE" 2>/dev/null | sed -n 's/^ALTER .* OWNER TO "\{0,1\}\([A-Za-z0-9_]*\)"\{0,1\};$/\1/p' | head -n 1)"
+    if [ -n "$RB_OWNER" ] && [ "$RB_OWNER" != "$DATABASE_USER" ] && ! rename_role_move "$DATABASE_USER" "$RB_OWNER"; then
+        echo "✗ Could not give the database the bootstrap role $RB_OWNER the dump belongs to."
+        echo "  Nothing has been restored. Run this again:"
+        echo "      sudo $RESUME_CMD"
+        $COMPOSE down --remove-orphans >/dev/null 2>&1 || true
+        exit 1
+    fi
+fi
 trap '' HUP INT TERM PIPE
 write_restore_record() {
     local head had_flag=0
@@ -2070,13 +2269,24 @@ if ! gunzip -c "$DUMP_FILE" | $COMPOSE exec -T db psql -U "$DATABASE_USER" -d "$
     fi
     echo "      sudo $RESUME_CMD"
     echo "  Do NOT start the service until this is resolved. Get technical help."
-    echo "  $UNRESOLVED_FILE records this: update.sh refuses to run and captua will"
+    echo "  $UNRESOLVED_FILE records this: update.sh refuses to run and $UNIT will"
     echo "  not start until a rollback completes."
     $COMPOSE down --remove-orphans >/dev/null 2>&1 || true
     exit 1
 fi
 set +o pipefail
 echo "  ✓ Database restored from backup."
+# The role and the stored paths brought to the names on disk before the old
+# version starts.
+if [ "$RB" -eq 1 ]; then
+    read -r RB_ROLE _ < <(rename_roles)
+    if ! rename_role_move "$DATABASE_USER" "$RB_ROLE" || ! rename_paths_move back; then
+        echo "✗ The restored database could not be brought to the dtk names. Run this again:"
+        echo "      sudo $RESUME_CMD"
+        $COMPOSE down --remove-orphans >/dev/null 2>&1 || true
+        exit 1
+    fi
+fi
 echo ""
 
 echo "→ Stopping the database container..."
@@ -2241,12 +2451,15 @@ if [ -e "$UNRESOLVED_FILE" ] || [ -e "$UNRESOLVED_FLAG" ]; then
     exit 1
 fi
 
+if [ "$RB" -eq 1 ]; then
+    rb_rows service
+fi
 # ---------------------------------------------------------------------------
 # 5. Restart the service.
 # ---------------------------------------------------------------------------
 echo "→ Starting the appliance..."
 end_update_page
-systemctl start captua
+systemctl start "$UNIT"
 # The kiosk keeps the address it was launched with; relaunch it from the
 # restored start-kiosk.sh, as update.sh does after an update. Before 0.1.0
 # that is the frontend container on :3000, from 0.1.0 nginx on port 80.
@@ -2257,7 +2470,7 @@ if pkill -u "$CAPTUA_USER" -x cage 2>/dev/null; then
 fi
 sleep 5
 SERVICE_OK=0
-if systemctl is-active --quiet captua; then
+if systemctl is-active --quiet "$UNIT"; then
     SERVICE_OK=1
 fi
 
@@ -2293,7 +2506,7 @@ fi
 # Frontend image.
 IMG_STATUS="unknown"
 IMG_DETAIL="$ENV_NOTE"
-IMG_FIX="cd $PROJECT_ROOT && docker compose -f docker-compose.yml -f docker-compose.pi.yml build frontend && sudo systemctl restart captua   (needs the npm registry)"
+IMG_FIX="cd $PROJECT_ROOT && docker compose -f docker-compose.yml -f docker-compose.pi.yml build frontend && sudo systemctl restart $UNIT   (needs the npm registry)"
 if [ -n "$STATE_RECORD" ]; then
     # The image that was serving when $TARGET_SHA was successfully deployed;
     # empty when no such record existed (older unit, or the write failed).
@@ -2365,6 +2578,15 @@ if [ "$SERVICE_OK" -eq 1 ]; then
 else
     echo "  Service:   ✗ did NOT come back up"
     echo ""
-    echo "  Check logs:  journalctl -u captua -n 50"
+    echo "  Check logs:  journalctl -u $UNIT -n 50"
 fi
 echo ""
+# The unit is back on the dtk names: the record goes last, so that an update
+# to 0.3.3 starts its phase from the beginning.
+if [ "$RB" -eq 1 ]; then
+    if state_remove "$RENAME_RECORD"; then
+        echo "  The record of the move to the captua names ($RENAME_RECORD) is removed."
+    else
+        echo "  ⚠ Could not remove $RENAME_RECORD; remove it by hand before the next update."
+    fi
+fi

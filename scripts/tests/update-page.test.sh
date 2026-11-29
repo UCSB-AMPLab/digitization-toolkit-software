@@ -320,19 +320,21 @@ for script in update.sh rollback-update.sh; do
     expect_returned
     rm -f "$FLAG" "$MARKER"
 
+    # The installed name, and in rollback-update.sh, part-way back to the dtk
+    # names, the old name of it (captua_name_old): no other value is assigned.
     case_ "$script: the helper and the marker are the installed ones"
-    if grep -qx 'SYSTEM_HELPER="/usr/local/bin/captua-system-helper"' "$S"; then ok; else
-        bad "no SYSTEM_HELPER=\"/usr/local/bin/captua-system-helper\" line"
-    fi
-    if grep -qx 'UPDATE_PAGE_MARKER="/run/captua-update-page.wanted"' "$S"; then ok; else
-        bad "no UPDATE_PAGE_MARKER=\"/run/captua-update-page.wanted\" line"
-    fi
+    for pair in 'SYSTEM_HELPER|/usr/local/bin/captua-system-helper' 'UPDATE_PAGE_MARKER|/run/captua-update-page.wanted'; do
+        v="${pair%%|*}"; path="${pair#*|}"
+        if grep -qx "[[:space:]]*$v=\"$path\"" "$S"; then ok; else bad "no $v=\"$path\" line"; fi
+        other="$(grep -E "^[[:space:]]*$v=" "$S" | sed 's/^[[:space:]]*//' | grep -vxF "$v=\"$path\"" | grep -vxF "$v=\"\$(captua_name_old $path)\"")"
+        if [ -z "$other" ]; then ok; else bad "$v is also set to: $other"; fi
+    done
 
     # The calls, in the script's text (outside the function definitions).
-    case_ "$script: the marker is written once, on the line before the stop of captua"
+    case_ "$script: the marker is written once, on the line before the stop of captua (in rollback-update.sh, of \$UNIT)"
     N="$(grep -c '^[[:space:]]*mark_update_page$' "$S")"
     M="$(grep -n '^[[:space:]]*mark_update_page$' "$S" | head -n 1 | cut -d: -f1)"
-    STOP="$(grep -n '^systemctl stop captua' "$S" | head -n 1 | cut -d: -f1)"
+    STOP="$(grep -n '^systemctl stop \(captua\|"\$UNIT"\)' "$S" | head -n 1 | cut -d: -f1)"
     if [ "$N" = 1 ] && [ -n "$M" ] && [ -n "$STOP" ] && [ "$((M + 1))" -eq "$STOP" ]; then ok; else
         bad "mark_update_page calls: $N, at ${M:-none}; deliberate stop at ${STOP:-none}"
     fi
@@ -347,8 +349,8 @@ for script in update.sh rollback-update.sh; do
         bad "show_update_page calls: $N, at ${P:-none}; teardown at ${DOWN:-none}; backend check ends at ${FI:-none}"
     fi
 
-    case_ "$script: every start of captua follows end_update_page on the line before"
-    STARTS="$(grep -n 'systemctl start captua' "$S" | grep -v '^[0-9]*:[[:space:]]*#' | grep -v 'echo ' | cut -d: -f1)"
+    case_ "$script: every start of captua (in rollback-update.sh, of \$UNIT) follows end_update_page on the line before"
+    STARTS="$(grep -n 'systemctl start \(captua\|"\$UNIT"\)' "$S" | grep -v '^[0-9]*:[[:space:]]*#' | grep -v 'echo ' | cut -d: -f1)"
     if [ -z "$STARTS" ]; then bad "no start of captua found"; fi
     for l in $STARTS; do
         prev="$(sed -n "$((l - 1))p" "$S" | sed 's/^[[:space:]]*//')"

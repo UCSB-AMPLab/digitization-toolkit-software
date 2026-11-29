@@ -181,7 +181,7 @@ case "$cmd" in
             [ -z "${FAKE_DOCKER_DOWN_ON_STOP:-}" ] || [ "$u" != dtk ] || : > "$CASE_DIR/docker_down"
             # FAKE_JOURNAL_ON_STOP=<name>: the stop interrupts an operation, whose
             # journal is left in the data directory.
-            if [ -n "${FAKE_JOURNAL_ON_STOP:-}" ] && [ "$u" = dtk ]; then echo '{}' > "$CAPTUA_TEST_ROOT/var/lib/dtk/$FAKE_JOURNAL_ON_STOP"; fi
+            if [ -n "${FAKE_JOURNAL_ON_STOP:-}" ] && { [ "$u" = dtk ] || [ "$u" = captua ]; } && [ -d "$CAPTUA_TEST_ROOT/var/lib/$u" ]; then echo '{}' > "$CAPTUA_TEST_ROOT/var/lib/$u/$FAKE_JOURNAL_ON_STOP"; fi
             rm -f "$S/active_$u"; : > "$CASE_DIR/stopped_$u"
             case "$u" in dtk|captua) rm -f "$D/$u/db" "$D/$u/frontend" ;; esac
         done ;;
@@ -213,8 +213,21 @@ EOF
 
 cat > "$FAKEBIN/curl" <<'EOF'
 #!/bin/bash
-[ -f "$CASE_DIR/sys/active_captua" ] || [ -f "$CASE_DIR/sys/active_dtk" ] || exit 7
-echo '{"status":"ok"}'
+# The backend's /health answers while captua or dtk is active. Any other URL
+# is a package registry, which answers unless FAKE_OFFLINE is set or its host
+# is FAKE_UNREACHABLE.
+url="${!#}"
+case "$url" in
+    *127.0.0.1:8000*)
+        [ -f "$CASE_DIR/sys/active_captua" ] || [ -f "$CASE_DIR/sys/active_dtk" ] || exit 7
+        echo '{"status":"ok"}' ;;
+    *)
+        echo "curl $url" >> "$CASE_DIR/log"
+        host="${url#*://}"; host="${host%%/*}"
+        [ -z "${FAKE_OFFLINE:-}" ] || exit 6
+        [ "$host" != "${FAKE_UNREACHABLE:-}" ] || exit 6
+        printf '200' ;;
+esac
 EOF
 
 cat > "$FAKEBIN/pixi" <<'EOF'
@@ -323,7 +336,10 @@ if [ "$1" = compose ]; then
                 pg_isready) exit 0 ;;
                 pg_dump)
                     has_role "$user" || { echo "pg_dump: role \"$user\" does not exist" >&2; exit 1; }
-                    echo "-- dump as $user"; seq 1 300 ;;
+                    echo "-- dump as $user"; seq 1 300
+                    # What a restore puts back: the tables' owner and the stored paths.
+                    echo "ALTER TABLE public.record_images OWNER TO $user;"
+                    sed 's/^/-- path /' "$D/paths" ;;
                 psql)
                     has_role "$user" || { echo "psql: FATAL: role \"$user\" does not exist" >&2; exit 2; }
                     [ -n "$sql" ] || sql="$(cat)"
@@ -334,6 +350,19 @@ if [ "$1" = compose ]; then
                         esac
                     fi
                     echo "psql -U $user $(printf '%s' "$sql" | head -n 1)" >> "$CASE_DIR/log"
+                    # A dump loaded: its owner must be a role; its paths replace the table's.
+                    case "$sql" in
+                        "-- dump as "*)
+                            owner="$(printf '%s\n' "$sql" | sed -n 's/^ALTER TABLE .* OWNER TO \(.*\);$/\1/p' | head -n 1)"
+                            if [ -n "$owner" ] && ! has_role "$owner"; then
+                                echo "ERROR:  role \"$owner\" does not exist" >&2; exit 3
+                            fi
+                            printf '%s\n' "$sql" | sed -n 's/^-- path //p' > "$D/paths"
+                            echo "restored a dump owned by ${owner:-nobody}" >> "$CASE_DIR/log"
+                            exit 0 ;;
+                        *"FROM pg_database WHERE datname"*) echo 1; exit 0 ;;
+                        *"to_regclass('public.collections')"*) echo; exit 0 ;;
+                    esac
                     # The stored paths: "<table>|<column>|<value>" lines in $D/paths.
                     case "$sql" in
                         *"to_regclass('public.record_images')"*)
@@ -489,7 +518,10 @@ for s in provision-chdk-usb.sh provision-rclone.sh provision-hostname.sh install
 done
 printf 'name: dtk\nservices: {}\n' > "$UP/super/docker-compose.yml"
 echo "services: {}" > "$UP/super/docker-compose.pi.yml"
-echo "lock-A" > "$UP/super/backend/pixi.lock"
+# A's lock names the hosts its packages come from, as a real one does.
+printf '%s\n' lock-A "- conda: https://conda.anaconda.org/conda-forge/linux-aarch64/python-3.11.tar.bz2" \
+    "- pypi: https://files.pythonhosted.org/packages/fastapi.whl" \
+    "- pypi: git+https://github.com/UCSB-AMPLab/pychdk?tag=v0.1.4#fa747a36" > "$UP/super/backend/pixi.lock"
 echo "fe-A" > "$UP/super/frontend/app"
 echo "A" > "$UP/super/VERSION"
 g -C "$UP/super" add -A; g -C "$UP/super" commit -m A
@@ -498,6 +530,8 @@ SHA_A="$(git -C "$UP/super" rev-parse HEAD)"
 # B: this checkout's scripts.
 sed "$TESTPATHS" "$SCRIPTS/update.sh" > "$UP/super/scripts/update.sh"
 sed "s/'/\"/g; $TESTPATHS" "$SCRIPTS/captua-names.sh" > "$UP/super/scripts/captua-names.sh"
+sed "$TESTPATHS" "$SCRIPTS/captua-rename.sh" > "$UP/super/scripts/captua-rename.sh"
+sed "$TESTPATHS" "$SCRIPTS/rollback-update.sh" > "$UP/super/scripts/rollback-update.sh"
 cp "$SCRIPTS/captua-env.sh" "$UP/super/scripts/captua-env.sh"
 # The templates keep /home/pi/captua: the install puts the checkout's path in.
 TEMPLATEPATHS="${TESTPATHS#*; }"
@@ -831,11 +865,15 @@ installed() {
     eq "$(sed -n 's/^image: //p' "$CAPTUA_TEST_ROOT/var/lib/captua/backups/last-deployed-frontend")" "$NEW_IMG" "last-deployed-frontend names the new image"
     eq "$(cat "$CASE_DIR/docker/captua/frontend" 2>/dev/null)" "$NEW_IMG" "the frontend runs captua-frontend's new build"
     eq "$(cat "$CASE_DIR/db_state" 2>/dev/null)" migrated "the database was migrated"
-    eq "$(ls "$CAPTUA_TEST_ROOT"/var/lib/captua/backups/pre-update-*.for-"$SHA_A".sql.gz 2>/dev/null | wc -l | tr -d ' ')" 1 "one dump, under /var/lib/captua, bound to A"
+    eq "$(ls "$CAPTUA_TEST_ROOT"/var/lib/captua/backups/pre-update-*.for-"$SHA_A".sql.gz 2>/dev/null | wc -l | tr -d ' ')" "${INSTALLED_DUMPS:-1}" "${INSTALLED_DUMPS:-one} dump(s), under /var/lib/captua, bound to A"
     absent /etc/captua/unresolved-deployment
     eq "$(record | sed -n 's/^install //p')" done "the record's install line is done"
     has "This update moved the unit to the captua names"
 }
+
+# rollback-rename.test.sh sources this file for its fixture and its
+# helpers, and its cases start here.
+if [ -n "${RENAME_FIXTURE_ONLY:-}" ]; then return 0; fi
 
 echo "── A clean phase, handed over by 0.3.2's update.sh ──"
 run_case "clean phase" --yes

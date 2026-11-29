@@ -105,6 +105,9 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 # old update lock).
 # shellcheck source=captua-names.sh
 . "$SCRIPT_DIR/captua-names.sh"
+# The rename record and the rows' work the rollback shares.
+# shellcheck source=captua-rename.sh
+. "$SCRIPT_DIR/captua-rename.sh"
 
 ASSUME_YES=0
 DO_PULL=1
@@ -584,40 +587,9 @@ state_publish() {
 # names are in scripts/captua-names.sh. The checkout itself moves too, and
 # the run goes on from its new path.
 #
-# The record. One file, RENAME_RECORD, beside the directories the phase
-# renames and never inside one of them, so that it is at the same path
-# before, during and after the phase, whichever row a run stopped at. It is
-# root's, 0600, written durably (state_write: a temporary file, fsync,
-# rename, then the directory and the one above it fsynced). Its lines:
-#   captua-rename 1
-#   from <commit>        the version that ran before the phase
-#   role <name>          the database's bootstrap role before the phase
-#   origin <url>         the checkout's origin before the phase
-#   enabled <units>      the old units that were enabled, comma-separated
-#   active <units>       the old units that were active
-#   file <path>          one line per old file or unit present before the phase
-#   row <row> <state>    one line per row, in order: pending, started or done
-#   install <step>       after the phase: installing, migrating, starting, done
-#   dump <path>          at migrating: the dump taken with the backend stopped
-#   envkb <KB>           the pixi environment's size before it was removed
-#   envpth yes|no        whether it held system-packages.pth
-#   envgphoto2 source|wheel|none
-#                        its python-gphoto2: built from source (its WHEEL's
-#                        Tag is a plain linux_ tag), the lock's wheel, or none
-#   safedir root=0|1,owner=0|1
-#                        which git configurations trusted the old checkout
-#   paths <table>.<column>=<count>|skipped,...
-#                        the stored paths the paths row rewrites, counted
-#                        before its transaction (skipped: no such table)
-#   memo removed         the paths row removed the backend's missing-records
-#                        memo, which named manifests under the old directory
-# The first write happens before the phase changes anything; every row is
-# marked started before its work and done after it, so a power cut or a
-# failure resumes at the first row not done, and a rollback reads which rows
-# were done and what each found. A row that is not marked started, and finds
-# both its old and its new names (or neither, where one is required),
-# refuses, naming the row, and nothing further is changed; a row marked
-# started finishes what it began.
+# The record, RENAME_RECORD, and everything the update and its rollback
+# share (the names, the record's reader and writer, the file and database
+# work of the rows both of them run) are in scripts/captua-rename.sh.
 #
 # The rows, in this order:
 #   service   dtk is stopped and disabled, with dtk-secrets, so that nothing
@@ -675,14 +647,9 @@ state_publish() {
 # never puts its code back (see renamed_on_exit). The record's install line
 # carries the install's step, as the crossing record's does.
 # ---------------------------------------------------------------------------
-RENAME_RECORD="/var/lib/captua-rename"
 # The checkout's path as the unit templates in scripts/ spell it.
 RENAME_TEMPLATE_CHECKOUT="/home/pi/captua"
-RENAME_ROWS="service docker checkout environment state volatile settings database paths systemd files kiosk boot origin finish"
-RENAME_ORIGIN="https://github.com/UCSB-AMPLab/captua.git"
-RENAME_TMP_ROLE="captua_rename_tmp"
 RENAME_PROFILE="$CAPTUA_USER_HOME/.bash_profile"
-RENAME_THD_DROPIN="/etc/systemd/system/triggerhappy.service.d/run-as-root.conf"
 # Set from the record (rename_load): whether the phase must run, whether the
 # install after it is under way, and whether this run changed anything.
 RENAME_NEEDED=0
@@ -696,342 +663,13 @@ RENAME_FETCHED=0
 RENAME_REFUSED=0
 # The unit that serves: captua, or the old unit before the phase.
 SERVING_UNIT=captua
-RENAME_AT=""
-RENAME_FROM=""
-RENAME_ROLE=""
-RENAME_ORIGIN_OLD=""
-RENAME_ENABLED=""
-RENAME_ACTIVE=""
-RENAME_FILES=""
-RENAME_INSTALL=""
-RENAME_DUMP=""
-# What the pixi environment held before the environment row removes it, and
-# which git configurations trusted the checkout's old path, recorded before
-# the rows change them (see the record's lines above).
-RENAME_ENV_KB=""
-RENAME_ENV_PTH=""
-RENAME_ENV_GPHOTO2=""
-RENAME_SAFEDIR=""
-RENAME_PATHS=""
-RENAME_MEMO=""
 
-# names_of <kind>: "<old>|<new>" for each name of that kind; absolute paths
-# only with --abs.
-names_of() {
-    local entry rest
-    for entry in "${CAPTUA_NAMES[@]}"; do
-        [ "${entry%%|*}" = "$1" ] || continue
-        rest="${entry#*|}"
-        if [ "${2:-}" = --abs ]; then
-            case "$rest" in /*) ;; *) continue ;; esac
-        fi
-        printf '%s\n' "$rest"
-    done
-}
-# rename_path_map: the path names.
-rename_path_map() {
-    names_of path
-}
-# rename_new_path <path>: <path> with an old directory prefix (a path name)
-# replaced by its new one; unchanged when it has none.
-rename_new_path() {
-    local pair o n
-    while IFS= read -r pair; do
-        o="${pair%%|*}"; n="${pair#*|}"
-        case "$1" in
-            "$o") printf '%s' "$n"; return 0 ;;
-            "$o"/*) printf '%s' "$n${1#"$o"}"; return 0 ;;
-        esac
-    done < <(rename_path_map)
-    printf '%s' "$1"
-}
-rename_absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
-# rename_old_path <path>: <path> with a new directory prefix replaced by its
-# old one; unchanged when it has none.
-rename_old_path() {
-    local pair o n
-    while IFS= read -r pair; do
-        o="${pair%%|*}"; n="${pair#*|}"
-        case "$1" in
-            "$n") printf '%s' "$o"; return 0 ;;
-            "$n"/*) printf '%s' "$o${1#"$n"}"; return 0 ;;
-        esac
-    done < <(rename_path_map)
-    printf '%s' "$1"
-}
-rename_present() { [ -e "$1" ] || [ -L "$1" ]; }
 
-# The map RENAME_PY applies to a file's text: every path, unit and installed
-# file name, longest first. The checkout's path is replaced only as a whole
-# path ("old|new|whole"): /home/pi/dtk.pre-merge, the crossing's previous
-# checkout, keeps its name.
-rename_text_map() {
-    local pair checkout
-    checkout="$(captua_name_old /home/pi/captua)"
-    { names_of path; names_of unit; names_of installed-file; } | while IFS= read -r pair; do
-        if [ "${pair%%|*}" = "$checkout" ]; then
-            printf '%s|whole\n' "$pair"
-        else
-            printf '%s\n' "$pair"
-        fi
-    done
-}
-# RENAME_PY: the phase's file work, each durable.
-#   rename <old> <new>        os.rename on one filesystem, then both
-#                             directories fsynced; refused across two.
-#   samefs <old> <new>        0 when <old> and <new>'s directory share one.
-#   copymap <old> <new>       <new> written with <old>'s text through the
-#                             map on stdin ("old|new" lines), <old>'s mode
-#                             and owner; a directory copied file by file.
-#   install <src> <new> <mode> <checkout> <template>
-#                             <new> written from <src>, with the checkout's
-#                             path in the templates (<template>) replaced by
-#                             <checkout>, root's.
-#   sub <file> <from> <to>    <from> replaced by <to> in <file>, in place,
-#                             through a temporary file: its mode and owner kept.
-#   env check|apply <file>... the DTK_ settings (see rename_settings).
-#   envset <file> <key> <value>  <key>'s value set.
-RENAME_PY='
-import os, re, shutil, stat, sys
-def fsync_dir(p):
-    fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-def write(path, data, mode, uid, gid):
-    tmp = path + ".rename-tmp"
-    if os.path.lexists(tmp):
-        os.unlink(tmp)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
-    try:
-        os.fchmod(fd, mode)
-        try:
-            os.fchown(fd, uid, gid)
-        except PermissionError:
-            pass
-        while data:
-            data = data[os.write(fd, data):]
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.rename(tmp, path)
-    fsync_dir(os.path.dirname(path) or ".")
-def mapped(text, pairs):
-    for old, new, whole in pairs:
-        if whole:
-            text = re.sub(re.escape(old) + r"(?![A-Za-z0-9_.-])", lambda m: new, text)
-        else:
-            text = text.replace(old, new)
-    return text
-def read_pairs():
-    pairs = []
-    for line in sys.stdin.read().splitlines():
-        old, sep, rest = line.partition("|")
-        new, _, flag = rest.partition("|")
-        if sep and old:
-            pairs.append((old, new, flag == "whole"))
-    pairs.sort(key=lambda p: -len(p[0]))
-    return pairs
-op = sys.argv[1]
-if op == "samefs":
-    # Test only: CAPTUA_TEST_OTHER_FS=<path> reads <path> as on another filesystem.
-    if os.environ.get("CAPTUA_TEST_OTHER_FS") and os.environ["CAPTUA_TEST_OTHER_FS"] == sys.argv[2]:
-        sys.exit(1)
-    a = os.lstat(sys.argv[2]).st_dev
-    b = os.stat(os.path.dirname(sys.argv[3])).st_dev
-    sys.exit(0 if a == b else 1)
-elif op == "rename":
-    old, new = sys.argv[2], sys.argv[3]
-    if os.lstat(old).st_dev != os.stat(os.path.dirname(new)).st_dev:
-        sys.exit("%s and %s are on different filesystems" % (old, os.path.dirname(new)))
-    os.rename(old, new)
-    fsync_dir(os.path.dirname(new))
-    if os.path.dirname(old) != os.path.dirname(new):
-        fsync_dir(os.path.dirname(old))
-elif op == "copymap":
-    old, new = sys.argv[2], sys.argv[3]
-    pairs = read_pairs()
-    def one(src, dst):
-        st = os.lstat(src)
-        if stat.S_ISLNK(st.st_mode):
-            target = mapped(os.readlink(src), pairs)
-            if os.path.lexists(dst):
-                os.unlink(dst)
-            os.symlink(target, dst)
-            return
-        with open(src, "rb") as f:
-            data = f.read()
-        try:
-            data = mapped(data.decode("utf-8"), pairs).encode("utf-8")
-        except UnicodeDecodeError:
-            pass
-        write(dst, data, stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid)
-    if os.path.isdir(old) and not os.path.islink(old):
-        st = os.stat(old)
-        os.makedirs(new, exist_ok=True)
-        os.chmod(new, stat.S_IMODE(st.st_mode))
-        for name in sorted(os.listdir(old)):
-            one(os.path.join(old, name), os.path.join(new, mapped(name, pairs)))
-        fsync_dir(new)
-    else:
-        one(old, new)
-elif op == "install":
-    src, new, mode, checkout, template = sys.argv[2], sys.argv[3], int(sys.argv[4], 8), sys.argv[5], sys.argv[6]
-    with open(src, encoding="utf-8") as f:
-        text = f.read().replace(template, checkout)
-    os.makedirs(os.path.dirname(new), exist_ok=True)
-    write(new, text.encode("utf-8"), mode, 0, 0)
-elif op == "sub":
-    path, frm, to = sys.argv[2], sys.argv[3], sys.argv[4]
-    st = os.stat(path)
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
-    if frm in text:
-        write(path, text.replace(frm, to).encode("utf-8"), stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid)
-elif op == "datadir":
-    # Every line that is not a comment and holds the text DATA_DIR must be
-    # one of the accepted forms, character for character; any other is
-    # printed as "<file>, line <n>". A file that cannot be read exits 2.
-    forms = set()
-    for d in (sys.argv[2], sys.argv[3]):
-        for v in (d, d + "/"):
-            for q in ("", chr(39), chr(34)):
-                for key in ("CAPTUA_DATA_DIR", "DTK_DATA_DIR"):
-                    for ex in ("", "export "):
-                        forms.add(ex + key + "=" + q + v + q)
-    for path in sys.argv[4:]:
-        # Skipped only when it is verifiably absent (no such file, or a
-        # parent that is not a directory); any other error from lstat is a
-        # failure. Test only: CAPTUA_TEST_LSTAT_EIO=<path> makes lstat of
-        # <path> raise EIO.
-        try:
-            if os.environ.get("CAPTUA_TEST_LSTAT_EIO") == path:
-                raise OSError(5, "Input/output error", path)
-            os.lstat(path)
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        except OSError as e:
-            sys.stderr.write("%s could not be read (%s)\n" % (path, e.strerror or e.__class__.__name__))
-            sys.exit(2)
-        try:
-            with open(path, encoding="utf-8") as f:
-                text = f.read()
-        except (OSError, UnicodeError) as e:
-            sys.stderr.write("%s could not be read (%s)\n" % (path, e.__class__.__name__))
-            sys.exit(2)
-        for n, line in enumerate(text.split("\n"), 1):
-            if line.lstrip().startswith("#") or "DATA_DIR" not in line:
-                continue
-            if line not in forms:
-                print("%s, line %d" % (path, n))
-elif op == "jsonprefix":
-    # The <key> of <file>, a path, with the directory prefix <old> replaced by <new>
-    # (exactly <old>, or <old>/...); written as the backend writes it, mode
-    # and owner kept.
-    import json
-    path, key, old, new = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
-    st = os.stat(path)
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
-    v = data.get(key)
-    if isinstance(v, str) and (v == old or v.startswith(old + "/")):
-        data[key] = new + v[len(old):]
-        write(path, json.dumps(data, indent=2).encode("utf-8"), stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid)
-elif op in ("env", "envset"):
-    LINE = re.compile(r"^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
-    if op == "envset":
-        path, key, value = sys.argv[2], sys.argv[3], sys.argv[4]
-        st = os.stat(path)
-        out, seen = [], False
-        for line in open(path, encoding="utf-8").read().split("\n"):
-            m = LINE.match(line)
-            if m and m.group(2) == key:
-                line = "%s%s=%s" % (m.group(1), key, value)
-                seen = True
-            out.append(line)
-        if not seen:
-            if out and out[-1] == "":
-                out[-1:] = ["%s=%s" % (key, value), ""]
-            else:
-                out.append("%s=%s" % (key, value))
-        write(path, "\n".join(out).encode("utf-8"), stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid)
-        sys.exit(0)
-    mode, files = sys.argv[2], sys.argv[3:]
-    prefixes = read_pairs()
-    def value_of(v):
-        for old, new, _ in prefixes:
-            v = re.sub(re.escape(old) + r"(?=$|[/\"\x27\s:])", new, v)
-        return v
-    # The value a shell gives the line: the text inside one pair of matching
-    # quotes, or a bare word. Anything else is not read here (None).
-    BARE = re.compile(r"[^\s\x27\"#$\\`;&|<>()]*\Z")
-    def effective(v):
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\x27\"" and v[0] not in v[1:-1] \
-                and (v[0] == "\x27" or not re.search(r"[$`\\]", v[1:-1])):
-            return v[1:-1]
-        if BARE.match(v):
-            return v
-        return None
-    conflicts, todo, plans = [], False, []
-    for path in files:
-        if not os.path.exists(path):
-            continue
-        lines = open(path, encoding="utf-8").read().split("\n")
-        keys = {}
-        for line in lines:
-            m = LINE.match(line)
-            if m:
-                keys.setdefault(m.group(2), effective(value_of(m.group(3))))
-        out = []
-        for line in lines:
-            m = LINE.match(line)
-            if not m:
-                out.append(line)
-                continue
-            lead, key, value = m.groups()
-            new_value = value_of(value)
-            if key.startswith("DTK_"):
-                todo = True
-                new_key = "CAPTUA_" + key[4:]
-                if new_key in keys:
-                    mine = effective(new_value)
-                    if mine is None or keys[new_key] is None or keys[new_key] != mine:
-                        conflicts.append("%s (in %s: %s and %s differ)" % (new_key, path, key, new_key))
-                    continue
-                out.append("%s%s=%s" % (lead, new_key, new_value))
-                continue
-            if new_value != value:
-                todo = True
-            out.append("%s%s=%s" % (lead, key, new_value))
-        plans.append((path, "\n".join(out)))
-    if conflicts:
-        print("; ".join(conflicts))
-        sys.exit(3)
-    if mode == "check":
-        print("todo" if todo else "done")
-        sys.exit(0)
-    for path, text in plans:
-        st = os.stat(path)
-        write(path, text.encode("utf-8"), stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid)
-else:
-    sys.exit("unknown operation " + op)
-'
-rename_py() { python3 -c "$RENAME_PY" "$@"; }
 
-# rename_record_ok: the record is a regular file of this user, mode 0600.
-rename_record_ok() {
-    python3 -c "$CROSS_PY_CHECK"'
-file_ok(sys.argv[1])' "$RENAME_RECORD" 2>/dev/null
-}
-rename_row_state() {
-    local v="RENAME_ROW_$1"
-    printf '%s' "${!v:-pending}"
-}
 # rename_load: the record read into the RENAME_ variables. Without a record,
 # the phase is needed when the unit has any of its old state, data or units.
 rename_load() {
-    local key rest row
+    local row
     RENAME_NEEDED=0; RENAMED=0
     for row in $RENAME_ROWS; do printf -v "RENAME_ROW_$row" '%s' pending; done
     if rename_absent "$RENAME_RECORD"; then
@@ -1044,35 +682,17 @@ rename_load() {
         fi
         return 0
     fi
-    if ! rename_record_ok || [ "$(head -n 1 "$RENAME_RECORD" 2>/dev/null)" != "captua-rename 1" ]; then
-        echo "✗ $RENAME_RECORD, the record of the move to the captua names, is not one"
-        echo "  this script reads (a regular file of this user, mode 0600, whose first"
-        echo "  line is 'captua-rename 1'). Nothing has been changed. See:"
-        echo "      sudo cat $RENAME_RECORD"
+    rename_read || exit 1
+    if rename_back_begun; then
+        local lib co
+        lib=/var/lib/captua; rename_present "$lib" || lib="$(captua_name_old /var/lib/captua)"
+        co=/home/pi/captua; rename_present "$co" || co="$(captua_name_old /home/pi/captua)"
+        echo "✗ A rollback of the move to the captua names is part-way ($RENAME_RECORD has"
+        echo "  reverse rows begun), so this update does not run. Finish the rollback:"
+        echo "      sudo $lib/rollback-update.sh --project-root=$co"
+        echo "  Nothing has been changed."
         exit 1
     fi
-    RENAME_FILES=""
-    while IFS=' ' read -r key rest; do
-        case "$key" in
-            from) RENAME_FROM="$rest" ;;
-            role) RENAME_ROLE="$rest" ;;
-            origin) RENAME_ORIGIN_OLD="$rest" ;;
-            enabled) RENAME_ENABLED="$rest" ;;
-            active) RENAME_ACTIVE="$rest" ;;
-            file) RENAME_FILES="$RENAME_FILES$rest"$'\n' ;;
-            row)
-                case " $RENAME_ROWS " in *" ${rest%% *} "*) ;; *) continue ;; esac
-                printf -v "RENAME_ROW_${rest%% *}" '%s' "${rest#* }" ;;
-            install) RENAME_INSTALL="$rest" ;;
-            dump) RENAME_DUMP="$rest" ;;
-            envkb) RENAME_ENV_KB="$rest" ;;
-            envpth) RENAME_ENV_PTH="$rest" ;;
-            envgphoto2) RENAME_ENV_GPHOTO2="$rest" ;;
-            safedir) RENAME_SAFEDIR="$rest" ;;
-            paths) RENAME_PATHS="$rest" ;;
-            memo) RENAME_MEMO="$rest" ;;
-        esac
-    done < <(tail -n +2 "$RENAME_RECORD")
     for row in $RENAME_ROWS; do
         if [ "$(rename_row_state "$row")" != done ]; then
             RENAME_NEEDED=1
@@ -1094,72 +714,6 @@ rename_load() {
     fi
     if [ "$RENAME_NEEDED" -ne 1 ] && [ "$RENAME_INSTALL" != done ]; then
         RENAMED=1
-    fi
-}
-rename_render() {
-    local row f
-    echo "captua-rename 1"
-    echo "from ${RENAME_FROM:--}"
-    echo "role ${RENAME_ROLE:--}"
-    echo "origin ${RENAME_ORIGIN_OLD:--}"
-    echo "enabled ${RENAME_ENABLED:--}"
-    echo "active ${RENAME_ACTIVE:--}"
-    printf '%s' "$RENAME_FILES" | while IFS= read -r f; do
-        [ -z "$f" ] || echo "file $f"
-    done
-    for row in $RENAME_ROWS; do
-        echo "row $row $(rename_row_state "$row")"
-    done
-    [ -z "$RENAME_INSTALL" ] || echo "install $RENAME_INSTALL"
-    [ -z "$RENAME_DUMP" ] || echo "dump $RENAME_DUMP"
-    [ -z "$RENAME_ENV_KB" ] || echo "envkb $RENAME_ENV_KB"
-    [ -z "$RENAME_ENV_PTH" ] || echo "envpth $RENAME_ENV_PTH"
-    [ -z "$RENAME_ENV_GPHOTO2" ] || echo "envgphoto2 $RENAME_ENV_GPHOTO2"
-    [ -z "$RENAME_SAFEDIR" ] || echo "safedir $RENAME_SAFEDIR"
-    [ -z "$RENAME_PATHS" ] || echo "paths $RENAME_PATHS"
-    [ -z "$RENAME_MEMO" ] || echo "memo $RENAME_MEMO"
-}
-# rename_write: the record as the variables say, durably. Non-zero on
-# failure; every caller stops there.
-rename_write() {
-    if ! state_write 600 "$RENAME_RECORD" "$(rename_render)"$'\n'; then
-        echo "✗ Could not write $RENAME_RECORD, the record of the move to the captua names."
-        return 1
-    fi
-    if rename_past_service; then RENAME_CHANGED=1; fi
-}
-# rename_past_service: a row after the service row has begun. Until then
-# (the service row stops and disables the old units, and starting them again
-# undoes it) a failure goes the way an update that changed nothing goes; from
-# the docker row on, the version before cannot run again without the rows
-# reversed, and a failure is the rename recovery's (renamed_on_exit).
-rename_past_service() {
-    local row
-    for row in $RENAME_ROWS; do
-        [ "$row" != service ] || continue
-        [ "$(rename_row_state "$row")" = pending ] || return 0
-    done
-    [ -n "$RENAME_INSTALL" ]
-}
-rename_set_row() {
-    local was
-    was="$(rename_row_state "$1")"
-    printf -v "RENAME_ROW_$1" '%s' "$2"
-    if ! rename_write; then
-        # Not on record: the run's recovery is decided by what it had written.
-        printf -v "RENAME_ROW_$1" '%s' "$was"
-        return 1
-    fi
-}
-# rename_set_install <step> [dump]: the install's step after the phase.
-rename_set_install() {
-    RENAME_INSTALL="$1"
-    [ -z "${2:-}" ] || RENAME_DUMP="$2"
-    rename_write
-}
-rename_kill_point() {
-    if [ "$RENAME_KILL_AT" = "$1" ]; then
-        kill -KILL $$
     fi
 }
 # rename_refuse <line>...: print the lines and end the run, changing nothing.
@@ -1188,72 +742,15 @@ rename_unclean() {
     exit 1
 }
 
-# ── Detection: each prints done, todo, or "mixed: <why>". ──────────────────
-# rename_pair_state <old> <new> <required> <started>: one name.
-rename_pair_state() {
-    if rename_present "$1" && rename_present "$2"; then
-        if [ "$4" = started ]; then echo todo; else echo "mixed: both $1 and $2 exist"; fi
-    elif rename_present "$1"; then
-        echo todo
-    elif rename_present "$2"; then
-        echo done
-    elif [ "$3" = required ]; then
-        echo "mixed: neither $1 nor $2 exists"
-    else
-        echo done
-    fi
-}
-# rename_pairs_state <started> <required-old>...: the state of every pair on
-# stdin ("old|new"), the worst one.
-rename_pairs_state() {
-    local started="$1" pair st req out=done
-    shift
-    while IFS= read -r pair; do
-        [ -n "$pair" ] || continue
-        req=optional
-        case " $* " in *" ${pair%%|*} "*) req=required ;; esac
-        st="$(rename_pair_state "${pair%%|*}" "${pair#*|}" "$req" "$started")"
-        case "$st" in
-            mixed:*) echo "$st"; return 0 ;;
-            todo) out=todo ;;
-        esac
-    done
-    echo "$out"
-}
-rename_state_pairs() {
-    names_of path | while IFS= read -r pair; do
-        case "${pair%%|*}" in
-            "$(captua_name_old /var/lib/captua)"|"$(captua_name_old /var/log/captua)"|"$(captua_name_old /etc/captua)") printf '%s\n' "$pair" ;;
-        esac
-    done
-}
-rename_boot_pair() {
-    printf '%s|%s\n' "$(captua_name_old /boot/firmware/captua-no-kiosk)" /boot/firmware/captua-no-kiosk
-}
 rename_volatile_paths() {
     local o
     for o in /run/captua-update-page /run/captua-update-page.lock /run/captua-update-page.wanted; do
         captua_name_old "$o"; echo
     done
 }
-rename_unit_pairs() { names_of unit --abs; }
-rename_unit_names() { names_of unit | grep -v '^/'; }
 # The installed files, one line per new name: the helper's files first.
 rename_file_pairs() {
     names_of installed-file --abs | sort -t '|' -k2,2 -u
-}
-rename_helper_new() {
-    case "$1" in
-        /usr/local/bin/captua-system-helper|/etc/sudoers.d/captua-system-helper|/usr/local/share/captua-update-page) return 0 ;;
-    esac
-    return 1
-}
-rename_docker() {
-    # "old-project new-project old-image new-image"
-    local p i
-    p="$(names_of docker | sed -n 's/^name: \([^|]*\)|name: \(.*\)$/\1 \2/p' | head -n 1)"
-    i="$(names_of docker | grep -v '^name: ' | head -n 1)"
-    printf '%s %s %s\n' "$p" "${i%%|*}" "${i#*|}"
 }
 rename_detect() {
     local row="$1" started st old_p new_p old_i new_i oc nc oi ni f o n rc pat
@@ -1520,17 +1017,6 @@ rename_preflight() {
 
 # ── The rows' work. Each is idempotent: it finishes what a run cut off
 # began. ────────────────────────────────────────────────────────────────────
-# rename_unit_enabled <unit>: enabled, disabled, or unknown when the query
-# itself fails (systemctl is-enabled printing no state).
-rename_unit_enabled() {
-    local out rc=0
-    out="$(systemctl is-enabled "$1" 2>/dev/null)" || rc=$?
-    if [ "$rc" -eq 0 ]; then echo enabled; return 0; fi
-    case "$out" in
-        disabled|masked|masked-runtime|not-found|static|indirect|generated|transient|linked|linked-runtime|bad|alias) echo disabled ;;
-        *) echo unknown ;;
-    esac
-}
 # rename_unit_state <unit>: stopped (the unit inactive or failed, with no
 # main PID, and no backend process), running, or unknown when a check itself
 # fails. The wait and the exit report both use it.
@@ -1606,17 +1092,7 @@ rename_do_docker() {
         docker tag "$oi" "$new_i:latest" || { echo "✗ Could not tag $oi as $new_i:latest."; return 1; }
     fi
 }
-rename_do_state() {
-    local pair o n
-    while IFS= read -r pair; do
-        o="${pair%%|*}"; n="${pair#*|}"
-        rename_present "$o" || continue
-        rename_absent "$n" || { echo "✗ Both $o and $n exist."; return 1; }
-        rename_py rename "$o" "$n" || { echo "✗ Could not rename $o to $n."; return 1; }
-        echo "    $o → $n"
-        rename_kill_point state:first
-    done < <(rename_state_pairs)
-}
+rename_do_state() { rename_move_state fwd; }
 rename_do_volatile() {
     local f
     while IFS= read -r f; do
@@ -1627,66 +1103,12 @@ rename_do_volatile() {
 rename_do_settings() {
     rename_path_map | rename_py env apply "$PROJECT_ROOT/.env" /var/lib/captua/offsite.env
 }
-rename_psql() {   # rename_psql <user> <sql>
-    $COMPOSE exec -T db psql -v ON_ERROR_STOP=1 -U "$1" -d "$DATABASE_NAME" -Atc "$2"
-}
-rename_oid10() {   # prints "<user it answered as> <bootstrap role>"
-    local u r
-    for u in "$@"; do
-        [ -n "$u" ] && [ "$u" != - ] || continue
-        if r="$(rename_psql "$u" 'SELECT rolname FROM pg_authid WHERE oid = 10' 2>/dev/null)" && [ -n "$r" ]; then
-            printf '%s %s\n' "$u" "$r"
-            return 0
-        fi
-    done
-    return 1
-}
 rename_do_database() {
-    local old new pair i as role env_user tmp_exists
-    pair="$(names_of db-role | head -n 1)"
-    new="${pair#*|}"
-    old="${RENAME_ROLE:-}"
-    [ -n "$old" ] && [ "$old" != - ] || old="${pair%%|*}"
-    # As this run read it from .env (sourced, above), not as the file spells it.
-    env_user="$DATABASE_USER"
+    local old new
+    read -r old new < <(rename_roles)
     echo "    Starting the database under the new compose project..."
-    $COMPOSE up -d db
-    for i in $(seq 1 30); do
-        $COMPOSE exec -T db pg_isready -d "$DATABASE_NAME" >/dev/null 2>&1 && break
-        if [ "$i" -eq 30 ]; then echo "✗ The database did not become ready after 60s."; return 1; fi
-        sleep 2
-    done
-    if ! read -r as role < <(rename_oid10 "$env_user" "$old" "$new" "$RENAME_TMP_ROLE"); then
-        echo "✗ Could not connect to the database as $env_user, $old, $new or $RENAME_TMP_ROLE."
-        return 1
-    fi
-    if [ "$role" = "$old" ] && [ "$old" != "$new" ]; then
-        if [ "$env_user" != "$old" ]; then
-            echo "✗ The database's bootstrap role is $old, and .env names $env_user."
-            return 1
-        fi
-        tmp_exists="$(rename_psql "$as" "SELECT 1 FROM pg_roles WHERE rolname = '$RENAME_TMP_ROLE'")" || return 1
-        if [ "$tmp_exists" != 1 ]; then
-            rename_psql "$as" "CREATE ROLE $RENAME_TMP_ROLE WITH SUPERUSER LOGIN" >/dev/null || return 1
-        fi
-        rename_kill_point role:created
-        rename_psql "$RENAME_TMP_ROLE" "ALTER ROLE \"$old\" RENAME TO \"$new\"" >/dev/null || return 1
-        rename_kill_point role:renamed
-        read -r as role < <(rename_oid10 "$new" "$RENAME_TMP_ROLE") || return 1
-    fi
-    if [ "$role" != "$new" ]; then
-        echo "✗ The database's bootstrap role is $role, neither $old nor $new."
-        return 1
-    fi
-    tmp_exists="$(rename_psql "$new" "SELECT 1 FROM pg_roles WHERE rolname = '$RENAME_TMP_ROLE'")" || return 1
-    if [ "$tmp_exists" = 1 ]; then
-        rename_psql "$new" "DROP ROLE $RENAME_TMP_ROLE" >/dev/null || return 1
-    fi
-    if [ "$env_user" != "$new" ]; then
-        rename_py envset "$PROJECT_ROOT/.env" DATABASE_USER "$new" || return 1
-    fi
-    DATABASE_USER="$new"
-    echo "    role $old → $new"
+    rename_db_up || return 1
+    rename_role_move "$old" "$new"
 }
 # rename_unit_source <new path>: the file in this checkout a unit is
 # installed from; empty for one copied from its old file.
@@ -1776,9 +1198,6 @@ rename_do_boot() {
     rename_present "$o" || return 0
     rename_py rename "$o" /boot/firmware/captua-no-kiosk
 }
-rename_origin_is_old() {
-    printf '%s\n' "$1" | grep -Eqx '(https://github\.com/|git@github\.com:|ssh://git@github\.com/)UCSB-AMPLab/digitization-toolkit-software(\.git)?/?'
-}
 rename_do_origin() {
     local url
     # As configured: get-url would apply an insteadOf rewrite (NEH-217).
@@ -1815,10 +1234,6 @@ rename_do_finish() {
     esac
 }
 
-# rename_checkout_pair: "<old> <new>", the checkout's two paths.
-rename_checkout_pair() {
-    printf '%s %s\n' "$(captua_name_old /home/pi/captua)" /home/pi/captua
-}
 # rename_run_dir: the scripts directory of the checkout as it is now, for the
 # command a stop message gives.
 rename_run_dir() {
@@ -1830,60 +1245,10 @@ rename_run_dir() {
         printf '%s' "$SCRIPT_DIR"
     fi
 }
-# rename_disk_check: the environment's install at its peak holds a new
-# environment beside the package cache, which may have to be filled again:
-# twice the environment as it is, and the 2 GB a unit keeps free.
-rename_disk_check() {
-    local env_kb need_kb avail_kb
-    # The environment's size as recorded before the row removed it; before
-    # that, as it is now; with neither, 1 GB. A partial environment that a
-    # cut install left is no measure of the next.
-    env_kb="$RENAME_ENV_KB"
-    if [ -z "$env_kb" ] && [ "$(rename_row_state environment)" = pending ]; then
-        env_kb="$(du -sk "$PROJECT_ROOT/backend/.pixi/envs" 2>/dev/null | cut -f1)"
-    fi
-    [ -n "$env_kb" ] || env_kb=1048576
-    need_kb=$(( env_kb * 2 + 2097152 ))
-    avail_kb="${CAPTUA_TEST_DF_AVAIL_KB:-$(df -Pk "$PROJECT_ROOT" 2>/dev/null | awk 'NR == 2 { print $4 }')}"
-    if [ -z "$avail_kb" ]; then
-        rename_refuse "✗ Could not read the free space on $PROJECT_ROOT's filesystem (df)."
-    fi
-    if [ "$avail_kb" -lt "$need_kb" ]; then
-        rename_refuse "✗ Installing the backend's environment again needs about $((need_kb / 1024)) MB free on" \
-            "  $PROJECT_ROOT's filesystem (twice the environment, and the 2 GB reserve);" \
-            "  $((avail_kb / 1024)) MB are free. Free some space, then run this again."
-    fi
-}
 # The checkout row: one rename on one filesystem, then git's safe.directory
 # entries naming /home/pi/dtk (root's and the checkout owner's global
 # configuration). The run then goes on from the new path (rename_reexec).
 RENAME_MOVED=0
-# rename_safe_has <path> <run-as...>: the global configuration of that user
-# trusts <path>.
-rename_safe_has() {
-    local path="$1" v
-    shift
-    while IFS= read -r v; do
-        [ "$v" != "$path" ] || return 0
-    done < <("$@" git config --global --get-all safe.directory 2>/dev/null)
-    return 1
-}
-# rename_safe_directory <held> <old> <new> <run-as...>: in that user's
-# global configuration, the new path trusted where the record says the old
-# one was (<held> 1), then the old entry removed. Added before removed, and
-# the record taken before either, so a cut at any point is finished by the
-# next run.
-rename_safe_directory() {
-    local held="$1" old="$2" new="$3"
-    shift 3
-    if [ "$held" = 1 ] && ! rename_safe_has "$new" "$@"; then
-        "$@" git config --global --add safe.directory "$new" || return 1
-    fi
-    rename_kill_point safe:between
-    if rename_safe_has "$old" "$@"; then
-        "$@" git config --global --unset-all safe.directory "^$(printf '%s' "$old" | sed 's/[][\.*^$/]/\\&/g')\$" || return 1
-    fi
-}
 rename_do_checkout() {
     local o n
     read -r o n < <(rename_checkout_pair)
@@ -2004,117 +1369,6 @@ rename_reexec_accept() {
     unset CAPTUA_RENAME_REEXEC CAPTUA_RENAME_REEXEC_PID
 }
 
-# rename_sql_quote <text>: <text> as an SQL string literal.
-rename_sql_quote() {
-    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"
-}
-# rename_paths_sql update|count <old prefix> <new prefix> <table>...: the
-# paths row's SQL, for the tables the unit's schema has (record_images,
-# colour_card_shots). A value matches only when it begins with exactly <old
-# prefix>, compared as text with left(), never LIKE, whose % and _ are
-# wildcards; NULL never matches. update replaces that prefix, one statement
-# per column, in one transaction, printing "<table>.<column>=<rows>" for
-# each; run twice, the second run changes nothing. count prints the number
-# of values that begin with <old prefix>, in every column together. overflow
-# prints "<table>.<column>=<rows>" for the values that begin with <old
-# prefix> and would pass their column's length limit once rewritten.
-rename_paths_sql() {
-    local mode="$1" from="$2" to="$3" old new t c cols
-    old="$(rename_sql_quote "$from")"; new="$(rename_sql_quote "$to")"
-    shift 3
-    echo "-- captua-rename paths $mode"
-    [ "$mode" != update ] || echo "BEGIN;"
-    [ "$mode" != count ] || printf 'SELECT 0'
-    for t in "$@"; do
-        case "$t" in
-            record_images) cols="file_path thumbnail_path" ;;
-            colour_card_shots) cols="file_path preview_path" ;;
-            *) continue ;;
-        esac
-        for c in $cols; do
-            if [ "$mode" = update ]; then
-                echo "-- column $t $c $from $to"
-                echo "WITH c AS (UPDATE $t SET $c = $new || substr($c, length($old) + 1) WHERE left($c, length($old)) = $old RETURNING 1) SELECT '$t.$c=' || count(*) FROM c;"
-            elif [ "$mode" = overflow ]; then
-                echo "-- column $t $c $from $to"
-                echo "SELECT '$t.$c=' || count(*) FROM $t WHERE left($c, length($old)) = $old AND length($c) - length($old) + length($new) > coalesce((SELECT character_maximum_length FROM information_schema.columns WHERE table_schema = 'public' AND table_name = '$t' AND column_name = '$c'), 2147483647);"
-            else
-                printf ' + (SELECT count(*) FROM %s WHERE left(%s, length(%s)) = %s)' "$t" "$c" "$old" "$old"
-            fi
-        done
-    done
-    case "$mode" in
-        update) echo "COMMIT;" ;;
-        count) echo ";" ;;
-    esac
-}
-# rename_db_psql old|new: psql in the database container, SQL on stdin. old:
-# the container of the old compose project, as the role this run read from
-# .env; new: the captua project's, as DATABASE_USER.
-# rename_old_db: the running container of the old project's db, from the
-# listing alone, before any query: printed when there is one; status 3 when
-# the listing answered and lists none, 4 when the listing failed.
-rename_old_db() {
-    local cid old_p
-    read -r old_p _ < <(rename_docker)
-    cid="$(docker ps -q --filter "label=com.docker.compose.project=$old_p" --filter "label=com.docker.compose.service=db" 2>/dev/null)" || return 4
-    cid="${cid%%$'\n'*}"
-    [ -n "$cid" ] || return 3
-    printf '%s' "$cid"
-}
-# rename_db_psql old|new: SQL on stdin, through psql, as rename_old_db or the
-# captua project's db; old uses RENAME_OLD_DB, which the caller has listed.
-# Any non-zero status is psql's (or docker exec's) and is a failure.
-RENAME_OLD_DB=""
-rename_db_psql() {
-    if [ "$1" = old ]; then
-        [ -n "$RENAME_OLD_DB" ] || return 2
-        docker exec -i "$RENAME_OLD_DB" psql -v ON_ERROR_STOP=1 -qAt -U "$DATABASE_USER" -d "$DATABASE_NAME"
-    else
-        $COMPOSE exec -T db psql -v ON_ERROR_STOP=1 -qAt -U "$DATABASE_USER" -d "$DATABASE_NAME"
-    fi
-}
-# rename_paths_tables old|new: the tables of the paths row that the schema has.
-rename_paths_tables() {
-    local out
-    out="$(echo "SELECT to_regclass('public.record_images') IS NOT NULL, to_regclass('public.colour_card_shots') IS NOT NULL;" \
-        | rename_db_psql "$1")" || return $?
-    case "$out" in t\|*) printf 'record_images ' ;; esac
-    case "$out" in *\|t) printf 'colour_card_shots' ;; esac
-    echo
-}
-# rename_checkout_paths_count before|row: the stored values under the old
-# checkout path. before: from the old stack's database, when it runs (exit 3
-# when it does not); row: from the captua project's.
-rename_checkout_paths_count() {
-    local side=old tables rc
-    [ "$1" = before ] || side=new
-    if [ "$side" = old ]; then
-        [ "$(rename_row_state database)" != done ] || return 3
-        rc=0; RENAME_OLD_DB="$(rename_old_db)" || rc=$?
-        [ "$rc" -eq 0 ] || return "$rc"
-    fi
-    tables="$(rename_paths_tables "$side")" || return 5
-    # shellcheck disable=SC2086
-    rename_paths_sql count "$(captua_name_old /home/pi/captua)/" /home/pi/captua/ $tables | rename_db_psql "$side" || return 5
-}
-# rename_paths_overflow before|row: "<table>.<column>: <rows>" for each
-# column holding values that would not fit once rewritten; exit statuses as
-# rename_checkout_paths_count: 3 the database row done or no old database
-# running (from the listing), 4 the listing failed, 5 a query failed.
-rename_paths_overflow() {
-    local side=old tables out rc
-    [ "$1" = before ] || side=new
-    if [ "$side" = old ]; then
-        [ "$(rename_row_state database)" != done ] || return 3
-        rc=0; RENAME_OLD_DB="$(rename_old_db)" || rc=$?
-        [ "$rc" -eq 0 ] || return "$rc"
-    fi
-    tables="$(rename_paths_tables "$side")" || return 5
-    # shellcheck disable=SC2086
-    out="$(rename_paths_sql overflow "$(captua_name_old /var/lib/captua)/" /var/lib/captua/ $tables | rename_db_psql "$side")" || return 5
-    printf '%s\n' "$out" | awk -F= '$2 != "" && $2 != 0 { print $1 ": " $2 }'
-}
 # rename_data_dirs: the data directory, under both names. The phase moves
 # only the standard one: rename_preflight refuses a DATA_DIR set to any
 # other (rename_data_dir_refusals).
@@ -2200,62 +1454,7 @@ rename_journal_help() {
             echo "It keeps the sidecar list while a sidecar still cannot follow its master; its log names it." ;;
     esac
 }
-rename_do_paths() {
-    local tables pairs out c old new f
-    old="$(captua_name_old /var/lib/captua)/"; new=/var/lib/captua/
-    tables="$(rename_paths_tables new)" || { echo "✗ Could not read the database's tables."; return 1; }
-    c="$(rename_checkout_paths_count row)" || { echo "✗ Could not count the stored paths under the old checkout."; return 1; }
-    if [ "$c" != 0 ]; then
-        echo "✗ $c stored image path(s) begin with $(captua_name_old /home/pi/captua)/, which this update does"
-        echo "  not rewrite. Find out where those files are before going on."
-        return 1
-    fi
-    c="$(rename_paths_overflow row)" || { echo "✗ Could not check the stored paths' lengths."; return 1; }
-    if [ -n "$c" ]; then
-        echo "✗ Stored image paths would pass their column's length once rewritten:"
-        printf '%s\n' "$c" | sed 's/^/      /'
-        echo "  Shorten those paths (rename the project or volume) before going on."
-        return 1
-    fi
-    # The counts, before the transaction, once: a run cut after the commit
-    # finds nothing to change and keeps them.
-    if [ -z "$RENAME_PATHS" ]; then
-        pairs=""
-        for c in record_images.file_path record_images.thumbnail_path colour_card_shots.file_path colour_card_shots.preview_path; do
-            case " $tables " in
-                *" ${c%%.*} "*)
-                    out="$(printf 'SELECT count(*) FROM %s WHERE left(%s, length(%s)) = %s;\n' "${c%%.*}" "${c#*.}" "$(rename_sql_quote "$old")" "$(rename_sql_quote "$old")" \
-                        | rename_db_psql new)" || { echo "✗ Could not count the stored paths in $c."; return 1; }
-                    pairs="$pairs${pairs:+,}$c=$out" ;;
-                *) pairs="$pairs${pairs:+,}$c=skipped" ;;
-            esac
-        done
-        RENAME_PATHS="$pairs"
-        rename_write || return 1
-    fi
-    rename_kill_point paths:before
-    # shellcheck disable=SC2086
-    out="$(rename_paths_sql update "$old" "$new" $tables | rename_db_psql new)" \
-        || { echo "✗ The transaction that rewrites the stored paths failed; nothing in it was changed."; return 1; }
-    printf '%s\n' "$out" | sed 's/^/    /'
-    f=/var/lib/captua/storage-override.json
-    if rename_present "$f"; then
-        rename_py jsonprefix "$f" projects_root "${old%/}" "${new%/}" \
-            || { echo "✗ Could not rewrite $f."; return 1; }
-    fi
-    # The backend's memo of captures found in no manifest holds each
-    # manifest's absolute path in its fingerprint (app/core/volume_layout.py,
-    # _manifest_fingerprint), which no longer matches once the paths move; the
-    # backend searches every manifest again when the memo is absent. One that
-    # names the old directory is removed, and the record says so.
-    f=/var/lib/captua/volume-layout.missing-records
-    if rename_present "$f" && grep -qF "$old" "$f" 2>/dev/null; then
-        state_remove "$f" || { echo "✗ Could not remove $f."; return 1; }
-        RENAME_MEMO=removed
-        rename_write || return 1
-        echo "    $f removed (it named manifests under $old)"
-    fi
-}
+rename_do_paths() { rename_paths_move fwd; }
 
 # rename_phase: the phase, from the first row not done.
 rename_phase() {
@@ -3787,7 +2986,9 @@ restore_database() {
 # to name a script the restore cannot have replaced. Same path and same
 # tmp-and-rename as rollback-update.sh's own copy.
 keep_rollback_copy() {
-    if cp "$SCRIPT_DIR/rollback-update.sh" "$ROLLBACK_SCRIPT_COPY.tmp" 2>/dev/null \
+    # The copy sources the two scripts beside it.
+    if cp "$SCRIPT_DIR/captua-names.sh" "$SCRIPT_DIR/captua-rename.sh" "$(dirname "$ROLLBACK_SCRIPT_COPY")/" 2>/dev/null \
+            && cp "$SCRIPT_DIR/rollback-update.sh" "$ROLLBACK_SCRIPT_COPY.tmp" 2>/dev/null \
             && chmod 755 "$ROLLBACK_SCRIPT_COPY.tmp" 2>/dev/null \
             && mv -f "$ROLLBACK_SCRIPT_COPY.tmp" "$ROLLBACK_SCRIPT_COPY" 2>/dev/null; then
         ROLLBACK_CMD="sudo $ROLLBACK_SCRIPT_COPY --project-root=$PROJECT_ROOT --yes $RESTORE_DUMP"

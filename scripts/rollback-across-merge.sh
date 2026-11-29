@@ -188,6 +188,35 @@ take_update_lock() {
 }
 # ---- end of the verbatim copy ----
 take_update_lock
+# And the lock of the scripts that carry the captua names, on descriptor 8,
+# unless it is the file descriptor 9 holds.
+CAPTUA_LOCK_FILE="/run/captua-update.lock"
+if command -v flock >/dev/null 2>&1 \
+        && ! python3 -c 'import os, sys
+try:
+    a, b = os.fstat(9), os.stat(sys.argv[1])
+    sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 1)
+except OSError:
+    sys.exit(1)' "$CAPTUA_LOCK_FILE" 2>/dev/null; then
+    if ! exec 8<>"$CAPTUA_LOCK_FILE"; then
+        echo "✗ Could not open $CAPTUA_LOCK_FILE."
+        exit 1
+    fi
+    if ! flock -n 8; then
+        echo "✗ Another update or rollback is running (pid $(head -n 1 "$CAPTUA_LOCK_FILE" 2>/dev/null | tr -dc '0-9')). This one"
+        echo "  will not run alongside it; wait for it to finish, then run this again."
+        exit 1
+    fi
+fi
+# A unit that took 0.3.3's move to the captua names goes back through
+# rollback-update.sh, which also reverses the move; this script knows only
+# the old names.
+if [ -e /var/lib/captua-rename ] || [ -L /var/lib/captua-rename ]; then
+    echo "✗ This unit carries the captua names (/var/lib/captua-rename): roll 0.3.3 back first,"
+    echo "  with rollback-update.sh, which also moves the unit back to the dtk names."
+    echo "  Nothing has been changed."
+    exit 1
+fi
 
 # Who runs what, as update.sh resolves it, for the checkout at
 # PROJECT_ROOT (set_project_root).
