@@ -165,11 +165,12 @@ esac
 # environment:removed between the removal of the pixi environment and its
 # install, environment:installed between the install and what the backend
 # needs beyond the lockfile, and safe:between between the two halves of a
-# safe.directory replacement. CAPTUA_TEST_DF_AVAIL_KB stands in for the free
+# safe.directory replacement, paths:before between the paths row's record of
+# its counts and its transaction. CAPTUA_TEST_DF_AVAIL_KB stands in for the free
 # space df reports.
 RENAME_KILL_AT="${CAPTUA_RENAME_KILL_AT:-}"
 case "$RENAME_KILL_AT" in
-    ""|rename:service|rename:docker|rename:state|rename:volatile|rename:settings|rename:database|rename:systemd|rename:files|rename:kiosk|rename:boot|rename:origin|rename:finish|rename:checkout|rename:environment|environment:removed|environment:installed|safe:between|role:created|role:renamed|state:first|finish:between) ;;
+    ""|rename:service|rename:docker|rename:state|rename:volatile|rename:settings|rename:database|rename:systemd|rename:files|rename:kiosk|rename:boot|rename:origin|rename:finish|rename:checkout|rename:environment|rename:paths|paths:before|environment:removed|environment:installed|safe:between|role:created|role:renamed|state:first|finish:between) ;;
     *) echo "✗ CAPTUA_RENAME_KILL_AT='$RENAME_KILL_AT' is not a point this script knows (test only)."
        exit 2 ;;
 esac
@@ -605,6 +606,11 @@ state_publish() {
 #                        Tag is a plain linux_ tag), the lock's wheel, or none
 #   safedir root=0|1,owner=0|1
 #                        which git configurations trusted the old checkout
+#   paths <table>.<column>=<count>|skipped,...
+#                        the stored paths the paths row rewrites, counted
+#                        before its transaction (skipped: no such table)
+#   memo removed         the paths row removed the backend's missing-records
+#                        memo, which named manifests under the old directory
 # The first write happens before the phase changes anything; every row is
 # marked started before its work and done after it, so a power cut or a
 # failure resumes at the first row not done, and a rollback reads which rows
@@ -642,6 +648,13 @@ state_publish() {
 #   database  the bootstrap role renamed by ALTER ROLE through a temporary
 #             superuser, with the database under the captua project on its
 #             bind mount, then DATABASE_USER in .env.
+#   paths     the stored paths: in one transaction, as the new role, the
+#             prefix /var/lib/dtk/ replaced by /var/lib/captua/ in
+#             record_images.file_path and .thumbnail_path and
+#             colour_card_shots.file_path and .preview_path (a table the
+#             unit's schema lacks is skipped), then storage-override.json's
+#             projects_root. After database: the role is renamed and the
+#             database runs under the captua project on its new bind mount.
 #   systemd   the units and dtk.service.d installed under their captua
 #             names from this checkout, the old ones disabled and removed.
 #   files     the installed files: the helper, its sudoers file and the
@@ -665,7 +678,7 @@ state_publish() {
 RENAME_RECORD="/var/lib/captua-rename"
 # The checkout's path as the unit templates in scripts/ spell it.
 RENAME_TEMPLATE_CHECKOUT="/home/pi/captua"
-RENAME_ROWS="service docker checkout environment state volatile settings database systemd files kiosk boot origin finish"
+RENAME_ROWS="service docker checkout environment state volatile settings database paths systemd files kiosk boot origin finish"
 RENAME_ORIGIN="https://github.com/UCSB-AMPLab/captua.git"
 RENAME_TMP_ROLE="captua_rename_tmp"
 RENAME_PROFILE="$CAPTUA_USER_HOME/.bash_profile"
@@ -699,6 +712,8 @@ RENAME_ENV_KB=""
 RENAME_ENV_PTH=""
 RENAME_ENV_GPHOTO2=""
 RENAME_SAFEDIR=""
+RENAME_PATHS=""
+RENAME_MEMO=""
 
 # names_of <kind>: "<old>|<new>" for each name of that kind; absolute paths
 # only with --abs.
@@ -874,6 +889,55 @@ elif op == "sub":
         text = f.read()
     if frm in text:
         write(path, text.replace(frm, to).encode("utf-8"), stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid)
+elif op == "datadir":
+    # Every line that is not a comment and holds the text DATA_DIR must be
+    # one of the accepted forms, character for character; any other is
+    # printed as "<file>, line <n>". A file that cannot be read exits 2.
+    forms = set()
+    for d in (sys.argv[2], sys.argv[3]):
+        for v in (d, d + "/"):
+            for q in ("", chr(39), chr(34)):
+                for key in ("CAPTUA_DATA_DIR", "DTK_DATA_DIR"):
+                    for ex in ("", "export "):
+                        forms.add(ex + key + "=" + q + v + q)
+    for path in sys.argv[4:]:
+        # Skipped only when it is verifiably absent (no such file, or a
+        # parent that is not a directory); any other error from lstat is a
+        # failure. Test only: CAPTUA_TEST_LSTAT_EIO=<path> makes lstat of
+        # <path> raise EIO.
+        try:
+            if os.environ.get("CAPTUA_TEST_LSTAT_EIO") == path:
+                raise OSError(5, "Input/output error", path)
+            os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            sys.stderr.write("%s could not be read (%s)\n" % (path, e.strerror or e.__class__.__name__))
+            sys.exit(2)
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except (OSError, UnicodeError) as e:
+            sys.stderr.write("%s could not be read (%s)\n" % (path, e.__class__.__name__))
+            sys.exit(2)
+        for n, line in enumerate(text.split("\n"), 1):
+            if line.lstrip().startswith("#") or "DATA_DIR" not in line:
+                continue
+            if line not in forms:
+                print("%s, line %d" % (path, n))
+elif op == "jsonprefix":
+    # The <key> of <file>, a path, with the directory prefix <old> replaced by <new>
+    # (exactly <old>, or <old>/...); written as the backend writes it, mode
+    # and owner kept.
+    import json
+    path, key, old, new = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+    st = os.stat(path)
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    v = data.get(key)
+    if isinstance(v, str) and (v == old or v.startswith(old + "/")):
+        data[key] = new + v[len(old):]
+        write(path, json.dumps(data, indent=2).encode("utf-8"), stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid)
 elif op in ("env", "envset"):
     LINE = re.compile(r"^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
     if op == "envset":
@@ -1005,6 +1069,8 @@ rename_load() {
             envpth) RENAME_ENV_PTH="$rest" ;;
             envgphoto2) RENAME_ENV_GPHOTO2="$rest" ;;
             safedir) RENAME_SAFEDIR="$rest" ;;
+            paths) RENAME_PATHS="$rest" ;;
+            memo) RENAME_MEMO="$rest" ;;
         esac
     done < <(tail -n +2 "$RENAME_RECORD")
     for row in $RENAME_ROWS; do
@@ -1012,13 +1078,19 @@ rename_load() {
             RENAME_NEEDED=1
         fi
     done
-    # An unfinished record: the phase or its install has begun, and a failure
-    # from here is the rename recovery's, before this run writes anything.
-    SERVING_UNIT=captua
     # Every row done, and no install line yet: the phase ends by writing it.
     [ -n "$RENAME_INSTALL" ] || RENAME_NEEDED=1
-    if [ "$RENAME_NEEDED" -eq 1 ] || [ "$RENAME_INSTALL" != done ]; then
-        RENAME_BEGUN=1
+    # A record past its service row: a failure from here is the rename
+    # recovery's, before this run writes anything. A record no further than
+    # its service row leaves the previous version the one to run.
+    if rename_past_service; then
+        SERVING_UNIT=captua
+        if [ "$RENAME_NEEDED" -eq 1 ] || [ "$RENAME_INSTALL" != done ]; then
+            RENAME_BEGUN=1
+        fi
+    else
+        SERVING_UNIT="$(captua_name_old captua.service)"
+        SERVING_UNIT="${SERVING_UNIT%.service}"
     fi
     if [ "$RENAME_NEEDED" -ne 1 ] && [ "$RENAME_INSTALL" != done ]; then
         RENAMED=1
@@ -1044,6 +1116,8 @@ rename_render() {
     [ -z "$RENAME_ENV_PTH" ] || echo "envpth $RENAME_ENV_PTH"
     [ -z "$RENAME_ENV_GPHOTO2" ] || echo "envgphoto2 $RENAME_ENV_GPHOTO2"
     [ -z "$RENAME_SAFEDIR" ] || echo "safedir $RENAME_SAFEDIR"
+    [ -z "$RENAME_PATHS" ] || echo "paths $RENAME_PATHS"
+    [ -z "$RENAME_MEMO" ] || echo "memo $RENAME_MEMO"
 }
 # rename_write: the record as the variables say, durably. Non-zero on
 # failure; every caller stops there.
@@ -1052,11 +1126,30 @@ rename_write() {
         echo "✗ Could not write $RENAME_RECORD, the record of the move to the captua names."
         return 1
     fi
-    RENAME_CHANGED=1
+    if rename_past_service; then RENAME_CHANGED=1; fi
+}
+# rename_past_service: a row after the service row has begun. Until then
+# (the service row stops and disables the old units, and starting them again
+# undoes it) a failure goes the way an update that changed nothing goes; from
+# the docker row on, the version before cannot run again without the rows
+# reversed, and a failure is the rename recovery's (renamed_on_exit).
+rename_past_service() {
+    local row
+    for row in $RENAME_ROWS; do
+        [ "$row" != service ] || continue
+        [ "$(rename_row_state "$row")" = pending ] || return 0
+    done
+    [ -n "$RENAME_INSTALL" ]
 }
 rename_set_row() {
+    local was
+    was="$(rename_row_state "$1")"
     printf -v "RENAME_ROW_$1" '%s' "$2"
-    rename_write
+    if ! rename_write; then
+        # Not on record: the run's recovery is decided by what it had written.
+        printf -v "RENAME_ROW_$1" '%s' "$was"
+        return 1
+    fi
 }
 # rename_set_install <step> [dump]: the install's step after the phase.
 rename_set_install() {
@@ -1163,10 +1256,10 @@ rename_docker() {
     printf '%s %s %s\n' "$p" "${i%%|*}" "${i#*|}"
 }
 rename_detect() {
-    local row="$1" started st old_p new_p old_i new_i oc nc oi ni f o n
+    local row="$1" started st old_p new_p old_i new_i oc nc oi ni f o n rc pat
     started="$(rename_row_state "$row")"
     case "$row" in
-        service|finish|database|environment) echo todo ;;
+        service|finish|database|environment|paths) echo todo ;;
         checkout)
             read -r o n < <(rename_checkout_pair)
             if [ -L "$o" ]; then
@@ -1206,9 +1299,12 @@ rename_detect() {
             done < <(rename_volatile_paths)
             echo "$st" ;;
         settings)
-            if ! st="$(rename_path_map | rename_py env check "$PROJECT_ROOT/.env" \
-                    "$(captua_name_old /var/lib/captua)/offsite.env" /var/lib/captua/offsite.env 2>&1)"; then
+            rc=0; st="$(rename_path_map | rename_py env check "$PROJECT_ROOT/.env" \
+                    "$(captua_name_old /var/lib/captua)/offsite.env" /var/lib/captua/offsite.env 2>&1)" || rc=$?
+            if [ "$rc" -eq 3 ]; then
                 echo "mixed: a setting is under both its DTK_ and its CAPTUA_ name, with different values: $st"
+            elif [ "$rc" -ne 0 ]; then
+                echo "mixed: the settings files could not be read ($(printf '%s' "$st" | tail -n 1))"
             else
                 echo "$st"
             fi ;;
@@ -1216,11 +1312,17 @@ rename_detect() {
         files) rename_file_pairs | rename_pairs_state "$started" ;;
         kiosk)
             st=done
-            if grep -qF "$(captua_name_old /boot/firmware/captua-no-kiosk)" "$RENAME_PROFILE" 2>/dev/null \
-                    || grep -qF "$(captua_name_old /home/pi/captua)/" "$RENAME_PROFILE" 2>/dev/null \
-                    || grep -qF "$(captua_name_old /usr/local/sbin/captua-thd-sync)" "$RENAME_THD_DROPIN" 2>/dev/null; then
-                st=todo
-            fi
+            for f in "$RENAME_PROFILE|$(captua_name_old /boot/firmware/captua-no-kiosk)" \
+                    "$RENAME_PROFILE|$(captua_name_old /home/pi/captua)/" \
+                    "$RENAME_THD_DROPIN|$(captua_name_old /usr/local/sbin/captua-thd-sync)"; do
+                rename_present "${f%%|*}" || continue
+                rc=0; grep -qF -- "${f#*|}" "${f%%|*}" 2>/dev/null || rc=$?
+                case "$rc" in
+                    0) st=todo ;;
+                    1) ;;
+                    *) echo "mixed: ${f%%|*} could not be read"; return 0 ;;
+                esac
+            done
             echo "$st" ;;
         boot) rename_boot_pair | rename_pairs_state "$started" ;;
         origin) echo todo ;;
@@ -1286,6 +1388,31 @@ rename_preflight() {
                 "  Resolve it with the rollback that record names, then run this again."
         fi
     done
+    # The phase moves the standard data directory only. A DATA_DIR set to
+    # another, under either key, in .env or in offsite.env (which the backend
+    # reads too, and above .env), refuses; the message names the file and
+    # the key.
+    rc=0; f="$(rename_data_dir_refusals 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        rename_refuse "✗ The data directory's setting cannot be checked: ${f:-the check failed}." \
+            "  The move to the captua names does not go on without it."
+    fi
+    if [ -n "$f" ]; then
+        rename_refuse "✗ A line that names DATA_DIR is not one the move to the captua names accepts:" \
+            "$(printf '%s\n' "$f" | sed 's/^/      /')" \
+            "  It moves only the standard data directory. The accepted lines are, exactly:" \
+            "      [export ]CAPTUA_DATA_DIR=$(captua_name_old /var/lib/captua)  (or DTK_DATA_DIR, or /var/lib/captua," \
+            "      with or without one trailing slash, and in one pair of quotes or none)" \
+            "  Change or remove the line, then run this again."
+    fi
+    # A journal of an operation the backend has not finished holds absolute
+    # paths under the data directory's old name. Refused here, while the
+    # backend may still run, and again once it is stopped (rename_phase,
+    # after the service row): the stop can interrupt an operation.
+    if f="$(rename_journal_found)"; then
+        RENAME_JOURNAL="$f"
+        rename_refuse "$(rename_journal_lines "$f")"
+    fi
     # The role the database row renames, as this run read DATABASE_USER from
     # .env: the old role or the new one, a plain role name.
     if [ "$(rename_row_state database)" != done ]; then
@@ -1295,6 +1422,44 @@ rename_preflight() {
             rename_refuse "✗ DATABASE_USER in $PROJECT_ROOT/.env is '$DATABASE_USER'; the move to the" \
                 "  captua names renames the role ${pair%%|*} to ${pair#*|} and knows no other." \
                 "  Find out which role this unit's database uses before going on."
+        fi
+    fi
+    # Stored paths under the checkout's old path are not rewritten; none is
+    # expected, and any refuses. Counted here when the database answers (the
+    # old stack running), otherwise by the paths row before its transaction.
+    # So are values that would not fit their column once rewritten (the new
+    # prefix is three characters longer). Deferred to the paths row only
+    # when no container of the old database runs; a listing or a query that
+    # fails refuses.
+    if [ "$(rename_row_state paths)" != done ]; then
+        rc=0; changed="$(rename_checkout_paths_count before 2>&1)" || rc=$?
+        [ "$rc" -ne 3 ] || changed=""
+        case "$rc" in
+            0) ;;
+            3) changed=0 ;;
+            4) rename_refuse "✗ Could not list the containers (docker ps failed), so the stored paths" \
+                   "  cannot be counted before the move to the captua names." ;;
+            *) rename_refuse "✗ Could not count the stored paths in the database before the move to the" \
+                   "  captua names: ${changed:-the query failed}." ;;
+        esac
+        if [ -n "$changed" ] && [ "$changed" != 0 ]; then
+            rename_refuse "✗ $changed stored image path(s) in the database begin with the checkout's path," \
+                "  $(captua_name_old /home/pi/captua)/, which the move to the captua names does not rewrite." \
+                "  Find out where those files are before going on."
+        fi
+        rc=0; changed="$(rename_paths_overflow before 2>&1)" || rc=$?
+        case "$rc" in
+            0|3) ;;
+            4) rename_refuse "✗ Could not list the containers (docker ps failed), so the stored paths" \
+                   "  cannot be checked before the move to the captua names." ;;
+            *) rename_refuse "✗ Could not count the stored paths in the database before the move to the" \
+                   "  captua names: ${changed:-the query failed}." ;;
+        esac
+        if [ "$rc" -eq 0 ] && [ -n "$changed" ]; then
+            rename_refuse "✗ Stored image paths would pass their column's length once their prefix" \
+                "  becomes /var/lib/captua/, which is three characters longer:" \
+                "$(printf '%s\n' "$changed" | sed 's/^/      /')" \
+                "  Shorten those paths (rename the project or volume) before going on."
         fi
     fi
     # Every row's state, before anything changes.
@@ -1355,6 +1520,17 @@ rename_preflight() {
 
 # ── The rows' work. Each is idempotent: it finishes what a run cut off
 # began. ────────────────────────────────────────────────────────────────────
+# rename_unit_enabled <unit>: enabled, disabled, or unknown when the query
+# itself fails (systemctl is-enabled printing no state).
+rename_unit_enabled() {
+    local out rc=0
+    out="$(systemctl is-enabled "$1" 2>/dev/null)" || rc=$?
+    if [ "$rc" -eq 0 ]; then echo enabled; return 0; fi
+    case "$out" in
+        disabled|masked|masked-runtime|not-found|static|indirect|generated|transient|linked|linked-runtime|bad|alias) echo disabled ;;
+        *) echo unknown ;;
+    esac
+}
 # rename_unit_state <unit>: stopped (the unit inactive or failed, with no
 # main PID, and no backend process), running, or unknown when a check itself
 # fails. The wait and the exit report both use it.
@@ -1388,8 +1564,11 @@ rename_do_service() {
     systemctl stop "$main" 2>/dev/null || true
     systemctl stop captua.service 2>/dev/null || true
     for u in "$main" "$secrets"; do
-        systemctl is-enabled --quiet "$u" 2>/dev/null || continue
-        if ! systemctl disable "$u" >/dev/null 2>&1 || systemctl is-enabled --quiet "$u" 2>/dev/null; then
+        case "$(rename_unit_enabled "$u")" in
+            disabled) continue ;;
+            unknown) echo "✗ Could not read whether $u is enabled (systemctl is-enabled failed)."; return 1 ;;
+        esac
+        if ! systemctl disable "$u" >/dev/null 2>&1 || [ "$(rename_unit_enabled "$u")" != disabled ]; then
             echo "✗ Could not disable $u; the move to the captua names does not go on"
             echo "  while it would start on a reboot."
             return 1
@@ -1825,11 +2004,263 @@ rename_reexec_accept() {
     unset CAPTUA_RENAME_REEXEC CAPTUA_RENAME_REEXEC_PID
 }
 
+# rename_sql_quote <text>: <text> as an SQL string literal.
+rename_sql_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"
+}
+# rename_paths_sql update|count <old prefix> <new prefix> <table>...: the
+# paths row's SQL, for the tables the unit's schema has (record_images,
+# colour_card_shots). A value matches only when it begins with exactly <old
+# prefix>, compared as text with left(), never LIKE, whose % and _ are
+# wildcards; NULL never matches. update replaces that prefix, one statement
+# per column, in one transaction, printing "<table>.<column>=<rows>" for
+# each; run twice, the second run changes nothing. count prints the number
+# of values that begin with <old prefix>, in every column together. overflow
+# prints "<table>.<column>=<rows>" for the values that begin with <old
+# prefix> and would pass their column's length limit once rewritten.
+rename_paths_sql() {
+    local mode="$1" from="$2" to="$3" old new t c cols
+    old="$(rename_sql_quote "$from")"; new="$(rename_sql_quote "$to")"
+    shift 3
+    echo "-- captua-rename paths $mode"
+    [ "$mode" != update ] || echo "BEGIN;"
+    [ "$mode" != count ] || printf 'SELECT 0'
+    for t in "$@"; do
+        case "$t" in
+            record_images) cols="file_path thumbnail_path" ;;
+            colour_card_shots) cols="file_path preview_path" ;;
+            *) continue ;;
+        esac
+        for c in $cols; do
+            if [ "$mode" = update ]; then
+                echo "-- column $t $c $from $to"
+                echo "WITH c AS (UPDATE $t SET $c = $new || substr($c, length($old) + 1) WHERE left($c, length($old)) = $old RETURNING 1) SELECT '$t.$c=' || count(*) FROM c;"
+            elif [ "$mode" = overflow ]; then
+                echo "-- column $t $c $from $to"
+                echo "SELECT '$t.$c=' || count(*) FROM $t WHERE left($c, length($old)) = $old AND length($c) - length($old) + length($new) > coalesce((SELECT character_maximum_length FROM information_schema.columns WHERE table_schema = 'public' AND table_name = '$t' AND column_name = '$c'), 2147483647);"
+            else
+                printf ' + (SELECT count(*) FROM %s WHERE left(%s, length(%s)) = %s)' "$t" "$c" "$old" "$old"
+            fi
+        done
+    done
+    case "$mode" in
+        update) echo "COMMIT;" ;;
+        count) echo ";" ;;
+    esac
+}
+# rename_db_psql old|new: psql in the database container, SQL on stdin. old:
+# the container of the old compose project, as the role this run read from
+# .env; new: the captua project's, as DATABASE_USER.
+# rename_old_db: the running container of the old project's db, from the
+# listing alone, before any query: printed when there is one; status 3 when
+# the listing answered and lists none, 4 when the listing failed.
+rename_old_db() {
+    local cid old_p
+    read -r old_p _ < <(rename_docker)
+    cid="$(docker ps -q --filter "label=com.docker.compose.project=$old_p" --filter "label=com.docker.compose.service=db" 2>/dev/null)" || return 4
+    cid="${cid%%$'\n'*}"
+    [ -n "$cid" ] || return 3
+    printf '%s' "$cid"
+}
+# rename_db_psql old|new: SQL on stdin, through psql, as rename_old_db or the
+# captua project's db; old uses RENAME_OLD_DB, which the caller has listed.
+# Any non-zero status is psql's (or docker exec's) and is a failure.
+RENAME_OLD_DB=""
+rename_db_psql() {
+    if [ "$1" = old ]; then
+        [ -n "$RENAME_OLD_DB" ] || return 2
+        docker exec -i "$RENAME_OLD_DB" psql -v ON_ERROR_STOP=1 -qAt -U "$DATABASE_USER" -d "$DATABASE_NAME"
+    else
+        $COMPOSE exec -T db psql -v ON_ERROR_STOP=1 -qAt -U "$DATABASE_USER" -d "$DATABASE_NAME"
+    fi
+}
+# rename_paths_tables old|new: the tables of the paths row that the schema has.
+rename_paths_tables() {
+    local out
+    out="$(echo "SELECT to_regclass('public.record_images') IS NOT NULL, to_regclass('public.colour_card_shots') IS NOT NULL;" \
+        | rename_db_psql "$1")" || return $?
+    case "$out" in t\|*) printf 'record_images ' ;; esac
+    case "$out" in *\|t) printf 'colour_card_shots' ;; esac
+    echo
+}
+# rename_checkout_paths_count before|row: the stored values under the old
+# checkout path. before: from the old stack's database, when it runs (exit 3
+# when it does not); row: from the captua project's.
+rename_checkout_paths_count() {
+    local side=old tables rc
+    [ "$1" = before ] || side=new
+    if [ "$side" = old ]; then
+        [ "$(rename_row_state database)" != done ] || return 3
+        rc=0; RENAME_OLD_DB="$(rename_old_db)" || rc=$?
+        [ "$rc" -eq 0 ] || return "$rc"
+    fi
+    tables="$(rename_paths_tables "$side")" || return 5
+    # shellcheck disable=SC2086
+    rename_paths_sql count "$(captua_name_old /home/pi/captua)/" /home/pi/captua/ $tables | rename_db_psql "$side" || return 5
+}
+# rename_paths_overflow before|row: "<table>.<column>: <rows>" for each
+# column holding values that would not fit once rewritten; exit statuses as
+# rename_checkout_paths_count: 3 the database row done or no old database
+# running (from the listing), 4 the listing failed, 5 a query failed.
+rename_paths_overflow() {
+    local side=old tables out rc
+    [ "$1" = before ] || side=new
+    if [ "$side" = old ]; then
+        [ "$(rename_row_state database)" != done ] || return 3
+        rc=0; RENAME_OLD_DB="$(rename_old_db)" || rc=$?
+        [ "$rc" -eq 0 ] || return "$rc"
+    fi
+    tables="$(rename_paths_tables "$side")" || return 5
+    # shellcheck disable=SC2086
+    out="$(rename_paths_sql overflow "$(captua_name_old /var/lib/captua)/" /var/lib/captua/ $tables | rename_db_psql "$side")" || return 5
+    printf '%s\n' "$out" | awk -F= '$2 != "" && $2 != 0 { print $1 ": " $2 }'
+}
+# rename_data_dirs: the data directory, under both names. The phase moves
+# only the standard one: rename_preflight refuses a DATA_DIR set to any
+# other (rename_data_dir_refusals).
+rename_data_dirs() {
+    printf '%s\n' "$(captua_name_old /var/lib/captua)" /var/lib/captua
+}
+RENAME_JOURNALS="project-rename.journal adopt-captures.journal volume-layout.journal volume-layout.sidecars"
+# rename_data_dir_refusals: "<file>, line <n>" for each line of .env or
+# offsite.env (at either name of the data directory) that holds the text
+# DATA_DIR, is not a comment, and is not one of the accepted forms
+# (RENAME_PY datadir); exit 2 when a file cannot be read.
+rename_data_dir_refusals() {
+    local old_lib
+    old_lib="$(captua_name_old /var/lib/captua)"
+    rename_py datadir "$old_lib" /var/lib/captua \
+        "$PROJECT_ROOT/.env" "$old_lib/offsite.env" /var/lib/captua/offsite.env
+}
+# rename_journal_found: prints the first journal found in the data
+# directory, under either name; non-zero when there is none.
+rename_journal_found() {
+    local d f
+    while IFS= read -r d; do
+        for f in $RENAME_JOURNALS; do
+            if rename_present "$d/$f"; then printf '%s' "$d/$f"; return 0; fi
+        done
+    done < <(rename_data_dirs)
+    return 1
+}
+rename_journal_lines() {
+    echo "✗ $1 exists: the backend has not finished an operation that it records"
+    echo "  there with absolute paths, which the move to the captua names would leave"
+    echo "  pointing at the old data directory, so this update does not go on."
+}
+# rename_journal_advice: what clears the journal, said at the end of the run,
+# once the code is where the run leaves it: the previous version's (its
+# backend can finish the operation), or this release's (it cannot run under
+# the old names, and the previous version cannot be started from it).
+RENAME_JOURNAL=""
+rename_journal_advice() {
+    local head name
+    [ -n "$RENAME_JOURNAL" ] || return 0
+    name="$(basename "$RENAME_JOURNAL")"
+    head="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || true)"
+    echo ""
+    if [ -n "$RESTORE_SHA" ] && [ "$head" = "$RESTORE_SHA" ]; then
+        echo "  The journal is $RENAME_JOURNAL. The backend of the previous version"
+        echo "  clears the journal when it starts: it finishes or undoes the operation. $(rename_journal_help "$name")"
+        echo "  To have it do so now, and then to go on:"
+        echo "      sudo systemctl restart $SERVING_UNIT"
+        echo "  then, once $RENAME_JOURNAL is gone, run the update again:"
+        echo "      sudo $SCRIPT_DIR/update.sh"
+    else
+        echo "  The journal is $RENAME_JOURNAL. This checkout holds ${head:-(unreadable)}, which runs"
+        echo "  only under the captua names: the previous version cannot be started from this checkout,"
+        echo "  and only that version's backend can finish or undo what the journal records."
+        echo "  To have it do so, put its code back and restart its backend, whose start runs"
+        echo "  the recovery:"
+        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT checkout ${RESTORE_SHA:-<the deployed commit>}"
+        if [ "$(rename_unit_enabled "$SERVING_UNIT")" != enabled ]; then
+            echo "      sudo systemctl enable $SERVING_UNIT"
+        fi
+        echo "      sudo systemctl restart $SERVING_UNIT"
+        echo "  Once $RENAME_JOURNAL is gone, check this release out again and run its update:"
+        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT checkout ${head:-<this commit>}"
+        echo "      sudo $PROJECT_ROOT/scripts/update.sh --no-pull"
+        echo "  $(rename_journal_help "$name")"
+    fi
+}
+# rename_journal_help <name>: when the backend keeps that journal.
+rename_journal_help() {
+    case "$1" in
+        project-rename.journal)
+            echo "It keeps a project rename's journal when the rename would land on another project's"
+            echo "  directory (logged as project_rename_not_completed), for repair by hand." ;;
+        adopt-captures.journal)
+            echo "It keeps an adoption's journal when it can neither finish nor undo it (the records are"
+            echo "  split, a row contradicts the files, a file is at both paths or at neither); the system"
+            echo "  log then says what needs repair." ;;
+        volume-layout.journal)
+            echo "It completes a volume layout batch only with the storage the journal names active;"
+            echo "  otherwise it keeps the journal and does not serve." ;;
+        volume-layout.sidecars)
+            echo "It keeps the sidecar list while a sidecar still cannot follow its master; its log names it." ;;
+    esac
+}
+rename_do_paths() {
+    local tables pairs out c old new f
+    old="$(captua_name_old /var/lib/captua)/"; new=/var/lib/captua/
+    tables="$(rename_paths_tables new)" || { echo "✗ Could not read the database's tables."; return 1; }
+    c="$(rename_checkout_paths_count row)" || { echo "✗ Could not count the stored paths under the old checkout."; return 1; }
+    if [ "$c" != 0 ]; then
+        echo "✗ $c stored image path(s) begin with $(captua_name_old /home/pi/captua)/, which this update does"
+        echo "  not rewrite. Find out where those files are before going on."
+        return 1
+    fi
+    c="$(rename_paths_overflow row)" || { echo "✗ Could not check the stored paths' lengths."; return 1; }
+    if [ -n "$c" ]; then
+        echo "✗ Stored image paths would pass their column's length once rewritten:"
+        printf '%s\n' "$c" | sed 's/^/      /'
+        echo "  Shorten those paths (rename the project or volume) before going on."
+        return 1
+    fi
+    # The counts, before the transaction, once: a run cut after the commit
+    # finds nothing to change and keeps them.
+    if [ -z "$RENAME_PATHS" ]; then
+        pairs=""
+        for c in record_images.file_path record_images.thumbnail_path colour_card_shots.file_path colour_card_shots.preview_path; do
+            case " $tables " in
+                *" ${c%%.*} "*)
+                    out="$(printf 'SELECT count(*) FROM %s WHERE left(%s, length(%s)) = %s;\n' "${c%%.*}" "${c#*.}" "$(rename_sql_quote "$old")" "$(rename_sql_quote "$old")" \
+                        | rename_db_psql new)" || { echo "✗ Could not count the stored paths in $c."; return 1; }
+                    pairs="$pairs${pairs:+,}$c=$out" ;;
+                *) pairs="$pairs${pairs:+,}$c=skipped" ;;
+            esac
+        done
+        RENAME_PATHS="$pairs"
+        rename_write || return 1
+    fi
+    rename_kill_point paths:before
+    # shellcheck disable=SC2086
+    out="$(rename_paths_sql update "$old" "$new" $tables | rename_db_psql new)" \
+        || { echo "✗ The transaction that rewrites the stored paths failed; nothing in it was changed."; return 1; }
+    printf '%s\n' "$out" | sed 's/^/    /'
+    f=/var/lib/captua/storage-override.json
+    if rename_present "$f"; then
+        rename_py jsonprefix "$f" projects_root "${old%/}" "${new%/}" \
+            || { echo "✗ Could not rewrite $f."; return 1; }
+    fi
+    # The backend's memo of captures found in no manifest holds each
+    # manifest's absolute path in its fingerprint (app/core/volume_layout.py,
+    # _manifest_fingerprint), which no longer matches once the paths move; the
+    # backend searches every manifest again when the memo is absent. One that
+    # names the old directory is removed, and the record says so.
+    f=/var/lib/captua/volume-layout.missing-records
+    if rename_present "$f" && grep -qF "$old" "$f" 2>/dev/null; then
+        state_remove "$f" || { echo "✗ Could not remove $f."; return 1; }
+        RENAME_MEMO=removed
+        rename_write || return 1
+        echo "    $f removed (it named manifests under $old)"
+    fi
+}
+
 # rename_phase: the phase, from the first row not done.
 rename_phase() {
-    local row pair u enabled="" active="" st
+    local row pair u enabled="" active="" st f
     rename_preflight
-    SERVING_UNIT=captua
     if rename_absent "$RENAME_RECORD"; then
         RENAME_FROM="${RESTORE_SHA:-}"
         [ -n "$RENAME_FROM" ] || RENAME_FROM="$(tr -d '[:space:]' < "$(captua_name_old /var/lib/captua)/backups/last-deployed-SHA" 2>/dev/null || true)"
@@ -1838,7 +2269,15 @@ rename_phase() {
         RENAME_ORIGIN_OLD="$(run_as_repo_owner git -C "$PROJECT_ROOT" config --get remote.origin.url 2>/dev/null || true)"
         while IFS= read -r pair; do
             u="${pair%%|*}"
-            if systemctl is-enabled --quiet "$u" 2>/dev/null; then enabled="$enabled${enabled:+,}$u"; fi
+            # A unit with no file installed (the update page's, which is
+            # transient) is not enabled; one whose state cannot be read
+            # refuses, before the record is written.
+            if rename_present "/etc/systemd/system/$u"; then
+                case "$(rename_unit_enabled "$u")" in
+                    enabled) enabled="$enabled${enabled:+,}$u" ;;
+                    unknown) rename_refuse "✗ Could not read whether $u is enabled (systemctl is-enabled failed)." ;;
+                esac
+            fi
             if systemctl is-active --quiet "$u" 2>/dev/null; then active="$active${active:+,}$u"; fi
         done < <(rename_unit_names)
         RENAME_ENABLED="$enabled"; RENAME_ACTIVE="$active"
@@ -1857,6 +2296,9 @@ rename_phase() {
         case "$st" in
             mixed:*) echo "✗ The move to the captua names stopped at its $row row: ${st#mixed: }."; exit 1 ;;
         esac
+        # The old unit serves until the service row has stopped it: a refusal
+        # or failure before then reports on it (backend_healthy, the hints).
+        [ "$row" = service ] || SERVING_UNIT=captua
         rename_set_row "$row" started || exit 1
         echo "  • $row"
         if ! "rename_do_$row"; then
@@ -1869,6 +2311,14 @@ rename_phase() {
         # every filesystem.
         sync
         rename_set_row "$row" done || exit 1
+        # The backend is stopped (the service row checks it): a journal now is
+        # one no request can still write, and the last row that starting the
+        # previous version undoes is behind.
+        if [ "$row" = service ] && f="$(rename_journal_found)"; then
+            RENAME_JOURNAL="$f"
+            rename_journal_lines "$f"
+            exit 1
+        fi
         if [ "$row" = checkout ] && [ "$RENAME_MOVED" -eq 1 ]; then
             rename_reexec
         fi
@@ -1931,7 +2381,7 @@ renamed_on_exit() {
     else
         # Read back, not assumed: what runs now, and what a reboot starts.
         # Each unit as it was read, and the backend process on its own.
-        local u st units="" prc starts=""
+        local u st units="" prc starts="" unknown_boot=""
         for u in "$(captua_name_old captua.service)" captua.service; do
             st="$(rename_unit_state "$u")"
             case "$st" in
@@ -1940,13 +2390,15 @@ renamed_on_exit() {
                 *) st="$u inactive" ;;
             esac
             units="$units${units:+; }$st"
-            if systemctl is-enabled --quiet "$u" 2>/dev/null; then
-                if [ "$u" = captua.service ] && rename_present "$UNRESOLVED_FLAG" \
-                        && grep -qF "ConditionPathExists=!$UNRESOLVED_FLAG" "$UNRESOLVED_DROPIN" 2>/dev/null; then
-                    continue
-                fi
-                starts="$starts${starts:+, }$u"
-            fi
+            case "$(rename_unit_enabled "$u")" in
+                enabled)
+                    if [ "$u" = captua.service ] && rename_present "$UNRESOLVED_FLAG" \
+                            && grep -qF "ConditionPathExists=!$UNRESOLVED_FLAG" "$UNRESOLVED_DROPIN" 2>/dev/null; then
+                        continue
+                    fi
+                    starts="$starts${starts:+, }$u" ;;
+                unknown) unknown_boot="$unknown_boot${unknown_boot:+, }$u" ;;
+            esac
         done
         prc=0; pgrep -f '[u]vicorn app[.]main:app' >/dev/null 2>&1 || prc=$?
         case "$prc" in
@@ -1956,6 +2408,8 @@ renamed_on_exit() {
         esac
         if [ -n "$starts" ]; then
             flag_line="⚠ $starts is enabled: it starts on a reboot"
+        elif [ -n "$unknown_boot" ]; then
+            flag_line="it is unknown whether $unknown_boot starts on a reboot (systemctl is-enabled failed)"
         else
             flag_line="nothing starts it on a reboot"
         fi
@@ -1987,6 +2441,88 @@ renamed_on_exit() {
     echo ""
     show_update_page_if_unresolved
     end_trap "$rc"
+}
+
+# rename_abandon_on_exit <status>: the end of a run that stopped after the
+# service row and before the docker row. The record's rows go back to
+# pending (its enabled and active lines are kept), so the next run starts
+# the phase from the beginning. A handed-over run puts the previous
+# version's code back, as a failure before the stop does; then, with that
+# code checked out, the old units are enabled and started as the record says
+# they were. With this release's code checked out (a --no-pull run), the
+# previous version cannot be started from it: the unit is left stopped.
+rename_abandon_on_exit() {
+    local rc="$1" row u head started=0
+    set +e
+    SERVING_UNIT="$(captua_name_old captua.service)"
+    SERVING_UNIT="${SERVING_UNIT%.service}"
+    for row in $RENAME_ROWS; do printf -v "RENAME_ROW_$row" '%s' pending; done
+    rename_write || echo "  ⚠ Could not reset $RENAME_RECORD: the next run goes on from where this one stopped."
+    if [ "$RESTORE_ARMED" -eq 1 ]; then
+        restore_code
+        restore_frontend_image || true
+    fi
+    head="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || true)"
+    echo ""
+    if [ -n "$RESTORE_SHA" ] && [ "$head" = "$RESTORE_SHA" ]; then
+        for u in $(printf '%s' "$RENAME_ENABLED" | tr ',' ' '); do
+            [ "$u" = - ] || systemctl enable "$u" >/dev/null 2>&1 || echo "  ⚠ Could not enable $u."
+        done
+        for u in $(printf '%s' "$RENAME_ACTIVE" | tr ',' ' '); do
+            [ "$u" = - ] || systemctl start "$u" >/dev/null 2>&1 || echo "  ⚠ Could not start $u."
+        done
+        if wait_for_health "$HEALTH_TIMEOUT"; then started=1; fi
+        if [ "$started" -eq 1 ]; then
+            echo "✗ The update stopped before it changed anything the previous version needs."
+            echo "  The unit runs the previous version again ($RESTORE_SHA): $SERVING_UNIT is active and"
+            echo "  its backend answers /health."
+        else
+            echo "✗ The update stopped before it changed anything the previous version needs. Its code"
+            echo "  ($RESTORE_SHA) is back and its units are enabled and started as they were, but the"
+            echo "  backend does not answer /health: systemctl status $SERVING_UNIT"
+        fi
+    else
+        echo "✗ The update stopped before it changed anything but the service. The previous version"
+        echo "  cannot be started from this checkout, so its units are left as they are now:"
+        rename_old_units_report
+    fi
+    rename_journal_advice
+    end_trap "$rc"
+}
+
+# rename_old_units_report: the old units' state as read now: each one's
+# (rename_unit_state), whether a backend process survives, and what a reboot
+# starts.
+rename_old_units_report() {
+    local u st units="" prc starts="" unknown_boot=""
+    for u in "$(captua_name_old captua.service)" "$(captua_name_old captua-secrets.service)"; do
+        st="$(rename_unit_state "$u")"
+        case "$st" in
+            running) units="$units${units:+; }$u is still active" ;;
+            unknown) units="$units${units:+; }$u: state unknown (it could not be read)" ;;
+            *) units="$units${units:+; }$u inactive" ;;
+        esac
+        case "$(rename_unit_enabled "$u")" in
+            enabled) starts="$starts${starts:+, }$u" ;;
+            unknown) unknown_boot="$unknown_boot${unknown_boot:+ }$u" ;;
+        esac
+    done
+    prc=0; pgrep -f '[u]vicorn app[.]main:app' >/dev/null 2>&1 || prc=$?
+    case "$prc" in
+        0) units="$units; a backend process survives (pgrep -af uvicorn)" ;;
+        1) ;;
+        *) units="$units; whether a backend process survives could not be read" ;;
+    esac
+    echo "    • $units"
+    for u in $(printf '%s' "$starts" | tr -d ' ' | tr ',' ' '); do
+        echo "    • on a reboot: ⚠ $u is enabled: it starts on a reboot, from this checkout"
+    done
+    for u in $unknown_boot; do
+        echo "    • on a reboot: it is unknown whether $u starts on a reboot (systemctl is-enabled failed)"
+    done
+    if [ -z "$starts" ] && [ -z "$unknown_boot" ]; then
+        echo "    • on a reboot: nothing starts it on a reboot"
+    fi
 }
 
 # rename_refused_on_exit <status>: the end of a refused run with the record
@@ -3853,10 +4389,16 @@ on_exit() {
     if [ "$CROSSED" -eq 1 ]; then
         crossed_on_exit "$rc"
     fi
-    # A refusal of the rename phase with its record on disk changes nothing
-    # and puts nothing back: the record says where the next run starts.
-    if [ "$RENAME_REFUSED" -eq 1 ] && rename_present "$RENAME_RECORD"; then
+    # A refusal of the rename phase with its record past the service row
+    # changes nothing and puts nothing back: the record says where the next
+    # run starts.
+    if [ "$RENAME_REFUSED" -eq 1 ] && rename_present "$RENAME_RECORD" && rename_past_service; then
         rename_refused_on_exit "$rc"
+    fi
+    # The service row done, nothing after it: the previous version is started
+    # again as it ran, from its own code (rename_abandon_on_exit).
+    if rename_present "$RENAME_RECORD" && ! rename_past_service && [ "$(rename_row_state service)" != pending ]; then
+        rename_abandon_on_exit "$rc"
     fi
     if [ "$RENAME_CHANGED" -eq 1 ] || [ "$RENAME_BEGUN" -eq 1 ] || [ "$RENAMED" -eq 1 ]; then
         renamed_on_exit "$rc"
@@ -3923,6 +4465,7 @@ on_exit() {
         fi
         echo ""
     fi
+    rename_journal_advice
     end_trap "$rc"
 }
 # The kiosk's Chromium runs in the tty1 login session, which restarting captua

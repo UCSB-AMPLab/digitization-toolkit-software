@@ -146,10 +146,17 @@ S="$CASE_DIR/sys"
 U="$CAPTUA_TEST_ROOT/etc/systemd/system"
 D="$CASE_DIR/docker"
 cmd="$1"; shift
-[ "${1:-}" = --quiet ] && shift
+quiet=0
+[ "${1:-}" = --quiet ] && { quiet=1; shift; }
 case "$cmd" in
     is-active) [ -f "$S/active_${1%.service}" ]; exit ;;
-    is-enabled) [ -f "$S/enabled_${1%.service}" ]; exit ;;
+    is-enabled)
+        if { [ -n "${FAKE_ISENABLED_FAILS:-}" ] && [ "${1%.service}" = "$FAKE_ISENABLED_FAILS" ]; } \
+                || { [ -n "${FAKE_ISENABLED_FAILS_AFTER_STOP:-}" ] && [ "${1%.service}" = "$FAKE_ISENABLED_FAILS_AFTER_STOP" ] && [ -e "$CASE_DIR/stopped_${1%.service}" ]; }; then
+            echo "Failed to get unit file state for $1: Connection timed out" >&2; exit 1
+        fi
+        if [ -f "$S/enabled_${1%.service}" ]; then [ "$quiet" = 1 ] || echo enabled; exit 0; fi
+        [ "$quiet" = 1 ] || echo disabled; exit 1 ;;
     enable)
         for u in "$@"; do
             [ -f "$U/${u%.service}.service" ] || { echo "Unit $u does not exist." >&2; exit 1; }
@@ -172,7 +179,10 @@ case "$cmd" in
             u="${u%.service}"
             if [ -n "${FAKE_STOP_FAILS:-}" ] && [ "$u" = "$FAKE_STOP_FAILS" ]; then exit 1; fi
             [ -z "${FAKE_DOCKER_DOWN_ON_STOP:-}" ] || [ "$u" != dtk ] || : > "$CASE_DIR/docker_down"
-            rm -f "$S/active_$u"
+            # FAKE_JOURNAL_ON_STOP=<name>: the stop interrupts an operation, whose
+            # journal is left in the data directory.
+            if [ -n "${FAKE_JOURNAL_ON_STOP:-}" ] && [ "$u" = dtk ]; then echo '{}' > "$CAPTUA_TEST_ROOT/var/lib/dtk/$FAKE_JOURNAL_ON_STOP"; fi
+            rm -f "$S/active_$u"; : > "$CASE_DIR/stopped_$u"
             case "$u" in dtk|captua) rm -f "$D/$u/db" "$D/$u/frontend" ;; esac
         done ;;
     restart) for u in "$@"; do touch "$S/active_${u%.service}"; done ;;
@@ -255,6 +265,14 @@ resolve() {
     cat "$D/$(norm "$1")" 2>/dev/null
 }
 has_role() { grep -qx "$1" "$D/roles" 2>/dev/null; }
+# sqlstr <sql>: the first string literal after "length(", '' read as one quote.
+sqlstr() { printf '%s' "$1" | perl -ne "if (/length\('((?:[^']|'')*)'\)/) { (\$v = \$1) =~ s/''/'/g; print \$v; exit }"; }
+# docker exec -i <container> ...: the compose exec of that container's project.
+if [ "$1" = exec ]; then
+    shift; [ "$1" = -i ] && shift
+    cid="$1"; shift
+    set -- compose -p "${cid#ctr-}" exec -T db "$@"
+fi
 if [ "$1" = compose ]; then
     shift
     p=""
@@ -308,7 +326,49 @@ if [ "$1" = compose ]; then
                     echo "-- dump as $user"; seq 1 300 ;;
                 psql)
                     has_role "$user" || { echo "psql: FATAL: role \"$user\" does not exist" >&2; exit 2; }
-                    echo "psql -U $user $sql" >> "$CASE_DIR/log"
+                    [ -n "$sql" ] || sql="$(cat)"
+                    if [ -n "${FAKE_OLD_DB_FAILS:-}" ] && [ "$p" = dtk ]; then
+                        case "$FAKE_OLD_DB_FAILS" in
+                            3) echo "ERROR:  canceling statement due to statement timeout" >&2; exit 3 ;;
+                            *) echo "psql: server closed the connection" >&2; exit 2 ;;
+                        esac
+                    fi
+                    echo "psql -U $user $(printf '%s' "$sql" | head -n 1)" >> "$CASE_DIR/log"
+                    # The stored paths: "<table>|<column>|<value>" lines in $D/paths.
+                    case "$sql" in
+                        *"to_regclass('public.record_images')"*)
+                            if [ -n "${FAKE_NO_CARD_TABLE:-}" ]; then echo "t|f"; else echo "t|t"; fi
+                            exit 0 ;;
+                        "-- captua-rename paths overflow"*)
+                            # values that would pass 512 characters once rewritten
+                            printf '%s\n' "$sql" | sed -n 's/^-- column //p' | while read -r t c old new; do
+                                n="$(awk -F'|' -v t="$t" -v c="$c" -v p="$old" -v d=$(( ${#new} - ${#old} )) '$1 == t && $2 == c && index($3, p) == 1 && length($3) + d > 512 { n++ } END { print n + 0 }' "$D/paths")"
+                                echo "$t.$c=$n"
+                            done
+                            exit 0 ;;
+                        "-- captua-rename paths count"*)
+                            pre="$(sqlstr "$sql")"
+                            awk -F'|' -v p="$pre" 'index($3, p) == 1 { n++ } END { print n + 0 }' "$D/paths" 2>/dev/null
+                            exit 0 ;;
+                        "-- captua-rename paths update"*)
+                            echo "paths transaction as $user" >> "$CASE_DIR/log"
+                            if [ -n "${FAKE_KILL_IN_PATHS:-}" ]; then
+                                kill -KILL "$(head -n 1 "$CAPTUA_TEST_ROOT/run/captua-update.lock")"; exit 1
+                            fi
+                            printf '%s\n' "$sql" | sed -n 's/^-- column //p' | while read -r t c old new; do
+                                n="$(awk -F'|' -v t="$t" -v c="$c" -v p="$old" '$1 == t && $2 == c && index($3, p) == 1 { n++ } END { print n + 0 }' "$D/paths")"
+                                awk -F'|' -v OFS='|' -v t="$t" -v c="$c" -v p="$old" -v q="$new" \
+                                    '$1 == t && $2 == c && index($3, p) == 1 { $3 = q substr($3, length(p) + 1) } { print }' "$D/paths" > "$D/paths.new"
+                                mv "$D/paths.new" "$D/paths"
+                                echo "$t.$c=$n"
+                            done
+                            exit 0 ;;
+                        "SELECT count(*) FROM "*)
+                            t="$(printf '%s' "$sql" | awk '{print $4}')"; c="$(printf '%s' "$sql" | sed -n 's/.*left(\([a-z_]*\),.*/\1/p')"
+                            pre="$(sqlstr "$sql")"
+                            awk -F'|' -v t="$t" -v c="$c" -v p="$pre" '$1 == t && $2 == c && index($3, p) == 1 { n++ } END { print n + 0 }' "$D/paths"
+                            exit 0 ;;
+                    esac
                     case "$sql" in
                         *alembic_version*) echo rev-B ;;
                         *"pg_authid WHERE oid = 10"*) head -n 1 "$D/roles" ;;
@@ -335,8 +395,10 @@ if [ "$1" = compose ]; then
 fi
 case "$1" in
     ps)
+        if [ -n "${FAKE_PS_FAILS:-}" ] && printf '%s\n' "$@" | grep -q 'com.docker.compose.service=db'; then exit 1; fi
         p="$(printf '%s\n' "$@" | sed -n 's/^label=com.docker.compose.project=//p')"
-        [ -n "$p" ] && [ -f "$D/$p/ctr" ] && echo "ctr-$p" ;;
+        svc="$(printf '%s\n' "$@" | sed -n 's/^label=com.docker.compose.service=//p')"
+        if [ -n "$p" ] && [ -f "$D/$p/ctr" ] && { [ -z "$svc" ] || [ -f "$D/$p/db" ]; }; then echo "ctr-$p"; fi ;;
     tag)
         id="$(resolve "$2")"; [ -n "$id" ] || exit 1
         echo "$id" > "$D/$(norm "$3")" ;;
@@ -547,6 +609,18 @@ PROFILE
     echo "$OLD_IMG" > "$D/dtk/frontend"
     echo "$OLD_IMG" > "$D/tag_dtk-frontend_latest"
     echo dtkadmin > "$D/roles"
+    # The stored paths: on the card, on a drive, and one under another root.
+    cat > "$D/paths" <<PATHS
+record_images|file_path|$R/var/lib/dtk/projects/p1/img.tif
+record_images|thumbnail_path|$R/var/lib/dtk/projects/p1/thumbnails/img.jpg
+record_images|file_path|$R/var/lib/dtk/mounts/sda1/dtk-projects/p2/x.tif
+record_images|file_path|/media/other/y.tif
+colour_card_shots|file_path|$R/var/lib/dtk/projects/p1/card.dng
+colour_card_shots|preview_path|$R/var/lib/dtk/projects/p1/card.jpg
+PATHS
+    python3 -c 'import json, sys; open(sys.argv[1], "w").write(json.dumps({"projects_root": sys.argv[2]}, indent=2))' \
+        "$R/var/lib/dtk/storage-override.json" "$R/var/lib/dtk/mounts/sda1/dtk-projects"
+    chmod 0640 "$R/var/lib/dtk/storage-override.json"
 }
 
 # run_case <name> [args...]: a fresh unit, then the update as an operator
@@ -554,7 +628,8 @@ PROFILE
 # when set, is evaluated after the unit is laid out. Leaves OUT, RC.
 run_case() {
     CASE="$1"; shift
-    CASE_DIR="$WORK/cases/$(echo "$CASE" | tr ' /:' '___')"
+    # (The text DATA_DIR stays out of the paths: a setting holding it refuses.)
+    CASE_DIR="$WORK/cases/$(echo "$CASE" | tr ' /:' '___' | sed 's/DATA_DIR/datadir/g')"
     mkdir -p "$CASE_DIR"
     export CASE_DIR
     export CAPTUA_TEST_ROOT="$CASE_DIR/root"
@@ -726,7 +801,16 @@ renamed() {
     exists /boot/firmware/captua-no-kiosk; absent /boot/firmware/dtk-no-kiosk
     [ -n "${RENAME_KEEP_ORIGIN:-}" ] || eq "$(git -C "$PROJECT_ROOT" config --get remote.origin.url)" https://github.com/UCSB-AMPLab/captua.git "origin is the captua repository"
     absent /run/dtk-update-page.wanted
-    for r in service docker checkout environment state volatile settings database systemd files kiosk boot origin finish; do row_is "$r" done; done
+    eq "$(grep -c "|$R/var/lib/dtk/" "$CASE_DIR/docker/paths")" 0 "no stored path begins with /var/lib/dtk/"
+    eq "$(grep -c "|$R/var/lib/captua/" "$CASE_DIR/docker/paths")" 5 "five stored paths begin with /var/lib/captua/"
+    if grep -qxF "record_images|file_path|/media/other/y.tif" "$CASE_DIR/docker/paths"; then ok "a path under another root is left"; else fail "a path under another root changed"; fi
+    if grep -qxF "record_images|file_path|$R/var/lib/captua/mounts/sda1/dtk-projects/p2/x.tif" "$CASE_DIR/docker/paths"; then ok "a drive's path follows"; else fail "a drive's path did not follow"; fi
+    eq "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["projects_root"])' "$R/var/lib/captua/storage-override.json" 2>/dev/null)" "$R/var/lib/captua/mounts/sda1/dtk-projects" "storage-override.json names the new mount point"
+    eq "$(stat -c %a "$R/var/lib/captua/storage-override.json" 2>/dev/null || stat -f %Lp "$R/var/lib/captua/storage-override.json")" 640 "storage-override.json keeps its mode"
+    if [ -z "${RENAME_NO_CARD_TABLE:-}" ]; then
+        eq "$(record | sed -n 's/^paths //p')" "record_images.file_path=2,record_images.thumbnail_path=1,colour_card_shots.file_path=1,colour_card_shots.preview_path=1" "the record keeps the counts"
+    fi
+    for r in service docker checkout environment state volatile settings database paths systemd files kiosk boot origin finish; do row_is "$r" done; done
     eq "$(record | sed -n 's/^from //p')" "$SHA_A" "the record names the version before"
     eq "$(record | sed -n 's/^role //p')" dtkadmin "the record names the old role"
     [ -n "${RENAME_KEEP_ORIGIN:-}" ] || eq "$(record | sed -n 's/^origin //p')" https://github.com/UCSB-AMPLab/digitization-toolkit-software.git "the record names the old origin"
@@ -760,7 +844,7 @@ renamed
 has "The new version's update.sh has taken over this update"
 has "Moving this unit to the captua names"
 before "systemctl stop dtk.service" "docker compose -p dtk down"
-before "docker compose -p dtk down" "psql -U dtkadmin"
+before "docker compose -p dtk down" "psql -U dtkadmin SELECT rolname FROM pg_authid"
 before "psql -U dtkadmin SELECT rolname FROM pg_authid WHERE oid = 10" "psql -U captua_rename_tmp ALTER ROLE \"dtkadmin\" RENAME TO \"captua\""
 before "ALTER ROLE" "psql -U captua DROP ROLE captua_rename_tmp"
 logged "systemctl disable dtk.service"
@@ -784,7 +868,7 @@ has "you can roll back with"
 eq "$(record | sed -n 's/^install //p')" done "the record is left as it was"
 
 echo "── A resume after a kill at each row ──"
-for row in service docker checkout environment state volatile settings database systemd files kiosk boot origin finish; do
+for row in service docker checkout environment state volatile settings database paths systemd files kiosk boot origin finish; do
     CAPTUA_RENAME_KILL_AT="rename:$row" run_case "killed at $row" --yes
     eq "$RC" 137 "killed at $row (SIGKILL)"
     row_is "$row" started
@@ -984,19 +1068,27 @@ has "THE MOVE TO THE CAPTUA NAMES STOPPED (row: state)"
 echo "── Round 1: a row is durable before it is recorded done ──"
 CAPTUA_TEST_DURABLE_LOG="$WORK/durable-sync" run_case "sync before done" --yes
 eq "$RC" 0 "the update succeeds"
-eq "$(awk -v r="durable write $CAPTUA_TEST_ROOT/var/lib/captua-rename" 'prev == "sync" && $0 == r { n++ } { prev = $0 } END { print n + 0 }' "$WORK/durable-sync")" 14 "each of the 14 rows is synced before the record says done"
+eq "$(awk -v r="durable write $CAPTUA_TEST_ROOT/var/lib/captua-rename" 'prev == "sync" && $0 == r { n++ } { prev = $0 } END { print n + 0 }' "$WORK/durable-sync")" 15 "each of the 15 rows is synced before the record says done"
 
 echo "── Round 1: the exit text says what was verified ──"
+# A failure in the service row is before any row that starting the previous
+# version cannot undo: its code is put back, its units are enabled and
+# started as they were, and the record starts again from the beginning.
+service_row_failure() {
+    eq "$RC" 1 "failed"
+    head_is "$SHA_A" "A (put back)"
+    row_is service pending
+    enabled dtk; enabled dtk-secrets
+    exists /var/lib/dtk; exists /home/pi/dtk
+    hasnt "THE MOVE TO THE CAPTUA NAMES STOPPED"
+}
 FAKE_STOP_FAILS=dtk run_case "the stop fails" --yes
-eq "$RC" 1 "failed"
-has "service: dtk.service is still active"
-hasnt "stopped and disabled while the move runs"
+service_row_failure
+has "The backend did not stop"
 FAKE_DISABLE_FAILS=dtk run_case "the disable fails" --yes
-eq "$RC" 1 "failed"
-row_is service started
+service_row_failure
 has "Could not disable dtk.service"
-has "dtk.service is enabled: it starts on a reboot"
-hasnt "nothing starts it on a reboot"
+has "The unit runs the previous version again"
 
 echo "── Round 1: a direct run refuses before the phase ──"
 direct_refusal() {   # direct_refusal <name> <setup> <what it says> [args]
@@ -1066,11 +1158,10 @@ run_case "sync before enable" --yes
 n="$(line_of "systemctl enable captua.service")"
 eq "$(sed -n "$((n - 1))p" "$CASE_DIR/log")" sync "the line before enabling captua is a sync"
 
-echo "── Round 2: an orphan backend is not reported as not running ──"
+echo "── Round 2: an orphan backend stops the service row ──"
 FAKE_PGREP_STUCK=1 run_case "an orphan backend" --yes
-eq "$RC" 1 "failed"
-hasnt "not running ("
-has "a backend process survives"
+service_row_failure
+has "a uvicorn process"
 
 echo "── Round 2: declining the internet prompt after the phase ──"
 for mode in pull no-pull; do
@@ -1101,12 +1192,9 @@ for how in direct handover; do
     unlogged "empty cluster"
 done
 
-echo "── Round 3: the exit report keeps an unreadable unit unknown ──"
+echo "── Round 3: an unreadable unit stops the service row ──"
 FAKE_SHOW_FAILS=dtk FAKE_PGREP_STUCK=1 run_case "dtk unreadable, a backend survives" --yes
-eq "$RC" 1 "failed"
-has "dtk.service: state unknown"
-has "a backend process survives"
-hasnt "both units are inactive"
+service_row_failure
 
 echo "── Round 3: the backups directory is checked before the phase ──"
 FAKE_UNIT_AT="$SHA_B" FAKE_SETUP='mv "$CAPTUA_TEST_ROOT/var/lib/dtk/backups" "$CAPTUA_TEST_ROOT/elsewhere"; ln -s "$CAPTUA_TEST_ROOT/elsewhere" "$CAPTUA_TEST_ROOT/var/lib/dtk/backups"' \
@@ -1224,6 +1312,232 @@ CAPTUA_TEST_DF_AVAIL_KB=$((2097152 + 30720)) run_again "$PROJECT_ROOT/scripts/up
 eq "$RC" 1 "refused"
 has "needs about"
 row_is state pending
+
+echo "── R2c: the stored paths ──"
+run_case "paths row order" --yes
+installed
+renamed
+before 'ALTER ROLE "dtkadmin" RENAME TO "captua"' "paths transaction as captua"
+eq "$(grep -c "paths transaction" "$CASE_DIR/log")" 1 "the paths are rewritten in one transaction"
+for point in paths:before inside rename:paths; do
+    if [ "$point" = inside ]; then
+        FAKE_KILL_IN_PATHS=1 run_case "killed inside the paths transaction" --yes
+    else
+        CAPTUA_RENAME_KILL_AT="$point" run_case "killed at $point" --yes
+    fi
+    eq "$RC" 137 "killed"
+    row_is paths started
+    : > "$CASE_DIR/log"
+    run_again "$PROJECT_ROOT/scripts/update.sh" --yes
+    installed
+    renamed
+done
+FAKE_NO_CARD_TABLE=1 run_case "no colour_card_shots table" --yes
+installed
+eq "$(record | sed -n 's/^paths //p')" "record_images.file_path=2,record_images.thumbnail_path=1,colour_card_shots.file_path=skipped,colour_card_shots.preview_path=skipped" "the record says the table was skipped"
+eq "$(grep -c "^colour_card_shots|.*|$CAPTUA_TEST_ROOT/var/lib/dtk/" "$CASE_DIR/docker/paths")" 2 "the shots' rows (no such table at this schema) are not touched"
+FAKE_SETUP='rm -f "$CAPTUA_TEST_ROOT/var/lib/dtk/storage-override.json"' run_case "no storage override" --yes
+installed
+absent /var/lib/captua/storage-override.json
+for j in project-rename.journal adopt-captures.journal volume-layout.journal volume-layout.sidecars; do
+    FAKE_SETUP="echo '{}' > \"\$CAPTUA_TEST_ROOT/var/lib/dtk/$j\"" run_case "journal $j" --yes
+    eq "$RC" 1 "refused"
+    has "var/lib/dtk/$j exists"
+    absent /var/lib/captua-rename
+    exists /var/lib/dtk
+    if [ -f "$CASE_DIR/sys/active_dtk" ]; then ok "dtk is still active"; else fail "dtk is not active"; fi
+done
+# The missing-records memo: no refusal. One naming manifests under the old
+# data directory is removed by the paths row; one that names none is kept.
+FAKE_SETUP='printf "{\"version\": 1, \"missing\": {\"3\": [\"c1\"]}, \"fingerprint\": [[\"%s\", 10, 1]]}" "$CAPTUA_TEST_ROOT/var/lib/dtk/projects/p1/metadata/manifest.jsonl" > "$CAPTUA_TEST_ROOT/var/lib/dtk/volume-layout.missing-records"' \
+    run_case "a missing-records memo naming the old directory" --yes
+installed
+absent /var/lib/captua/volume-layout.missing-records
+absent /var/lib/dtk/volume-layout.missing-records
+if record | grep -qx "memo removed"; then ok "the record says the memo was removed"; else fail "the record does not say the memo was removed"; fi
+FAKE_SETUP='printf "{\"version\": 1, \"missing\": {}, \"fingerprint\": []}" > "$CAPTUA_TEST_ROOT/var/lib/dtk/volume-layout.missing-records"' \
+    run_case "a missing-records memo naming no path" --yes
+installed
+exists /var/lib/captua/volume-layout.missing-records
+if record | grep -qx "memo removed"; then fail "the record says a memo was removed"; else ok "the record says no memo was removed"; fi
+FAKE_SETUP='echo "record_images|file_path|$CAPTUA_TEST_ROOT/home/pi/dtk/stray.tif" >> "$CASE_DIR/docker/paths"' run_case "a stored path under the old checkout" --yes
+eq "$RC" 1 "refused"
+has "1 stored image path(s) in the database begin with the checkout's path"
+absent /var/lib/captua-rename
+exists /var/lib/dtk
+
+echo "── R2c round 1: a journal written while the backend stops ──"
+FAKE_JOURNAL_ON_STOP=adopt-captures.journal run_case "a journal left by the stop, handed over" --yes
+eq "$RC" 1 "refused"
+has "adopt-captures.journal exists"
+has "The unit runs the previous version again"
+has "run the update again"
+head_is "$SHA_A" "A (put back)"
+if [ -f "$CASE_DIR/sys/active_dtk" ]; then ok "dtk is active again"; else fail "dtk is not active"; fi
+enabled dtk; enabled dtk-secrets
+exists /var/lib/dtk; exists /home/pi/dtk; absent /home/pi/captua
+eq "$(record | sed -n 's/^row //p' | grep -vc ' pending$')" 0 "no row of the record counts as begun"
+rm -f "$CAPTUA_TEST_ROOT/var/lib/dtk/adopt-captures.journal"
+: > "$CASE_DIR/log"
+run_again "$PROJECT_ROOT/scripts/update.sh" --yes
+installed
+renamed
+FAKE_UNIT_AT="$SHA_B" FAKE_JOURNAL_ON_STOP=project-rename.journal run_case "a journal left by the stop, direct" --no-pull --yes
+eq "$RC" 1 "refused"
+has "project-rename.journal exists"
+has "cannot be started from this checkout"
+hasnt "The unit runs the previous version again"
+hasnt "clears the journal when it starts"
+exists /var/lib/dtk; exists /home/pi/dtk
+eq "$(record | sed -n 's/^row //p' | grep -vc ' pending$')" 0 "no row of the record counts as begun"
+rm -f "$CAPTUA_TEST_ROOT/var/lib/dtk/project-rename.journal"
+: > "$CASE_DIR/log"
+run_again "$PROJECT_ROOT/scripts/update.sh" --no-pull --yes
+installed
+renamed
+
+echo "── R2c round 2: the phase supports the standard data directory only ──"
+datadir_refused() {   # datadir_refused <name> <setup> <file it names>
+    FAKE_SETUP="$2" run_case "$1" --yes
+    eq "$RC" 1 "refused"
+    has "$3"
+    hasnt "/var/lib/dtk/site"
+    absent /var/lib/captua-rename
+    exists /var/lib/dtk
+}
+datadir_refused "DTK_DATA_DIR elsewhere in .env" \
+    'sed -i.bak "s#^DTK_DATA_DIR=.*#DTK_DATA_DIR=$CAPTUA_TEST_ROOT/var/lib/dtk/site#" "$PROJECT_ROOT/.env"' "home/pi/dtk/.env, line "
+datadir_refused "DTK_DATA_DIR elsewhere in offsite.env" \
+    'echo "DTK_DATA_DIR=$CAPTUA_TEST_ROOT/var/lib/dtk/site" >> "$CAPTUA_TEST_ROOT/var/lib/dtk/offsite.env"' "var/lib/dtk/offsite.env"
+FAKE_SETUP='echo "DTK_DATA_DIR=$CAPTUA_TEST_ROOT/var/lib/dtk" >> "$CAPTUA_TEST_ROOT/var/lib/dtk/offsite.env"; echo "CAPTUA_DATA_DIR=$CAPTUA_TEST_ROOT/var/lib/captua" >> "$PROJECT_ROOT/.env"' \
+    run_case "DATA_DIR the standard directory in either file" --yes
+installed
+
+echo "── R2c round 1: a path that would not fit its column ──"
+FAKE_SETUP='echo "record_images|thumbnail_path|$CAPTUA_TEST_ROOT/var/lib/dtk/$(printf "x%.0s" $(seq 1 520))" >> "$CASE_DIR/docker/paths"' \
+    run_case "a path too long once rewritten" --yes
+eq "$RC" 1 "refused"
+has "record_images.thumbnail_path: 1"
+absent /var/lib/captua-rename
+exists /var/lib/dtk
+
+echo "── R2c round 1: the old database must answer, or be verified absent ──"
+for st in 2 3; do
+FAKE_OLD_DB_FAILS=$st run_case "the old database fails with $st" --yes
+eq "$RC" 1 "refused"
+has "Could not count the stored paths"
+absent /var/lib/captua-rename
+exists /var/lib/dtk
+done
+FAKE_PS_FAILS=1 run_case "the containers cannot be listed" --yes
+eq "$RC" 1 "refused"
+has "Could not list the containers"
+absent /var/lib/captua-rename
+exists /var/lib/dtk
+
+echo "── R2c round 2: the direct run's advice restarts the backend ──"
+FAKE_UNIT_AT="$SHA_B" FAKE_SETUP='echo "{}" > "$CAPTUA_TEST_ROOT/var/lib/dtk/adopt-captures.journal"' run_case "a journal before the stop, direct" --no-pull --yes
+eq "$RC" 1 "refused"
+if [ -f "$CASE_DIR/sys/active_dtk" ]; then ok "dtk is still active"; else fail "dtk is not active"; fi
+has "sudo systemctl restart dtk"
+hasnt "enable --now"
+
+echo "── R2c round 2: a failed record write at docker:started takes the abandon route ──"
+CAPTUA_TEST_FSYNC_FAIL="row docker started" run_case "the docker row's record write fails" --yes
+eq "$RC" 1 "failed"
+head_is "$SHA_A" "A (put back)"
+enabled dtk; enabled dtk-secrets
+if [ -f "$CASE_DIR/sys/active_dtk" ]; then ok "dtk is started again"; else fail "dtk is not active"; fi
+has "The unit runs the previous version again"
+hasnt "was not stopped"
+
+echo "── R2c round 2: the direct run's abandon reports what it verified ──"
+FAKE_UNIT_AT="$SHA_B" FAKE_DISABLE_FAILS=dtk run_case "direct, the disable fails" --no-pull --yes
+eq "$RC" 1 "failed"
+has "dtk.service is enabled: it starts on a reboot"
+hasnt "nothing starts it on a reboot"
+FAKE_UNIT_AT="$SHA_B" FAKE_STOP_FAILS=dtk run_case "direct, the stop fails" --no-pull --yes
+eq "$RC" 1 "failed"
+has "dtk.service is still active"
+hasnt "dtk is stopped"
+
+echo "── R2c round 3: DATA_DIR lines, a positive rule ──"
+# add_dd_line: DD_LINE (with @R@ for the case's root) into .env, in place of
+# its DTK_DATA_DIR line, or appended to offsite.env with DD_FILE=offsite.
+add_dd_line() {
+    local line="${DD_LINE//@R@/$CAPTUA_TEST_ROOT}"
+    if [ "${DD_FILE:-env}" = offsite ]; then
+        printf '%s
+' "$line" >> "$CAPTUA_TEST_ROOT/var/lib/dtk/offsite.env"
+    else
+        grep -v '^DTK_DATA_DIR=' "$PROJECT_ROOT/.env" > "$CASE_DIR/env.new"
+        printf '%s
+' "$line" >> "$CASE_DIR/env.new"
+        cp "$CASE_DIR/env.new" "$PROJECT_ROOT/.env"
+    fi
+}
+dd_line() {   # dd_line <name> <line> refused|accepted [offsite]
+    DD_LINE="$2" DD_FILE="${4:-env}" FAKE_SETUP='add_dd_line' run_case "$1" --yes
+    if [ "$3" = refused ]; then
+        eq "$RC" 1 "refused"
+        has "DATA_DIR"
+        absent /var/lib/captua-rename
+        exists /var/lib/dtk
+    else
+        installed
+    fi
+}
+# (In offsite.env: update.sh sources .env, where bash reads this line as a command.)
+dd_line "spaces around =" "CAPTUA_DATA_DIR = @R@/var/lib/dtk" refused offsite
+has "var/lib/dtk/offsite.env, line 3"
+dd_line "a trailing comment, in .env" "DTK_DATA_DIR=@R@/var/lib/dtk # the card" refused
+has "home/pi/dtk/.env, line "
+dd_line "another key holding DATA_DIR" "OFFSITE_DATA_DIR_X=1" refused offsite
+has "var/lib/dtk/offsite.env, line 3"
+dd_line "a value elsewhere" "DTK_DATA_DIR=@R@/var/lib/dtk/site" refused offsite
+hasnt "/var/lib/dtk/site"
+dd_line "accepted: plain" "DTK_DATA_DIR=@R@/var/lib/dtk" accepted
+dd_line "accepted: export, double quotes, slash" 'export CAPTUA_DATA_DIR="@R@/var/lib/captua/"' accepted
+dd_line "accepted: single quotes" "DTK_DATA_DIR='@R@/var/lib/dtk'" accepted offsite
+dd_line "a commented-out line" "# DTK_DATA_DIR=/somewhere/else" accepted offsite
+FAKE_SETUP='chmod 000 "$CAPTUA_TEST_ROOT/var/lib/dtk/offsite.env"' run_case "offsite.env cannot be read" --yes
+eq "$RC" 1 "refused"
+has "could not be read"
+absent /var/lib/captua-rename
+exists /var/lib/dtk
+chmod 600 "$CAPTUA_TEST_ROOT/var/lib/dtk/offsite.env" 2>/dev/null
+
+echo "── R2c round 3: a failed is-enabled query is not a disabled unit ──"
+FAKE_UNIT_AT="$SHA_B" FAKE_ISENABLED_FAILS=dtk run_case "is-enabled fails before the phase" --no-pull --yes
+eq "$RC" 1 "refused"
+has "Could not read whether dtk.service is enabled"
+absent /var/lib/captua-rename
+exists /var/lib/dtk
+FAKE_UNIT_AT="$SHA_B" FAKE_ISENABLED_FAILS_AFTER_STOP=dtk run_case "direct, is-enabled fails after the stop" --no-pull --yes
+eq "$RC" 1 "failed"
+has "Could not read whether dtk.service is enabled"
+has "it is unknown whether dtk.service starts on a reboot"
+hasnt "nothing starts it on a reboot"
+
+echo "── R2c round 4: an offsite.env whose status cannot be read ──"
+FAKE_SETUP='export CAPTUA_TEST_LSTAT_EIO="$CAPTUA_TEST_ROOT/var/lib/dtk/offsite.env"' run_case "lstat fails on offsite.env" --yes
+unset CAPTUA_TEST_LSTAT_EIO
+eq "$RC" 1 "refused"
+has "var/lib/dtk/offsite.env could not be read"
+absent /var/lib/captua-rename
+exists /var/lib/dtk
+FAKE_SETUP='rm -f "$CAPTUA_TEST_ROOT/var/lib/dtk/offsite.env"' run_case "no offsite.env" --yes
+installed
+
+echo "── R2c round 4: an early refusal reports the unit that serves ──"
+FAKE_ISENABLED_FAILS=dtk run_case "is-enabled fails, handed over" --yes
+eq "$RC" 1 "refused"
+has "Could not read whether dtk.service is enabled"
+head_is "$SHA_A" "A (put back)"
+if [ -f "$CASE_DIR/sys/active_dtk" ]; then ok "dtk is still active"; else fail "dtk is not active"; fi
+has "is still serving the previous"
+hasnt "systemctl status captua"
+absent /var/lib/captua-rename
 
 echo ""
 echo "Passed: $PASS  Failed: $FAIL"
