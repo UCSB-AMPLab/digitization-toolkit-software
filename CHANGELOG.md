@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog, and this project uses pre-1.0 semantic versioning.
 
+## [0.3.2] - 2026-11-29
+
+From this release on, an update runs the new version's own update steps in the same run.
+
+### Changed
+- After the pull, scripts/update.sh hands over to the new checkout's update.sh when that file declares it takes over a run (`# captua-update-handover: 1`). The new script continues the run with the commit before the pull as its restore target, the operator's arguments and the update lock still held; it does not fetch again. A hand-over it does not understand is refused and the unit restored. An update to a release without the line carries on as before (NEH-337).
+
+### Fixed
+- After a completed crossing to the merged layout, the update's closing text no longer offers rollback-across-merge.sh, which refuses then (NEH-444).
+
 ## [0.3.1] - 2026-11-28
 
 This release moves the frontend and the backend into this repository, on 0.3.0's code. Nothing in the interface changes. A unit on 0.3.0 crosses to the new layout in its update, and an update that stops during the move can be rolled back to 0.3.0.

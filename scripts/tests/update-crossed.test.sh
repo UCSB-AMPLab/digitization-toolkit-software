@@ -23,7 +23,7 @@
 # on the filesystem test-uuid, mounted at /. A signal "at a phase" is sent
 # by a fake to the update.sh whose pid is in the update lock file.
 #
-# Version: 0.3.1
+# Version: 0.3.2
 
 set -u
 
