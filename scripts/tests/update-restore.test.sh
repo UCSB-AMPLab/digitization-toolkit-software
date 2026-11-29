@@ -371,6 +371,18 @@ if [ -n "${FAKE_PGREP_STUCK_AFTER_B:-}" ] && grep -qx B "$CASE_DIR/sys/started" 
 fi
 exit 1
 EOF2
+# git: the real one; each fetch and merge is logged, so a case can count the
+# pulls.
+REAL_GIT="$(command -v git)"; export REAL_GIT
+cat > "$FAKEBIN/git" <<'EOF2'
+#!/bin/bash
+a=("$@")
+[ "${a[0]:-}" = -C ] && a=("${a[@]:2}")
+case "${a[0]:-}" in
+    fetch|merge) [ -z "${CASE_DIR:-}" ] || echo "git ${a[*]}" >> "$CASE_DIR/log" ;;
+esac
+exec "$REAL_GIT" "$@"
+EOF2
 chmod +x "$FAKEBIN"/*
 export FAKEBIN OLD_IMG NEW_IMG
 
@@ -439,6 +451,41 @@ g -C "$UP/super" commit -qam "A with an old update.sh"
 SHA_A_OLD="$(git -C "$UP/super" rev-parse HEAD)"
 g -C "$UP/super" checkout -q dev
 
+# The hand-over to the new version's update.sh (NEH-337). Each remote branch
+# below carries B and an update.sh with a step that A's update.sh lacks,
+# inserted after step 4f; the step records what the script running it knows,
+# and whether another process can take the update lock.
+STEP_FILE="$WORK/new-step.sh"
+cat > "$STEP_FILE" <<'EOF'
+echo "new step ran: restore=$RESTORE_SHA yes=$ASSUME_YES pid=$$ lockpid=$(head -n 1 "$DTK_LOCK_FILE") lock=$(perl -e 'use Fcntl qw(:flock); open(my $f, "+<", $ARGV[0]) or exit 2; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)' "$DTK_LOCK_FILE" && echo free || echo held)" >> "$CASE_DIR/log"
+EOF
+# branch_with <branch> <from> <filter...>: a commit on a new <branch> from
+# <from>, whose update.sh is this release's with the step, passed through
+# <filter> (a command reading stdin).
+branch_with() {
+    local b="$1" from="$2"; shift 2
+    g -C "$UP/super" checkout -q -b "$b" "$from"
+    awk -v f="$STEP_FILE" '{ print } /^"\$SCRIPT_DIR\/install-system-helper\.sh"$/ { while ((getline l < f) > 0) print l; close(f) }' "$SCRIPTS/update.sh" \
+        | sed "$TESTPATHS" | "$@" > "$UP/super/scripts/update.sh"
+    grep -q "new step ran" "$UP/super/scripts/update.sh" || { echo "fixture: could not insert the new step" >&2; exit 1; }
+    g -C "$UP/super" commit -qam "$b"
+    git -C "$UP/super" rev-parse HEAD
+}
+# step: the new update.sh takes the hand-over. nosupport: it does not declare
+# support for it, as a release from before the hand-over.
+SHA_STEP="$(branch_with step "$SHA_B" cat)" || exit 1
+SHA_NOSUP="$(branch_with nosupport "$SHA_B" grep -vx '# captua-update-handover: 1')" || exit 1
+# v2: the unit runs A2, whose update.sh hands over with marker version 2; the
+# new update.sh declares support for 2 but understands only 1.
+g -C "$UP/super" checkout -q -b v2base "$SHA_A"
+sed "$TESTPATHS; s/^HANDOVER_VERSION=1\$/HANDOVER_VERSION=2/" "$SCRIPTS/update.sh" > "$UP/super/scripts/update.sh"
+g -C "$UP/super" commit -qam "A2: hands over with version 2"
+SHA_A2="$(git -C "$UP/super" rev-parse HEAD)"
+g -C "$UP/super" checkout -q "$SHA_B" -- .
+g -C "$UP/super" commit -qam "B on A2"
+SHA_V2="$(branch_with v2 HEAD awk '{ print } NR == 1 { print "# captua-update-handover: 2" }')" || exit 1
+g -C "$UP/super" checkout -q dev
+
 # The unit: a clone on dev at A, tracking the remote's dev (at B).
 TEMPLATE="$WORK/template"
 git clone -q "$UP/super" "$TEMPLATE" 2>/dev/null
@@ -459,12 +506,16 @@ run_case() {
     PROJECT_ROOT="$CASE_DIR/dtk"
     export PROJECT_ROOT
     cp -R "$TEMPLATE" "$PROJECT_ROOT"
+    # FAKE_UNIT_AT: the unit runs that commit; FAKE_UPSTREAM: its branch
+    # tracks that remote branch.
+    [ -z "${FAKE_UNIT_AT:-}" ] || g -C "$PROJECT_ROOT" reset --hard "$FAKE_UNIT_AT"
+    [ -z "${FAKE_UPSTREAM:-}" ] || g -C "$PROJECT_ROOT" branch --set-upstream-to="origin/$FAKE_UPSTREAM"
     [ -z "${FAKE_BREAK_ORIGIN:-}" ] || g -C "$PROJECT_ROOT" remote set-url origin "$WORK/nonexistent"
     [ -z "${FAKE_DOTENV:-}" ] || printf '%s\n' "$FAKE_DOTENV" > "$PROJECT_ROOT/.env"
     export DTK_TEST_STATE="$CASE_DIR/state"
     mkdir -p "$DTK_TEST_STATE/backups"
-    echo "$SHA_A" > "$DTK_TEST_STATE/backups/last-deployed-SHA"
-    printf 'sha: %s\nimage: %s\n' "$SHA_A" "$OLD_IMG" > "$DTK_TEST_STATE/backups/last-deployed-frontend"
+    echo "${FAKE_UNIT_AT:-$SHA_A}" > "$DTK_TEST_STATE/backups/last-deployed-SHA"
+    printf 'sha: %s\nimage: %s\n' "${FAKE_UNIT_AT:-$SHA_A}" "$OLD_IMG" > "$DTK_TEST_STATE/backups/last-deployed-frontend"
     # The previous version is running: unit active, db up, frontend on the old image.
     touch "$CASE_DIR/sys/active" "$CASE_DIR/docker/db_running" "$CASE_DIR/docker/known_$OLD_IMG"
     echo "$OLD_IMG" > "$CASE_DIR/docker/tag_dtk-frontend_latest"
@@ -2032,6 +2083,137 @@ OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" bash "$PROJECT_ROOT/scripts/u
 eq "$RC" 2 "exit status"
 has "--offline goes with --no-pull only"
 eq "$(cat "$CASE_DIR/log")" "" "nothing run"
+
+# ── The hand-over to the new version's update.sh (NEH-337) ─────────────────
+# step_field <name>: a field of the line the new step logged.
+step_field() { sed -n "s/^new step ran: .*$1=\([^ ]*\).*/\1/p" "$CASE_DIR/log" | head -n 1; }
+count_logged() { grep -c -x -- "$1" "$CASE_DIR/log" 2>/dev/null || true; }
+
+FAKE_UPSTREAM=step run_case "hand-over: a step the new update.sh adds" --yes
+eq "$RC" 0 "exit status"
+has "Handing over to the new version's update.sh"
+logged "new step ran"
+head_is "$SHA_STEP" "the step commit"
+started "A B "
+active
+has "Update complete!"
+eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_STEP" "last-deployed-SHA names the step commit"
+eq "$(cat "$DTK_TEST_STATE/backups/pre-update-SHA")" "$SHA_A" "pre-update-SHA names A"
+CASE="hand-over: what the new update.sh receives"
+eq "$(step_field restore)" "$SHA_A" "the restore target is A"
+eq "$(step_field yes)" 1 "--yes reached it"
+eq "$(step_field lock)" held "the update lock is held while it runs"
+eq "$(step_field lockpid)" "$(step_field pid)" "the lock file names the process running the new update.sh"
+eq "$(count_logged "git fetch origin")" 1 "one fetch"
+eq "$(count_logged "git merge --ff-only origin/step")" 1 "one fast-forward"
+eq "$(printf '%s\n' "$OUT" | grep -c 'Recorded what is running')" 1 "what is running is recorded once"
+eq "$(ls "$CASE_DIR/docker" | grep -c '^tag_dtk-frontend_pre-update-')" 1 "one pre-update tag of the old image"
+no_marker
+
+FAKE_UPSTREAM=step DTK_UPDATE_FAIL_AT=build run_case "hand-over: the new update.sh fails before the stop" --yes
+eq "$RC" 1 "exit status"
+has "Handing over to the new version's update.sh"
+head_is "$SHA_A" A
+backend_is A
+tag_is "$OLD_IMG" "the old image"
+db_is schema-A
+started "A "
+active
+unlogged "systemctl stop"
+has "still serving the previous"
+no_marker
+
+FAKE_UPSTREAM=step FAKE_MIGRATE_FAIL=1 run_case "hand-over: the new update.sh fails in the migration" --yes
+eq "$RC" 1 "exit status"
+has "Handing over to the new version's update.sh"
+logged "new step ran"
+head_is "$SHA_A" A
+backend_is A
+tag_is "$OLD_IMG" "the old image"
+db_is restored
+started "A A "
+active
+no_marker
+eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA still names A"
+
+FAKE_UPSTREAM=nosupport run_case "hand-over: the new update.sh does not take one" --yes
+eq "$RC" 0 "exit status"
+hasnt "Handing over"
+unlogged "new step ran"
+head_is "$SHA_NOSUP" "the commit without hand-over support"
+started "A B "
+has "Update complete!"
+eq "$(count_logged "git fetch origin")" 1 "one fetch"
+eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_NOSUP" "last-deployed-SHA names it"
+
+FAKE_UNIT_AT="$SHA_A2" FAKE_UPSTREAM=v2 run_case "hand-over: an unknown marker version" --yes
+eq "$RC" 1 "exit status"
+has "Handing over to the new version's update.sh"
+has "update.sh understands: its marker version is '2'"
+unlogged "new step ran"
+head_is "$SHA_A2" A2
+tag_is "$OLD_IMG" "the old image"
+db_is schema-A
+started "A "
+active
+unlogged "systemctl stop"
+unlogged "compose build"
+has "still serving the previous"
+no_marker
+
+CAPTUA_UPDATE_HANDOVER=1 CAPTUA_UPDATE_HANDOVER_PID=1 run_case "hand-over: a marker in a run that is not one" --yes
+eq "$RC" 1 "exit status"
+has "hand-over from update.sh in this process: the marker names process 1"
+head_is "$SHA_A" A
+unlogged "git fetch"
+unlogged "compose build"
+unlogged "systemctl stop"
+active
+
+# ── A redeploy of the deployed commit records that commit as the target ───
+# The second run redeploys B: pre-update-SHA then names B, and its dumps
+# are bound to B.
+run_case "redeploy" --yes
+eq "$RC" 0 "exit status"
+eq "$(cat "$DTK_TEST_STATE/backups/pre-update-SHA")" "$SHA_A" "the first run records A"
+CASE="redeploy: the second run"
+perl -e 'select(undef,undef,undef,1.1)'
+run_again "$PROJECT_ROOT/scripts/update.sh" --yes
+eq "$RC" 0 "exit status"
+has "Update complete!"
+has "Rollback target recorded: $SHA_B"
+eq "$(cat "$DTK_TEST_STATE/backups/pre-update-SHA")" "$SHA_B" "pre-update-SHA names B"
+case "$(sed -n 's/^dump: //p' "$DTK_TEST_STATE/backups/pre-update-ref")" in
+    *".for-$SHA_B.sql.gz") ok "pre-update-ref names this run's dump, bound to B" ;;
+    *) fail "pre-update-ref does not name this run's dump" ;;
+esac
+
+# ── A run cut off between the exec and the new script's trap ───────────────
+# What a signal there leaves: the checkout on the new commit, the previous
+# version serving, nothing built, the records as before the run. The next
+# ordinary update installs the new commit, from A.
+FAKE_UPSTREAM=step run_case "after a hand-over cut off" --yes   # builds the case; reset below
+rm -rf "$CASE_DIR"; mkdir -p "$CASE_DIR/sys" "$CASE_DIR/docker"
+cp -R "$TEMPLATE" "$PROJECT_ROOT"
+g -C "$PROJECT_ROOT" branch --set-upstream-to=origin/step
+g -C "$PROJECT_ROOT" merge --ff-only origin/step
+mkdir -p "$DTK_TEST_STATE/backups"; echo "$SHA_A" > "$DTK_TEST_STATE/backups/last-deployed-SHA"
+printf 'sha: %s\nimage: %s\n' "$SHA_A" "$OLD_IMG" > "$DTK_TEST_STATE/backups/last-deployed-frontend"
+touch "$CASE_DIR/sys/active" "$CASE_DIR/docker/db_running" "$CASE_DIR/docker/known_$OLD_IMG"
+echo "$OLD_IMG" > "$CASE_DIR/docker/tag_dtk-frontend_latest"; echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
+echo A > "$CASE_DIR/sys/started"; echo lock-A > "$CASE_DIR/pixi_env"; echo schema-A > "$CASE_DIR/db_state"
+CASE="after a hand-over cut off: the next run"
+run_again "$PROJECT_ROOT/scripts/update.sh" --yes
+eq "$RC" 0 "exit status"
+has "code:     $SHA_A"
+has "Handing over to the new version's update.sh"
+logged "new step ran"
+eq "$(step_field restore)" "$SHA_A" "the restore target is A"
+head_is "$SHA_STEP" "the step commit"
+started "A B "
+eq "$(cat "$DTK_TEST_STATE/backups/pre-update-SHA")" "$SHA_A" "pre-update-SHA names A"
+eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_STEP" "last-deployed-SHA names the step commit"
+eq "$(ls "$DTK_TEST_STATE/backups" | grep -c "\.for-$SHA_A\.sql\.gz\$")" 1 "the dump is bound to A"
 
 # ── The test-only switch refuses an unknown point ───────────────────────────
 DTK_UPDATE_FAIL_AT=nowhere run_case "unknown failure point" --yes
