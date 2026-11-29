@@ -26,9 +26,12 @@ from pydantic_settings import (
 # default is read. Spaces are a value in the process environment or quoted in
 # a file; python-dotenv strips an unquoted value, so `CAPTUA_X=   ` is empty.
 # The units' files keep DTK_ names: a rollback restores code that reads only those.
+# NOTE(R2): 0.3.2's update rewrites a unit's keys to CAPTUA_ before the new
+# code starts. The fallback goes in the first release after every unit has
+# taken 0.3.2.
 NEW_PREFIX = "CAPTUA_"
 OLD_PREFIX = "DTK_"
-ENV_FILES = ("../.env", "/var/lib/dtk/offsite.env")
+ENV_FILES = ("../.env", "/var/lib/captua/offsite.env")
 
 logger = logging.getLogger(__name__)
 
@@ -94,8 +97,8 @@ class Settings(BaseSettings):
     DATABASE_HOST: str = "db"
     DATABASE_PORT: int = 5432
     DATABASE_NAME: str = "digitization_toolkit"
-    DATA_DIR: str = Field(default="/var/lib/dtk", validation_alias=_names("DATA_DIR"))
-    LOG_DIR: str = Field(default="/var/log/dtk", validation_alias=_names("LOG_DIR"))
+    DATA_DIR: str = Field(default="/var/lib/captua", validation_alias=_names("DATA_DIR"))
+    LOG_DIR: str = Field(default="/var/log/captua", validation_alias=_names("LOG_DIR"))
     # Level for the backend's own loggers (`app.*`, `capture.*`) on stderr,
     # which the journal records on the appliance (app.core.logging_setup).
     # LOG_DIR above is something else: the rotating capture logs' folder.
@@ -168,7 +171,7 @@ class Settings(BaseSettings):
     # reads it again, so creating or removing it needs no restart. An upgrade
     # creates it before writing the tenant to offsite.env and removes it after
     # the one-time commands (adopt, mark-freed, ...). Empty: offsite-hold in
-    # DATA_DIR, /var/lib/dtk/offsite-hold on a unit.
+    # DATA_DIR, /var/lib/captua/offsite-hold on a unit.
     OFFSITE_HOLD_FILE: str = Field(default="", validation_alias=_names("OFFSITE_HOLD_FILE"))
 
     # Fisqua, which the unit sends each handed-over volume's capture manifest

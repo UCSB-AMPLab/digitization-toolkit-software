@@ -55,7 +55,7 @@ set +x
 #      outcome this whole script exists to prevent.
 #
 #   2. Write the per-unit rclone remote, IF and ONLY IF key material was
-#      supplied, and record the settings in /var/lib/dtk/offsite.env. No key
+#      supplied, and record the settings in /var/lib/captua/offsite.env. No key
 #      material means no remote. It never invents, guesses or defaults a
 #      credential, and it never replaces an existing one unless the run is
 #      given --replace-credential together with complete key material (see
@@ -81,7 +81,7 @@ set +x
 # provisioning and updates happen on units that may have no connectivity,
 # which is why update.sh carries its own internet-honesty check.
 #
-# Does not start, stop or restart the dtk service: callers manage that on
+# Does not start, stop or restart the captua service: callers manage that on
 # their own schedule and this script must not add a restart neither of them
 # is already doing.
 #
@@ -128,20 +128,20 @@ set +x
 # by the rule the backend applies to it, so that a value the backend would
 # refuse is refused here, at provisioning, with the reason:
 #
-#   DTK_OFFSITE_TENANT          --tenant NAME. The prefix every object of this
+#   CAPTUA_OFFSITE_TENANT          --tenant NAME. The prefix every object of this
 #                               unit is keyed under. The rule is TENANT_PATTERN
 #                               in backend app/core/image_upload.py. Replacing
 #                               a recorded tenant also needs --change-tenant.
-#   DTK_OFFSITE_DUMP_RECIPIENT  --dump-recipient age1... The age X25519 PUBLIC
+#   CAPTUA_OFFSITE_DUMP_RECIPIENT  --dump-recipient age1... The age X25519 PUBLIC
 #                               key the catalogue dump is encrypted to
 #                               (backend app/core/catalogue_backup.py,
 #                               dump_recipient). The private half never comes
 #                               near the unit, and this script refuses one.
-#   DTK_OFFSITE_READ_REMOTE     <name>:<bucket>, the remote an admin restore of
+#   CAPTUA_OFFSITE_READ_REMOTE     <name>:<bucket>, the remote an admin restore of
 #                               freed files reads through. Written when a READ
 #                               key is supplied, as a second section in the
 #                               same rclone config, from the key file named by
-#                               DTK_OFFSITE_KEY_FILE (READ_KEY_ID, READ_APP_KEY)
+#                               CAPTUA_OFFSITE_KEY_FILE (READ_KEY_ID, READ_APP_KEY)
 #                               and never from the environment.
 #
 # The tenant and the recipient are ARGUMENTS for the reason --prefix is: the
@@ -156,8 +156,8 @@ set +x
 # https://<tenant>.fisqua.org in production and
 # https://<tenant>.staging.fisqua.org in staging:
 #
-#   DTK_FISQUA_TOKEN  this unit's token, from a FISQUA_TOKEN= line in the key
-#                     file named by DTK_OFFSITE_KEY_FILE, and from nowhere
+#   CAPTUA_FISQUA_TOKEN  this unit's token, from a FISQUA_TOKEN= line in the key
+#                     file named by CAPTUA_OFFSITE_KEY_FILE, and from nowhere
 #                     else. Handled as the B2 application keys are: never
 #                     printed, never in a diagnostic, never on an argument
 #                     list, and refused unprinted when it is outside
@@ -167,7 +167,7 @@ set +x
 #                     a token and stay unconfigured without saying so.
 #                     Not taken under --advisory, for the read key's reason
 #                     (see 2.2b).
-#   DTK_FISQUA_ENV    --fisqua-env production|staging.
+#   CAPTUA_FISQUA_ENV    --fisqua-env production|staging.
 #
 # Both are carried forward on a run that does not give them, like the other
 # keys. A changed value of either is applied with a note. Neither has a guard
@@ -230,7 +230,7 @@ usage() {
     echo "                             [--replace-credential]"
     echo "  Key material, for the write key, the optional read key and the"
     echo "  optional Fisqua token, comes from the file named by"
-    echo "  DTK_OFFSITE_KEY_FILE; run with no key material to see its format."
+    echo "  CAPTUA_OFFSITE_KEY_FILE; run with no key material to see its format."
     echo "  --replace-credential, with complete key material only, moves the"
     echo "  rclone config this run inspects to <path>.replaced-<UTC time> and"
     echo "  writes a new one. The moved file holds the previous credential: it"
@@ -330,14 +330,14 @@ fi
 # calls it, or run by hand. The rclone config file is owned by this user
 # because the backend reads it as this user.
 if [ -n "${SUDO_USER:-}" ]; then
-    DTK_USER="$SUDO_USER"
+    CAPTUA_USER="$SUDO_USER"
 else
     # No SUDO_USER means a service unit or a plain root shell, where whoami
     # is root: the file this script writes would then be unreadable by the
     # user the backend runs as. The checkout's owner is that user. Reproduced
     # on the bench unit 2026-10-20: update.sh under systemd-run wrote
     # offsite.env as root 0600 and the backend could not start.
-    DTK_USER="$(stat -c %U "$PROJECT_ROOT" 2>/dev/null || whoami)"
+    CAPTUA_USER="$(stat -c %U "$PROJECT_ROOT" 2>/dev/null || whoami)"
 fi
 
 # ── Pin ─────────────────────────────────────────────────────────────────────
@@ -365,8 +365,8 @@ RCLONE_MIN_VERSION="1.70.0"
 #   RCLONE_INSTALL_PATH   where a pinned build gets INSTALLED
 #   RCLONE_USE_BIN        which executable the backend is told to RUN
 #
-# One variable read from DTK_RCLONE_BIN would be wrong in both directions.
-# DTK_RCLONE_BIN is a .env key that update.sh exports before calling this
+# One variable read from CAPTUA_RCLONE_BIN would be wrong in both directions.
+# CAPTUA_RCLONE_BIN is a .env key that update.sh exports before calling this
 # script, and .env.example ships it as the bare word `rclone`, so read as an
 # install DESTINATION it would target the current working directory. In the
 # other direction, a unit with no /usr/local/bin/rclone but a new-enough
@@ -374,7 +374,7 @@ RCLONE_MIN_VERSION="1.70.0"
 # /usr/local/bin/rclone for it would name a path with no file at it, so the
 # backend would shell out to nothing.
 #
-# /usr/local/bin precedes /usr/bin on the default PATH and on dtk.service's
+# /usr/local/bin precedes /usr/bin on the default PATH and on captua.service's
 # explicit PATH, so a pinned build installed there shadows an apt one rather
 # than fighting dpkg over /usr/bin/rclone.
 RCLONE_INSTALL_PATH="${PREFIX}/usr/local/bin/rclone"
@@ -382,13 +382,13 @@ RCLONE_USE_BIN=""
 
 # Per-unit, outside the repository, on the same state directory as the
 # secrets-provenance marker generate-secrets.sh writes. Outside the repo means
-# it cannot be committed by accident; /var/lib/dtk is already owned by
-# DTK_USER after setup.sh's step 2.
-RCLONE_CONFIG_DEFAULT="${PREFIX}/var/lib/dtk/rclone.conf"
+# it cannot be committed by accident; /var/lib/captua is already owned by
+# CAPTUA_USER after setup.sh's step 2.
+RCLONE_CONFIG_DEFAULT="${PREFIX}/var/lib/captua/rclone.conf"
 RCLONE_CONFIG_PATH="$RCLONE_CONFIG_DEFAULT"
 # Whether THIS RUN can vouch for that path. Three things establish it: the run
 # wrote a credential there, offsite.env already named it, or --config-path
-# named it on the command line. When none of those holds, DTK_RCLONE_CONFIG is
+# named it on the command line. When none of those holds, CAPTUA_RCLONE_CONFIG is
 # left OUT of offsite.env rather than written, so a path this run never
 # established is not overridden — see write_offsite_env.
 #
@@ -397,17 +397,17 @@ RCLONE_CONFIG_PATH="$RCLONE_CONFIG_DEFAULT"
 # evidence would be the section NAME, which is not evidence at all:
 #
 #   .env selects a working /opt/archive/live.conf; offsite.env records
-#   DTK_OFFSITE_REMOTE=b2unit:archive and omits DTK_RCLONE_CONFIG; the default
-#   /var/lib/dtk/rclone.conf holds a complete [b2unit] for a different
+#   CAPTUA_OFFSITE_REMOTE=b2unit:archive and omits CAPTUA_RCLONE_CONFIG; the default
+#   /var/lib/captua/rclone.conf holds a complete [b2unit] for a different
 #   institution's bucket, left behind by an earlier provisioning attempt.
 #
 # A run that treated the section name as evidence would inspect the default
 # path, find a complete [b2unit], conclude that this was the credential behind
-# the recorded remote, and write DTK_RCLONE_CONFIG=/var/lib/dtk/rclone.conf —
+# the recorded remote, and write CAPTUA_RCLONE_CONFIG=/var/lib/captua/rclone.conf —
 # promoting the stale credential over the working one, and reporting success.
 #
 # So a routine update PRESERVES an omitted path: it rewrites offsite.env
-# without DTK_RCLONE_CONFIG, and whatever .env sets stays in force. The
+# without CAPTUA_RCLONE_CONFIG, and whatever .env sets stays in force. The
 # bucket-only recovery, which does need the path recorded beside the selector
 # it writes, REQUIRES the path to be named with --config-path rather than
 # inferring it from a section name.
@@ -416,14 +416,14 @@ CONFIG_PATH_ESTABLISHED=0
 # The settings file this script owns. Fixed, because the backend names the
 # same path beside the project .env; the only thing that moves it is --prefix,
 # for a dry run.
-OFFSITE_ENV_PATH="${PREFIX}/var/lib/dtk/offsite.env"
+OFFSITE_ENV_PATH="${PREFIX}/var/lib/captua/offsite.env"
 
 # The remote name this script WRITES into the rclone config. The remote it
 # INSPECTS is whichever one offsite.env actually names, which is not always
 # this one.
 RCLONE_REMOTE_NAME="b2unit"
 # The section the READ key is written under, in the same config file: the
-# backend runs every rclone call with the one DTK_RCLONE_CONFIG
+# backend runs every rclone call with the one CAPTUA_RCLONE_CONFIG
 # (_rclone_argv in backend app/core/catalogue_backup.py), restore included.
 # A name of its own, so that the read key can never be what the write remote
 # authenticates with, nor the reverse.
@@ -555,7 +555,7 @@ bounded() {   # bounded <seconds> <command> [args...]
 # produces is sourced by root in update.sh or rollback-update.sh, but its
 # values still reach parsers:
 #
-#   • /var/lib/dtk/offsite.env is parsed by python-dotenv in the backend.
+#   • /var/lib/captua/offsite.env is parsed by python-dotenv in the backend.
 #   • The rclone config is an INI file, where a newline or a '[' in a value
 #     adds or redirects a remote — see valid_b2_token.
 #   • A value that is merely wrong, rather than hostile, is caught here at
@@ -620,7 +620,7 @@ ABS_PATH_RULE="an absolute path, characters A-Z a-z 0-9 . _ / + -"
 # The class every value written into offsite.env must match.
 OFFSITE_VALUE_CLASS='^[A-Za-z0-9._:/+-]*$'
 
-# DTK_OFFSITE_TENANT, by the backend's own rule: TENANT_PATTERN,
+# CAPTUA_OFFSITE_TENANT, by the backend's own rule: TENANT_PATTERN,
 # ^[a-z0-9]+(-[a-z0-9]+)*$, applied by configured_tenant() in backend
 # app/core/image_upload.py. One path segment, so a mistyped prefix never
 # becomes an object key.
@@ -659,7 +659,7 @@ valid_tenant() {
 }
 TENANT_RULE="1 to 63 lowercase letters, digits and single hyphens, starting with a letter and not ending with a hyphen; not platform, www, api, admin or app; e.g. ahr, sbmal, captua-test"
 
-# DTK_OFFSITE_DUMP_RECIPIENT, by the rule the backend applies: dump_recipient()
+# CAPTUA_OFFSITE_DUMP_RECIPIENT, by the rule the backend applies: dump_recipient()
 # in backend app/core/catalogue_backup.py passes the stripped value to
 # pyrage.x25519.Recipient.from_str (pyrage 1.4.0, pinned in backend
 # pixi.toml). That parser was asked directly, on 2026-10-24, what it accepts:
@@ -710,7 +710,7 @@ valid_age_recipient() {
 }
 RECIPIENT_RULE="an age X25519 public key: age1 and 58 more bech32 characters (62 in all), one case throughout, with a valid checksum"
 
-# DTK_FISQUA_TOKEN, by Fisqua's rule: contract 1.2, section 9, issues each
+# CAPTUA_FISQUA_TOKEN, by Fisqua's rule: contract 1.2, section 9, issues each
 # unit a token of 32 random bytes written as 64 lowercase hex characters.
 # Exactly that, so a token with a character lost or gained in the paste, or
 # one changed to upper case, is refused here rather than becoming a 401 in the
@@ -724,7 +724,7 @@ valid_fisqua_token() {
     [[ "$1" =~ ^[0123456789abcdef]{64}$ ]]
 }
 FISQUA_TOKEN_RULE="exactly 64 lowercase hexadecimal characters (0-9, a-f), as Fisqua issues it"
-# DTK_FISQUA_ENV: one of two words, spelled exactly.
+# CAPTUA_FISQUA_ENV: one of two words, spelled exactly.
 valid_fisqua_env() { [ "$1" = production ] || [ "$1" = staging ]; }
 FISQUA_ENV_RULE="production or staging"
 
@@ -759,7 +759,7 @@ reject_recipient() {   # reject_recipient <where it came from> <the value>
 
 # A remote specification, <remote>:<bucket>, as this script writes one: the
 # name in the class config_remote_state will inspect, and a bucket. The
-# backend does not parse DTK_OFFSITE_READ_REMOTE beyond requiring it to be
+# backend does not parse CAPTUA_OFFSITE_READ_REMOTE beyond requiring it to be
 # non-empty (offsite_free.py on backend/free-local-space); it appends the
 # object key to it, so it must name the remote and bucket the uploads went to.
 valid_remote_spec() {
@@ -791,9 +791,9 @@ reject_value() {   # reject_value <what it is> <the value> <the rule>
 #
 # One writer, one grammar, rebuilt whole on every run rather than edited in
 # place. .env.example's offsite section records the division of labour: this
-# script writes DTK_OFFSITE_REMOTE, DTK_RCLONE_BIN, DTK_RCLONE_CONFIG,
-# DTK_OFFSITE_READ_REMOTE, DTK_OFFSITE_TENANT, DTK_OFFSITE_DUMP_RECIPIENT,
-# DTK_FISQUA_TOKEN and DTK_FISQUA_ENV here; the backend reads this file IN
+# script writes CAPTUA_OFFSITE_REMOTE, CAPTUA_RCLONE_BIN, CAPTUA_RCLONE_CONFIG,
+# CAPTUA_OFFSITE_READ_REMOTE, CAPTUA_OFFSITE_TENANT, CAPTUA_OFFSITE_DUMP_RECIPIENT,
+# CAPTUA_FISQUA_TOKEN and CAPTUA_FISQUA_ENV here; the backend reads this file IN
 # ADDITION to the project .env, and this file WINS on a conflict.
 #
 # Because this script is the only writer, the whole file is checkable against
@@ -822,18 +822,18 @@ reject_value() {   # reject_value <what it is> <the value> <the rule>
 # emits no blank lines anywhere, so none of that loses anything.
 #
 # That same command substitution also drops NUL bytes, which is not a
-# formatting nicety: `DTK_OFFSITE_REMOTE<NUL>=b2unit:x` would reach the line
+# formatting nicety: `CAPTUA_OFFSITE_REMOTE<NUL>=b2unit:x` would reach the line
 # grammar below with the NUL gone and validate, while python-dotenv in the
 # backend reads a key name this script never wrote. The file's bytes are
 # therefore counted before any of its lines are read.
 OFFSITE_STATUS=""      # ok | absent | malformed | unreadable | secret
-OFFSITE_CFG=""         # DTK_RCLONE_CONFIG as recorded, when non-empty
-OFFSITE_REMOTE=""      # DTK_OFFSITE_REMOTE as recorded, when non-empty
-OFFSITE_TENANT_REC=""  # DTK_OFFSITE_TENANT as recorded, when non-empty
-OFFSITE_RECIPIENT_REC=""   # DTK_OFFSITE_DUMP_RECIPIENT as recorded
-OFFSITE_READ_REMOTE_REC=""  # DTK_OFFSITE_READ_REMOTE as recorded
-OFFSITE_FISQUA_TOKEN_REC=""  # DTK_FISQUA_TOKEN as recorded; never printed
-OFFSITE_FISQUA_ENV_REC=""    # DTK_FISQUA_ENV as recorded
+OFFSITE_CFG=""         # CAPTUA_RCLONE_CONFIG as recorded, when non-empty
+OFFSITE_REMOTE=""      # CAPTUA_OFFSITE_REMOTE as recorded, when non-empty
+OFFSITE_TENANT_REC=""  # CAPTUA_OFFSITE_TENANT as recorded, when non-empty
+OFFSITE_RECIPIENT_REC=""   # CAPTUA_OFFSITE_DUMP_RECIPIENT as recorded
+OFFSITE_READ_REMOTE_REC=""  # CAPTUA_OFFSITE_READ_REMOTE as recorded
+OFFSITE_FISQUA_TOKEN_REC=""  # CAPTUA_FISQUA_TOKEN as recorded; never printed
+OFFSITE_FISQUA_ENV_REC=""    # CAPTUA_FISQUA_ENV as recorded
 OFFSITE_BAD_LINE=""    # the offending line when malformed
 OFFSITE_BAD_WHY=""     # why that line is not in the grammar
 read_offsite_env() {
@@ -897,7 +897,7 @@ read_offsite_env() {
         case "$line" in
             "#"*) continue ;;
         esac
-        if ! [[ "$line" =~ ^(DTK_RCLONE_BIN|DTK_RCLONE_CONFIG|DTK_OFFSITE_REMOTE|DTK_OFFSITE_READ_REMOTE|DTK_OFFSITE_TENANT|DTK_OFFSITE_DUMP_RECIPIENT|DTK_FISQUA_TOKEN|DTK_FISQUA_ENV)=[A-Za-z0-9._:/+-]*$ ]]; then
+        if ! [[ "$line" =~ ^(CAPTUA_RCLONE_BIN|CAPTUA_RCLONE_CONFIG|CAPTUA_OFFSITE_REMOTE|CAPTUA_OFFSITE_READ_REMOTE|CAPTUA_OFFSITE_TENANT|CAPTUA_OFFSITE_DUMP_RECIPIENT|CAPTUA_FISQUA_TOKEN|CAPTUA_FISQUA_ENV)=[A-Za-z0-9._:/+-]*$ ]]; then
             OFFSITE_STATUS="malformed"
             OFFSITE_BAD_LINE="$line"
             if [ -z "$line" ]; then
@@ -919,13 +919,13 @@ read_offsite_env() {
         esac
         seen="$seen $key"
         case "$key" in
-            DTK_RCLONE_CONFIG)  OFFSITE_CFG="$value" ;;
-            DTK_OFFSITE_REMOTE) OFFSITE_REMOTE="$value" ;;
-            DTK_OFFSITE_READ_REMOTE)    OFFSITE_READ_REMOTE_REC="$value" ;;
-            DTK_OFFSITE_TENANT)         OFFSITE_TENANT_REC="$value" ;;
-            DTK_OFFSITE_DUMP_RECIPIENT) OFFSITE_RECIPIENT_REC="$value" ;;
-            DTK_FISQUA_TOKEN)           OFFSITE_FISQUA_TOKEN_REC="$value" ;;
-            DTK_FISQUA_ENV)             OFFSITE_FISQUA_ENV_REC="$value" ;;
+            CAPTUA_RCLONE_CONFIG)  OFFSITE_CFG="$value" ;;
+            CAPTUA_OFFSITE_REMOTE) OFFSITE_REMOTE="$value" ;;
+            CAPTUA_OFFSITE_READ_REMOTE)    OFFSITE_READ_REMOTE_REC="$value" ;;
+            CAPTUA_OFFSITE_TENANT)         OFFSITE_TENANT_REC="$value" ;;
+            CAPTUA_OFFSITE_DUMP_RECIPIENT) OFFSITE_RECIPIENT_REC="$value" ;;
+            CAPTUA_FISQUA_TOKEN)           OFFSITE_FISQUA_TOKEN_REC="$value" ;;
+            CAPTUA_FISQUA_ENV)             OFFSITE_FISQUA_ENV_REC="$value" ;;
         esac
     done <<< "$content"
     OFFSITE_STATUS="ok"
@@ -964,10 +964,10 @@ offsite_malformed() {
     echo "    disagreeing about what the unit is configured to do is worse"
     echo "    than refusing to guess."
     echo "    Delete it and re-run to have it rebuilt, or reduce every line to"
-    echo "    a '#' comment or a plain KEY=value in DTK_RCLONE_BIN,"
-    echo "    DTK_RCLONE_CONFIG, DTK_OFFSITE_REMOTE, DTK_OFFSITE_READ_REMOTE,"
-    echo "    DTK_OFFSITE_TENANT, DTK_OFFSITE_DUMP_RECIPIENT, DTK_FISQUA_TOKEN"
-    echo "    or DTK_FISQUA_ENV."
+    echo "    a '#' comment or a plain KEY=value in CAPTUA_RCLONE_BIN,"
+    echo "    CAPTUA_RCLONE_CONFIG, CAPTUA_OFFSITE_REMOTE, CAPTUA_OFFSITE_READ_REMOTE,"
+    echo "    CAPTUA_OFFSITE_TENANT, CAPTUA_OFFSITE_DUMP_RECIPIENT, CAPTUA_FISQUA_TOKEN"
+    echo "    or CAPTUA_FISQUA_ENV."
 }
 
 # Write offsite.env whole, atomically: a temp file in the same directory, all
@@ -987,13 +987,13 @@ offsite_malformed() {
 # backend's env_file tuple, so a key present here wins over the same key in
 # .env — and present-but-empty wins with nothing.
 #
-#   <remote>: DTK_OFFSITE_REMOTE written empty would override a working
+#   <remote>: CAPTUA_OFFSITE_REMOTE written empty would override a working
 #   remote that .env configures. The backend reads absent and empty alike, so
 #   omitting it is both equivalent and safe.
 #
 #   <config-path>: the same hazard. On a working unit whose .env says
-#   DTK_RCLONE_CONFIG=/opt/archive/rclone.conf, with its remote preserved from
-#   offsite.env, writing /var/lib/dtk/rclone.conf here — a file that need not
+#   CAPTUA_RCLONE_CONFIG=/opt/archive/rclone.conf, with its remote preserved from
+#   offsite.env, writing /var/lib/captua/rclone.conf here — a file that need not
 #   exist — would turn working backup into failing backup while the run
 #   reported success. So the path is recorded only when THIS RUN established
 #   it: it wrote a credential there, it read that same path out of
@@ -1043,41 +1043,41 @@ write_offsite_env() {   # <bin> <config-path> <remote> <read-remote> <tenant> <r
         echo "  Nothing was written."
         return 1
     fi
-    local -a wants=("DTK_RCLONE_BIN=$bin") omitted=()
+    local -a wants=("CAPTUA_RCLONE_BIN=$bin") omitted=()
     if [ -n "$cfg" ]; then
-        wants+=("DTK_RCLONE_CONFIG=$cfg")
+        wants+=("CAPTUA_RCLONE_CONFIG=$cfg")
     else
-        omitted+=("DTK_RCLONE_CONFIG")
+        omitted+=("CAPTUA_RCLONE_CONFIG")
     fi
     if [ -n "$remote" ]; then
-        wants+=("DTK_OFFSITE_REMOTE=$remote")
+        wants+=("CAPTUA_OFFSITE_REMOTE=$remote")
     else
-        omitted+=("DTK_OFFSITE_REMOTE")
+        omitted+=("CAPTUA_OFFSITE_REMOTE")
     fi
     if [ -n "$read_remote" ]; then
-        wants+=("DTK_OFFSITE_READ_REMOTE=$read_remote")
+        wants+=("CAPTUA_OFFSITE_READ_REMOTE=$read_remote")
     else
-        omitted+=("DTK_OFFSITE_READ_REMOTE")
+        omitted+=("CAPTUA_OFFSITE_READ_REMOTE")
     fi
     if [ -n "$tenant" ]; then
-        wants+=("DTK_OFFSITE_TENANT=$tenant")
+        wants+=("CAPTUA_OFFSITE_TENANT=$tenant")
     else
-        omitted+=("DTK_OFFSITE_TENANT")
+        omitted+=("CAPTUA_OFFSITE_TENANT")
     fi
     if [ -n "$recipient" ]; then
-        wants+=("DTK_OFFSITE_DUMP_RECIPIENT=$recipient")
+        wants+=("CAPTUA_OFFSITE_DUMP_RECIPIENT=$recipient")
     else
-        omitted+=("DTK_OFFSITE_DUMP_RECIPIENT")
+        omitted+=("CAPTUA_OFFSITE_DUMP_RECIPIENT")
     fi
     if [ -n "$fisqua_token" ]; then
-        wants+=("DTK_FISQUA_TOKEN=$fisqua_token")
+        wants+=("CAPTUA_FISQUA_TOKEN=$fisqua_token")
     else
-        omitted+=("DTK_FISQUA_TOKEN")
+        omitted+=("CAPTUA_FISQUA_TOKEN")
     fi
     if [ -n "$fisqua_env" ]; then
-        wants+=("DTK_FISQUA_ENV=$fisqua_env")
+        wants+=("CAPTUA_FISQUA_ENV=$fisqua_env")
     else
-        omitted+=("DTK_FISQUA_ENV")
+        omitted+=("CAPTUA_FISQUA_ENV")
     fi
     if ! {
         echo "# Digitization Toolkit — offsite catalogue backup (NEH-249, NEH-227)."
@@ -1088,11 +1088,11 @@ write_offsite_env() {   # <bin> <config-path> <remote> <read-remote> <tenant> <r
         echo "#"
         echo "# The backend reads this in addition to the project .env, and a key"
         echo "# present here wins over the same key in .env. A key that is ABSENT"
-        echo "# here overrides nothing: DTK_OFFSITE_REMOTE is written only when a"
-        echo "# remote was actually recorded, DTK_RCLONE_CONFIG only when the run"
+        echo "# here overrides nothing: CAPTUA_OFFSITE_REMOTE is written only when a"
+        echo "# remote was actually recorded, CAPTUA_RCLONE_CONFIG only when the run"
         echo "# that wrote this file established the config path itself, and the"
         echo "# read remote, tenant, dump recipient and Fisqua settings only when"
-        echo "# given or recorded. DTK_FISQUA_TOKEN is a secret: this file stays"
+        echo "# given or recorded. CAPTUA_FISQUA_TOKEN is a secret: this file stays"
         echo "# mode 0600."
         printf '%s\n' "${wants[@]}"
     } > "$tmp"; then
@@ -1105,7 +1105,7 @@ write_offsite_env() {   # <bin> <config-path> <remote> <read-remote> <tenant> <r
     # to be right — and a write that ran out of space mid-file returns
     # success often enough that the status alone is not evidence. Each line is
     # matched whole and literally, and a check that could not RUN is a refusal
-    # rather than a pass. (One of these values is a secret: DTK_FISQUA_TOKEN.
+    # rather than a pass. (One of these values is a secret: CAPTUA_FISQUA_TOKEN.
     # The rest are two paths, two remote names with their bucket, a prefix, an
     # age PUBLIC key and an environment name. The B2 application keys go only
     # to the rclone config file and never through here, and an age private key
@@ -1121,7 +1121,7 @@ write_offsite_env() {   # <bin> <config-path> <remote> <read-remote> <tenant> <r
         if [ "$st" -ne 0 ]; then
             rm -f "$tmp"
             shown="$want"
-            case "$want" in DTK_FISQUA_TOKEN=*) shown="DTK_FISQUA_TOKEN=(not printed)" ;; esac
+            case "$want" in CAPTUA_FISQUA_TOKEN=*) shown="CAPTUA_FISQUA_TOKEN=(not printed)" ;; esac
             echo "✗ rclone: the new $OFFSITE_ENV_PATH was not promoted. The check for"
             echo "      $shown"
             if [ "$st" -eq 1 ]; then
@@ -1152,10 +1152,10 @@ write_offsite_env() {   # <bin> <config-path> <remote> <read-remote> <tenant> <r
             return 1
         fi
     done
-    if ! chown "$DTK_USER:$DTK_USER" "$tmp"; then
+    if ! chown "$CAPTUA_USER:$CAPTUA_USER" "$tmp"; then
         rm -f "$tmp"
         echo "✗ rclone: could not set the owner of the new $OFFSITE_ENV_PATH to"
-        echo "  $DTK_USER. Nothing was written."
+        echo "  $CAPTUA_USER. Nothing was written."
         return 1
     fi
     # Under --replace-credential, publishing these settings is also what makes
@@ -1367,7 +1367,7 @@ config_remote_state() {   # <rclone> <file> <remote>
 CONFIG_ID_COMPARER='
 import json, os, sys
 want = sys.argv[1]
-supplied = os.environ.get("DTK_CMP_KEY_ID", "")
+supplied = os.environ.get("CAPTUA_CMP_KEY_ID", "")
 try:
     data = json.load(sys.stdin)
 except Exception:
@@ -1399,7 +1399,7 @@ config_section_key_id_matches() {   # <rclone> <file> <remote> <supplied key id>
         echo "unknown"; return 0
     fi
     if answer="$(printf '%s' "$dump" \
-                   | DTK_CMP_KEY_ID="$supplied" \
+                   | CAPTUA_CMP_KEY_ID="$supplied" \
                      python3 -I -c "$CONFIG_ID_COMPARER" "$want" 2>/dev/null)"; then
         st=0
     else
@@ -1492,7 +1492,7 @@ probe_listing_once() {
             echo "    remote is recorded; check the key id, the application key, the"
             echo "    bucket name, and that the key grants listFiles there. Run"
             echo "    this to see what rclone says:"
-            echo "      sudo -u $DTK_USER $RCLONE_USE_BIN --config $RCLONE_CONFIG_PATH \\"
+            echo "      sudo -u $CAPTUA_USER $RCLONE_USE_BIN --config $RCLONE_CONFIG_PATH \\"
             echo "          lsf --max-depth 1 $where"
             RUN_PROBE="a listing of $where did not succeed"
         fi
@@ -1506,7 +1506,7 @@ probe_listing_once() {
 # ── The read remote ─────────────────────────────────────────────────────────
 #
 # The second section of the same config file, holding the key an admin restore
-# of freed files reads through (DTK_OFFSITE_READ_REMOTE). The rules are the
+# of freed files reads through (CAPTUA_OFFSITE_READ_REMOTE). The rules are the
 # write remote's, carried over:
 #
 #   • never replaced: a [b2read] that exists with another key id, or that
@@ -1575,7 +1575,7 @@ config_others_digest() {   # <rclone> <file> <section to leave out>
 # that setting governs what rclone does when it deletes, and this key cannot.
 emit_read_section() {
     cat <<RCLONE_READ_CONF
-# Read key for restoring freed files (DTK_OFFSITE_READ_REMOTE): listFiles and
+# Read key for restoring freed files (CAPTUA_OFFSITE_READ_REMOTE): listFiles and
 # readFiles only, under this unit's tenant prefix. Never the upload key.
 [$RCLONE_READ_REMOTE_NAME]
 type = b2
@@ -1621,7 +1621,7 @@ reconcile_recorded_read_remote() {   # <upload remote name> <bucket> <fresh|new|
     name="${READ_REMOTE_FINAL%%:*}"
     rbucket="${READ_REMOTE_FINAL#*:}"
     if [ "$name" = "$up" ] || [ "$name" = "$RCLONE_REMOTE_NAME" ]; then
-        echo "✗ rclone: $OFFSITE_ENV_PATH records DTK_OFFSITE_READ_REMOTE=$READ_REMOTE_FINAL,"
+        echo "✗ rclone: $OFFSITE_ENV_PATH records CAPTUA_OFFSITE_READ_REMOTE=$READ_REMOTE_FINAL,"
         echo "  which names the upload remote [$name]. The read remote must be a"
         echo "  section of its own, holding a different key. $OFFSITE_ENV_PATH"
         echo "  was not changed. Remove that line, or supply READ_KEY_ID and"
@@ -1632,7 +1632,7 @@ reconcile_recorded_read_remote() {   # <upload remote name> <bucket> <fresh|new|
     fi
     if [ "$rbucket" != "$bucket" ]; then
         if [ "$mode" = "kept" ]; then
-            echo "✗ rclone: $OFFSITE_ENV_PATH records DTK_OFFSITE_READ_REMOTE=$READ_REMOTE_FINAL,"
+            echo "✗ rclone: $OFFSITE_ENV_PATH records CAPTUA_OFFSITE_READ_REMOTE=$READ_REMOTE_FINAL,"
             echo "  on bucket $rbucket, not the upload remote's bucket $bucket. A"
             echo "  restore reads the objects the upload wrote, so the two must share"
             echo "  a bucket. $OFFSITE_ENV_PATH was not changed; correct or remove"
@@ -1641,7 +1641,7 @@ reconcile_recorded_read_remote() {   # <upload remote name> <bucket> <fresh|new|
             run_report
             provision_failed
         fi
-        echo "  ⚠ DTK_OFFSITE_READ_REMOTE=$READ_REMOTE_FINAL was recorded on bucket"
+        echo "  ⚠ CAPTUA_OFFSITE_READ_REMOTE=$READ_REMOTE_FINAL was recorded on bucket"
         echo "    $rbucket, and this run records the upload remote on $bucket. It"
         echo "    was dropped from $OFFSITE_ENV_PATH. Supply READ_KEY_ID and"
         echo "    READ_APP_KEY to write a read remote for $bucket."
@@ -1652,7 +1652,7 @@ reconcile_recorded_read_remote() {   # <upload remote name> <bucket> <fresh|new|
     if [ "$mode" = "fresh" ]; then
         state="$(config_remote_state "$RCLONE_USE_BIN" "$RCLONE_CONFIG_PATH" "$name")"
         if [ "$state" != "complete" ]; then
-            echo "  ⚠ DTK_OFFSITE_READ_REMOTE=$READ_REMOTE_FINAL was recorded, and the"
+            echo "  ⚠ CAPTUA_OFFSITE_READ_REMOTE=$READ_REMOTE_FINAL was recorded, and the"
             echo "    config this run wrote has no complete [$name] section. It was"
             echo "    dropped from $OFFSITE_ENV_PATH. Supply READ_KEY_ID and"
             echo "    READ_APP_KEY to write one."
@@ -1696,7 +1696,7 @@ provision_read_remote() {   # <upload remote name> <bucket> <new|kept>
     if [ "$mode" != "new" ] && [ "$CONFIG_PATH_ESTABLISHED" -ne 1 ]; then
         read_refused "✗ rclone: the read remote would be recorded from $RCLONE_CONFIG_PATH, and" \
                      "  this run has not established that file as the backend's config:" \
-                     "  $OFFSITE_ENV_PATH records no DTK_RCLONE_CONFIG and no" \
+                     "  $OFFSITE_ENV_PATH records no CAPTUA_RCLONE_CONFIG and no" \
                      "  --config-path was given. Name the file that holds [$up_name]" \
                      "  with --config-path and re-run."
     fi
@@ -1746,7 +1746,7 @@ provision_read_remote() {   # <upload remote name> <bucket> <new|kept>
     if [ "$CONFIG_PATH_ESTABLISHED" -ne 1 ]; then
         read_refused "✗ rclone: the read key would be added to $RCLONE_CONFIG_PATH, and this" \
                      "  run has not established that file as the backend's config:" \
-                     "  $OFFSITE_ENV_PATH records no DTK_RCLONE_CONFIG and no" \
+                     "  $OFFSITE_ENV_PATH records no CAPTUA_RCLONE_CONFIG and no" \
                      "  --config-path was given. Name the file that holds [$up_name]" \
                      "  with --config-path and re-run."
     fi
@@ -1792,7 +1792,7 @@ provision_read_remote() {   # <upload remote name> <bucket> <new|kept>
             || ! { cat "$target"
                    if [ -n "$(tail -c 1 "$target")" ]; then echo; fi
                    emit_read_section; } > "$READ_TMP" \
-            || ! chown "$DTK_USER:$DTK_USER" "$READ_TMP"; then
+            || ! chown "$CAPTUA_USER:$CAPTUA_USER" "$READ_TMP"; then
         rm -f -- "$READ_TMP"; trap - EXIT
         read_refused "✗ rclone: could not write the new $target beside the old one." \
                      "  The existing file was left exactly as it was."
@@ -1820,8 +1820,8 @@ provision_read_remote() {   # <upload remote name> <bucket> <new|kept>
                      "  was left exactly as it was."
     fi
     trap - EXIT
-    echo "  mode 0600, owner $DTK_USER  ✓"
-    RUN_READ_CRED="added a [$RCLONE_READ_REMOTE_NAME] section to $target (mode 0600, owner $DTK_USER); the other sections read back unchanged"
+    echo "  mode 0600, owner $CAPTUA_USER  ✓"
+    RUN_READ_CRED="added a [$RCLONE_READ_REMOTE_NAME] section to $target (mode 0600, owner $CAPTUA_USER); the other sections read back unchanged"
     READ_CONFIRMED=1
     READ_BUCKET="$bucket"
     READ_REMOTE_FINAL="$RCLONE_READ_REMOTE_NAME:$bucket"
@@ -1836,7 +1836,7 @@ warn_recorded_read_remote() {
     name="${READ_REMOTE_FINAL%%:*}"
     state="$(config_remote_state "$RCLONE_USE_BIN" "$RCLONE_CONFIG_PATH" "$name")"
     if [ "$state" != "complete" ]; then
-        echo "  ⚠ $OFFSITE_ENV_PATH records DTK_OFFSITE_READ_REMOTE=$READ_REMOTE_FINAL,"
+        echo "  ⚠ $OFFSITE_ENV_PATH records CAPTUA_OFFSITE_READ_REMOTE=$READ_REMOTE_FINAL,"
         echo "    and rclone does not read a complete [$name] section in"
         echo "    $RCLONE_CONFIG_PATH (classified: $state). It is carried forward"
         echo "    unchanged. Supply READ_KEY_ID and READ_APP_KEY to write one."
@@ -2082,35 +2082,35 @@ offsite_write_or_fail() {   # <remote-or-empty>
         provision_failed
     fi
     SETTINGS_WRITTEN=1
-    RUN_SETTINGS="$OFFSITE_ENV_PATH written (mode 0600, owner $DTK_USER): DTK_RCLONE_BIN=$RCLONE_USE_BIN"
-    echo "  $OFFSITE_ENV_PATH written  ✓ (mode 0600, owner $DTK_USER)"
+    RUN_SETTINGS="$OFFSITE_ENV_PATH written (mode 0600, owner $CAPTUA_USER): CAPTUA_RCLONE_BIN=$RCLONE_USE_BIN"
+    echo "  $OFFSITE_ENV_PATH written  ✓ (mode 0600, owner $CAPTUA_USER)"
     if [ -n "$1" ]; then
-        RUN_SETTINGS="$RUN_SETTINGS, DTK_OFFSITE_REMOTE=$1"
-        echo "    DTK_OFFSITE_REMOTE=$1"
+        RUN_SETTINGS="$RUN_SETTINGS, CAPTUA_OFFSITE_REMOTE=$1"
+        echo "    CAPTUA_OFFSITE_REMOTE=$1"
     else
-        RUN_SETTINGS="$RUN_SETTINGS, no DTK_OFFSITE_REMOTE"
-        echo "    no DTK_OFFSITE_REMOTE: this run recorded no remote, and it has"
+        RUN_SETTINGS="$RUN_SETTINGS, no CAPTUA_OFFSITE_REMOTE"
+        echo "    no CAPTUA_OFFSITE_REMOTE: this run recorded no remote, and it has"
         echo "    not disabled one. An omitted key overrides nothing, so whatever"
         echo "    the project .env sets is still in force."
     fi
     if [ -n "$cfg" ]; then
-        RUN_SETTINGS="$RUN_SETTINGS, DTK_RCLONE_CONFIG=$cfg"
-        echo "    DTK_RCLONE_CONFIG=$cfg"
+        RUN_SETTINGS="$RUN_SETTINGS, CAPTUA_RCLONE_CONFIG=$cfg"
+        echo "    CAPTUA_RCLONE_CONFIG=$cfg"
     else
-        RUN_SETTINGS="$RUN_SETTINGS, DTK_RCLONE_CONFIG left out"
-        echo "    no DTK_RCLONE_CONFIG: this run did not establish the config"
+        RUN_SETTINGS="$RUN_SETTINGS, CAPTUA_RCLONE_CONFIG left out"
+        echo "    no CAPTUA_RCLONE_CONFIG: this run did not establish the config"
         echo "    path, so it does not override one. Whatever the project .env"
         echo "    sets stays in force. The config inspected here was"
         echo "    $RCLONE_CONFIG_PATH."
     fi
     # The 0.1.0 settings: each written, or left out, by the same rule.
     local key val
-    for key in DTK_OFFSITE_READ_REMOTE DTK_OFFSITE_TENANT DTK_OFFSITE_DUMP_RECIPIENT DTK_FISQUA_ENV; do
+    for key in CAPTUA_OFFSITE_READ_REMOTE CAPTUA_OFFSITE_TENANT CAPTUA_OFFSITE_DUMP_RECIPIENT CAPTUA_FISQUA_ENV; do
         case "$key" in
-            DTK_OFFSITE_READ_REMOTE)    val="$READ_REMOTE_FINAL" ;;
-            DTK_OFFSITE_TENANT)         val="$TENANT_FINAL" ;;
-            DTK_OFFSITE_DUMP_RECIPIENT) val="$RECIPIENT_FINAL" ;;
-            DTK_FISQUA_ENV)             val="$FISQUA_ENV_FINAL" ;;
+            CAPTUA_OFFSITE_READ_REMOTE)    val="$READ_REMOTE_FINAL" ;;
+            CAPTUA_OFFSITE_TENANT)         val="$TENANT_FINAL" ;;
+            CAPTUA_OFFSITE_DUMP_RECIPIENT) val="$RECIPIENT_FINAL" ;;
+            CAPTUA_FISQUA_ENV)             val="$FISQUA_ENV_FINAL" ;;
         esac
         if [ -n "$val" ]; then
             RUN_SETTINGS="$RUN_SETTINGS, $key=$val"
@@ -2122,11 +2122,11 @@ offsite_write_or_fail() {   # <remote-or-empty>
     done
     # The token: whether it was written, never what it is.
     if [ -n "$FISQUA_TOKEN_FINAL" ]; then
-        RUN_SETTINGS="$RUN_SETTINGS, DTK_FISQUA_TOKEN written (not printed)"
-        echo "    DTK_FISQUA_TOKEN written (not printed)"
+        RUN_SETTINGS="$RUN_SETTINGS, CAPTUA_FISQUA_TOKEN written (not printed)"
+        echo "    CAPTUA_FISQUA_TOKEN written (not printed)"
     else
-        RUN_SETTINGS="$RUN_SETTINGS, no DTK_FISQUA_TOKEN"
-        echo "    no DTK_FISQUA_TOKEN: not given to this run and not recorded before it."
+        RUN_SETTINGS="$RUN_SETTINGS, no CAPTUA_FISQUA_TOKEN"
+        echo "    no CAPTUA_FISQUA_TOKEN: not given to this run and not recorded before it."
     fi
 }
 
@@ -2166,7 +2166,7 @@ describe_config_state() {   # describe_config_state <indent>
             echo "$i  made about what it holds. One unparseable line does"
             echo "$i  that, and so does a config encrypted with a password —"
             echo "$i  this script supplies none. Ask it the same question:"
-            echo "$i    sudo -u $DTK_USER $RCLONE_USE_BIN --config \\"
+            echo "$i    sudo -u $CAPTUA_USER $RCLONE_USE_BIN --config \\"
             echo "$i        $RCLONE_CONFIG_PATH config dump"
             RUN_CRED="left $RCLONE_CONFIG_PATH untouched; rclone refused it when asked to dump its config"
             ;;
@@ -2301,17 +2301,17 @@ fi
 # the lock (provision_read_remote, LOCK_HELD).
 #
 # WHO OWNS THE LOCK FILE. setup.sh and update.sh run this script as root; the
-# backend runs it as the appliance user ($DTK_USER) when a unit is paired with
+# backend runs it as the appliance user ($CAPTUA_USER) when a unit is paired with
 # Fisqua by a code (NEH-345). A lock file created by root would be owned by
 # root and closed to that user, so a root run hands it over once it holds the
-# lock: owner $DTK_USER, mode 0600. It does so through the open descriptor and
-# never through the path, because the directory belongs to $DTK_USER, and a
+# lock: owner $CAPTUA_USER, mode 0600. It does so through the open descriptor and
+# never through the path, because the directory belongs to $CAPTUA_USER, and a
 # path that user can replace must not be what root changes the owner of. For
 # the same reason root refuses a lock path that is a symlink, opens it for
 # append rather than truncating it, and hands over only a descriptor that is
 # the singly linked regular file at that path. The exclusion itself does not
 # change: flock(1) locks the open file, whoever owns it.
-LOCK_PATH="${PREFIX}/var/lib/dtk/provision-rclone.lock"
+LOCK_PATH="${PREFIX}/var/lib/captua/provision-rclone.lock"
 IS_ROOT=0
 if [ "$(id -u 2>/dev/null || true)" = 0 ]; then
     IS_ROOT=1
@@ -2328,16 +2328,16 @@ print("same" if stat.S_ISREG(b.st_mode) and b.st_nlink == 1
       and (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else "differ")
 ' "$LOCK_PATH" 2>/dev/null || true)" = "same" ]
 }
-hand_lock_to_dtk_user() {
+hand_lock_to_captua_user() {
     if ! lock_fd_is_lock_path; then
-        echo "  ⚠ the run lock $LOCK_PATH was not handed to $DTK_USER: the file"
+        echo "  ⚠ the run lock $LOCK_PATH was not handed to $CAPTUA_USER: the file"
         echo "    open as the lock could not be confirmed to be the single regular"
-        echo "    file at that path. A run as $DTK_USER may be unable to open it."
+        echo "    file at that path. A run as $CAPTUA_USER may be unable to open it."
         return 0
     fi
-    if ! chown "$DTK_USER:$DTK_USER" /dev/fd/9 || ! chmod 0600 /dev/fd/9; then
-        echo "  ⚠ the run lock $LOCK_PATH could not be handed to $DTK_USER"
-        echo "    (owner $DTK_USER, mode 0600). A run as $DTK_USER may be unable"
+    if ! chown "$CAPTUA_USER:$CAPTUA_USER" /dev/fd/9 || ! chmod 0600 /dev/fd/9; then
+        echo "  ⚠ the run lock $LOCK_PATH could not be handed to $CAPTUA_USER"
+        echo "    (owner $CAPTUA_USER, mode 0600). A run as $CAPTUA_USER may be unable"
         echo "    to open it."
     fi
 }
@@ -2375,7 +2375,7 @@ if command -v flock >/dev/null 2>&1; then
             echo "  left owned by root by an earlier run as root is the likely"
             echo "  cause; a run as root now hands it over. Either re-run this"
             echo "  script once as root, or hand the lock over directly:"
-            echo "    sudo chown $DTK_USER:$DTK_USER $LOCK_PATH"
+            echo "    sudo chown $CAPTUA_USER:$CAPTUA_USER $LOCK_PATH"
         fi
         provision_failed
     fi
@@ -2428,7 +2428,7 @@ if command -v flock >/dev/null 2>&1; then
     fi
     LOCK_HELD=1
     if [ "$IS_ROOT" -eq 1 ]; then
-        hand_lock_to_dtk_user
+        hand_lock_to_captua_user
     fi
 else
     echo "  ⚠ flock is not installed, so this run is NOT serialised against"
@@ -2579,7 +2579,7 @@ fi
 
 # What the backend will be told to run: whatever was actually accepted above,
 # never the install path by assumption. Checked for existence here, because
-# this value becomes DTK_RCLONE_BIN and a path with no file at it would turn
+# this value becomes CAPTUA_RCLONE_BIN and a path with no file at it would turn
 # every backup into a silent no-op inside the backend.
 RCLONE_USE_BIN="$FOUND_BIN"
 if [ -z "$RCLONE_USE_BIN" ] || [ ! -x "$RCLONE_USE_BIN" ]; then
@@ -2604,7 +2604,7 @@ RUN_RCLONE="${FOUND_VERSION:-unrecognised} at $RCLONE_USE_BIN"
 # executable. Nothing has been written yet at this point, and several refusals
 # below exit before offsite.env is written — an undetermined classification, a
 # listing that cannot be bounded, an override in the environment — each of
-# which leaves the previously recorded DTK_RCLONE_BIN in force, whatever it
+# which leaves the previously recorded CAPTUA_RCLONE_BIN in force, whatever it
 # was.
 OTHER_RCLONE=""
 if command -v rclone >/dev/null 2>&1; then
@@ -2723,7 +2723,7 @@ fi
 # existing path as present. A directory therefore classifies as `unreadable`
 # (rclone refuses to load it), and with key material supplied that reaches the
 # preservation path in 2b, which runs chmod 0600 on it. 0600 on a directory
-# removes search permission: `--config-path /var/lib/dtk` would take away the
+# removes search permission: `--config-path /var/lib/captua` would take away the
 # access the appliance user needs to its own state directory. The same path is
 # chmod'd in 2a, 2a-bis and 2c-ante, so the refusal is made once, here, before
 # anything inspects the path and before any chown or chmod can reach it.
@@ -2744,10 +2744,10 @@ if [ -e "$RCLONE_CONFIG_PATH" ] && [ ! -f "$RCLONE_CONFIG_PATH" ]; then
     echo "    found: $FOUND_KIND"
     echo "    must be: a regular file, or a path where nothing exists yet"
     echo "  This run would inspect that path, and may set its mode to 0600 and"
-    echo "  its owner to $DTK_USER, which on anything but a regular file would"
+    echo "  its owner to $CAPTUA_USER, which on anything but a regular file would"
     echo "  damage something other than a credential. Nothing was written and"
     echo "  nothing was changed. Name the rclone config FILE with --config-path,"
-    echo "  or check where $OFFSITE_ENV_PATH records DTK_RCLONE_CONFIG."
+    echo "  or check where $OFFSITE_ENV_PATH records CAPTUA_RCLONE_CONFIG."
     provision_failed
 fi
 # A symlink that survived the test above points at a regular file. Say which
@@ -2862,14 +2862,14 @@ print_key_instructions() {
     echo "  also optional:"
     echo "    FISQUA_TOKEN  the token Fisqua issued for this unit: exactly 64"
     echo "                  lowercase hexadecimal characters"
-    echo "  It is written to offsite.env as DTK_FISQUA_TOKEN and is read from"
+    echo "  It is written to offsite.env as CAPTUA_FISQUA_TOKEN and is read from"
     echo "  the key file only. It needs a tenant and a Fisqua environment:"
     echo "  --fisqua-env production calls https://<tenant>.fisqua.org, and"
     echo "  --fisqua-env staging calls https://<tenant>.staging.fisqua.org."
     echo ""
     echo "  Put them in a file only root can read, and point this script at it:"
-    echo "    sudo install -m 0600 /dev/null /root/dtk-offsite-key"
-    echo "    sudo sh -c 'cat > /root/dtk-offsite-key' <<'END'"
+    echo "    sudo install -m 0600 /dev/null /root/captua-offsite-key"
+    echo "    sudo sh -c 'cat > /root/captua-offsite-key' <<'END'"
     echo "    KEY_ID=..."
     echo "    APP_KEY=..."
     echo "    BUCKET=..."
@@ -2877,7 +2877,7 @@ print_key_instructions() {
     echo "    READ_APP_KEY=..."
     echo "    FISQUA_TOKEN=..."
     echo "    END"
-    echo "    sudo DTK_OFFSITE_KEY_FILE=/root/dtk-offsite-key \\"
+    echo "    sudo CAPTUA_OFFSITE_KEY_FILE=/root/captua-offsite-key \\"
     echo "        $SCRIPT_DIR/provision-rclone.sh \\"
     echo "        --tenant <prefix> --dump-recipient age1... \\"
     echo "        --fisqua-env production"
@@ -2888,7 +2888,7 @@ print_key_instructions() {
     echo "  the unit. Both are kept on later runs that do not give them, and"
     echo "  so are --fisqua-env and the Fisqua token."
     echo ""
-    echo "  Do NOT pass the key as 'sudo DTK_B2_APP_KEY=... ./provision-rclone.sh'."
+    echo "  Do NOT pass the key as 'sudo CAPTUA_B2_APP_KEY=... ./provision-rclone.sh'."
     echo "  An assignment written in front of sudo is part of SUDO's argv, not"
     echo "  the shell's environment, and any local user can read it out of"
     echo "  /proc/<pid>/cmdline for as long as the command runs. Only the path"
@@ -2947,7 +2947,7 @@ fi
 if [ "$REPLACE_CREDENTIAL" -eq 1 ] && [ "$HAVE_KEY" -ne 1 ]; then
     echo "✗ rclone: --replace-credential needs key material for this run:"
     echo "  KEY_ID, APP_KEY and BUCKET together, from the key file named by"
-    echo "  DTK_OFFSITE_KEY_FILE. It replaces a credential only with one given"
+    echo "  CAPTUA_OFFSITE_KEY_FILE. It replaces a credential only with one given"
     echo "  to the same run. No credential was moved or written and"
     echo "  $OFFSITE_ENV_PATH was not changed."
     provision_failed
@@ -2964,11 +2964,11 @@ fi
 # ── 2.2b The read key ───────────────────────────────────────────────────────
 # From the key file ONLY (READ_KEY_ID, READ_APP_KEY), never from the
 # environment, and never under --advisory. The write key still accepts
-# DTK_B2_KEY_ID and DTK_B2_APP_KEY; the read key does not take on that
+# CAPTUA_B2_KEY_ID and CAPTUA_B2_APP_KEY; the read key does not take on that
 # exposure. update.sh exports every .env key before
 # calling this script, so anything it could read from the environment could
-# be planted by a line in .env — and that includes DTK_OFFSITE_KEY_FILE
-# itself: a DTK_OFFSITE_KEY_FILE= line in .env would feed whatever file it
+# be planted by a line in .env — and that includes CAPTUA_OFFSITE_KEY_FILE
+# itself: a CAPTUA_OFFSITE_KEY_FILE= line in .env would feed whatever file it
 # names into the rclone config on every update. update.sh is the one caller
 # that passes --advisory, so under --advisory the read key is never written:
 # READ_KEY_ID is read only to compare it with KEY_ID, so that a file giving
@@ -2978,7 +2978,7 @@ fi
 # into the same INI file. The application key is never printed.
 #
 # No bucket of its own. The backend restores a freed file by appending its
-# object key, the same key the upload wrote, to DTK_OFFSITE_READ_REMOTE
+# object key, the same key the upload wrote, to CAPTUA_OFFSITE_READ_REMOTE
 # (read_remote_path in offsite_free.py, backend/free-local-space), so the read
 # remote must name the bucket the uploads went to, and it is derived from it.
 B2_READ_KEY_ID=""
@@ -2993,7 +2993,7 @@ if [ -n "$OFFSITE_KEY_FILE" ] && [ -r "$OFFSITE_KEY_FILE" ]; then
         # the same-id comparison below.
         B2_READ_APP_KEY=""
         echo "  note: the read key is not written under --advisory, which is how"
-        echo "        update.sh calls this script; DTK_OFFSITE_KEY_FILE can come"
+        echo "        update.sh calls this script; CAPTUA_OFFSITE_KEY_FILE can come"
         echo "        from .env there. Its id is still compared with the upload"
         echo "        key's. Run this script without --advisory to add it."
     fi
@@ -3044,7 +3044,7 @@ fi
 # ── 2.2c The Fisqua token ───────────────────────────────────────────────────
 # From the key file ONLY (FISQUA_TOKEN), never from the environment, and never
 # under --advisory, for the read key's reasons above: update.sh exports every
-# .env key and passes --advisory, and DTK_OFFSITE_KEY_FILE can come from .env
+# .env key and passes --advisory, and CAPTUA_OFFSITE_KEY_FILE can come from .env
 # there. Under --advisory the line is not validated or used, and what
 # offsite.env records is carried forward.
 #
@@ -3056,7 +3056,7 @@ if [ -n "$OFFSITE_KEY_FILE" ] && [ -r "$OFFSITE_KEY_FILE" ]; then
     if [ "$ADVISORY" -eq 1 ] && [ -n "$FISQUA_TOKEN_GIVEN" ]; then
         FISQUA_TOKEN_GIVEN=""
         echo "  note: the Fisqua token is not written under --advisory, which is"
-        echo "        how update.sh calls this script; DTK_OFFSITE_KEY_FILE can"
+        echo "        how update.sh calls this script; CAPTUA_OFFSITE_KEY_FILE can"
         echo "        come from .env there. Any token $OFFSITE_ENV_PATH records"
         echo "        is kept. Run this script without --advisory to add or"
         echo "        replace it."
@@ -3120,7 +3120,7 @@ if [ "$HAVE_READ_KEY" -eq 0 ] && [ -n "$READ_REMOTE_FINAL" ]; then
     RECORDED_READ_NAME="${READ_REMOTE_FINAL%%:*}"
     if [ "$RECORDED_READ_NAME" = "$RCLONE_REMOTE_NAME" ] \
             || { [ -n "$OFFSITE_REMOTE" ] && [ "$RECORDED_READ_NAME" = "${OFFSITE_REMOTE%%:*}" ]; }; then
-        echo "✗ rclone: $OFFSITE_ENV_PATH records DTK_OFFSITE_READ_REMOTE=$READ_REMOTE_FINAL,"
+        echo "✗ rclone: $OFFSITE_ENV_PATH records CAPTUA_OFFSITE_READ_REMOTE=$READ_REMOTE_FINAL,"
         echo "  which names the upload remote [$RECORDED_READ_NAME]. The read remote must"
         echo "  be a section of its own, holding a different key. No credential was"
         echo "  written and $OFFSITE_ENV_PATH was not changed. Remove that line, or"
@@ -3169,7 +3169,7 @@ fi
 # --replace-credential, and only with complete key material (refused above
 # otherwise), the config this run would inspect — RCLONE_CONFIG_PATH, chosen
 # by the same rule as always: --config-path, else the recorded
-# DTK_RCLONE_CONFIG, else the default — is moved aside, under the lock, to
+# CAPTUA_RCLONE_CONFIG, else the default — is moved aside, under the lock, to
 # <path>.replaced-<UTC time>, and the run goes on as for a unit with no
 # credential: 2b writes the new file whole.
 #
@@ -3252,14 +3252,14 @@ if [ "$CONFIG_STATE" = "undetermined" ]; then
         echo "  cause. Install it and re-run."
     else
         echo "  Read the file yourself with:"
-        echo "    sudo -u $DTK_USER $RCLONE_USE_BIN --config \\"
+        echo "    sudo -u $CAPTUA_USER $RCLONE_USE_BIN --config \\"
         echo "        $RCLONE_CONFIG_PATH config dump"
     fi
     provision_failed
 fi
 
 if [ "$SELECTED_MALFORMED" -eq 1 ] && [ "$HAVE_KEY" -eq 0 ]; then
-    echo "  ⚠ The recorded DTK_OFFSITE_REMOTE is not a remote specification:"
+    echo "  ⚠ The recorded CAPTUA_OFFSITE_REMOTE is not a remote specification:"
     echo "        $SELECTED_REMOTE"
     echo "    It must be <remote>:<bucket>, e.g. $RCLONE_REMOTE_NAME:<bucket>."
     echo "    Nothing was changed. Supply this unit's key material to rewrite"
@@ -3277,11 +3277,11 @@ fi
 # what drifts (a cloned SD card, a file copied in as root), and rewrite
 # offsite.env so what it records is current.
 if [ "$HAVE_KEY" -eq 0 ] && [ -n "$SELECTED_NAME" ] && [ "$CONFIG_STATE" = "complete" ]; then
-    chown "$DTK_USER:$DTK_USER" "$RCLONE_CONFIG_PATH"
+    chown "$CAPTUA_USER:$CAPTUA_USER" "$RCLONE_CONFIG_PATH"
     chmod 0600 "$RCLONE_CONFIG_PATH"
     describe_config_state "  "
-    echo "  It was left untouched; mode 0600, owner $DTK_USER re-asserted."
-    RUN_CRED="$RUN_CRED; mode 0600, owner $DTK_USER re-asserted"
+    echo "  It was left untouched; mode 0600, owner $CAPTUA_USER re-asserted."
+    RUN_CRED="$RUN_CRED; mode 0600, owner $CAPTUA_USER re-asserted"
     # CONFIG_PATH_ESTABLISHED is deliberately NOT set here. This branch found
     # a complete section named $CHECK_NAME at the path it was inspecting, and
     # a section name is not evidence that this is the file the recorded remote
@@ -3309,15 +3309,15 @@ fi
 # name: this script does not delete a credential an operator may have
 # half-typed, and it cannot tell a half-typed one from a truncated one.
 if [ "$HAVE_KEY" -eq 0 ] && [ -n "$SELECTED_NAME" ]; then
-    echo "  ⚠ $OFFSITE_ENV_PATH records DTK_OFFSITE_REMOTE=$SELECTED_REMOTE, and"
+    echo "  ⚠ $OFFSITE_ENV_PATH records CAPTUA_OFFSITE_REMOTE=$SELECTED_REMOTE, and"
     echo "    this run found no usable [$SELECTED_NAME] credential behind it."
     describe_config_state "    "
     if [ "$CONFIG_STATE" = "incomplete" ]; then
-        chown "$DTK_USER:$DTK_USER" "$RCLONE_CONFIG_PATH"
+        chown "$CAPTUA_USER:$CAPTUA_USER" "$RCLONE_CONFIG_PATH"
         chmod 0600 "$RCLONE_CONFIG_PATH"
-        echo "      mode 0600, owner $DTK_USER re-asserted; the file is"
+        echo "      mode 0600, owner $CAPTUA_USER re-asserted; the file is"
         echo "      otherwise left exactly as it is."
-        RUN_CRED="$RUN_CRED; mode 0600, owner $DTK_USER re-asserted"
+        RUN_CRED="$RUN_CRED; mode 0600, owner $CAPTUA_USER re-asserted"
     fi
     echo ""
     echo "    This is not a deliberate no-op. Nothing here will overwrite that"
@@ -3326,9 +3326,9 @@ if [ "$HAVE_KEY" -eq 0 ] && [ -n "$SELECTED_NAME" ]; then
     echo "    two ways:"
     echo "      • move the credential aside and provision a new one:"
     echo "          sudo mv $RCLONE_CONFIG_PATH $RCLONE_CONFIG_PATH.bad"
-    echo "          sudo DTK_OFFSITE_KEY_FILE=<file> $SCRIPT_DIR/provision-rclone.sh"
+    echo "          sudo CAPTUA_OFFSITE_KEY_FILE=<file> $SCRIPT_DIR/provision-rclone.sh"
     echo "      • or, if this unit is not meant to back up offsite, clear"
-    echo "        DTK_OFFSITE_REMOTE wherever it is set."
+    echo "        CAPTUA_OFFSITE_REMOTE wherever it is set."
     read_key_unused "the recorded upload remote has no usable credential"
     echo ""
     print_key_instructions
@@ -3380,7 +3380,7 @@ if [ "$HAVE_KEY" -eq 1 ]; then
     # variable explains why a section found at an inspected path does not
     # establish it, and a matching id there is no better evidence than a
     # matching section name. If the path was not established some other way,
-    # DTK_RCLONE_CONFIG stays out of offsite.env.
+    # CAPTUA_RCLONE_CONFIG stays out of offsite.env.
     RESUME_INTERRUPTED=0
     if [ "$CONFIG_STATE" = "complete" ] \
             && { [ -z "$SELECTED_REMOTE" ] \
@@ -3393,10 +3393,10 @@ if [ "$HAVE_KEY" -eq 1 ]; then
         echo "  $RCLONE_CONFIG_PATH already holds a complete [$RCLONE_REMOTE_NAME]"
         echo "  remote with the key id supplied, so it was not rewritten. Its"
         echo "  application key was not compared. Publishing the settings."
-        chown "$DTK_USER:$DTK_USER" "$RCLONE_CONFIG_PATH"
+        chown "$CAPTUA_USER:$CAPTUA_USER" "$RCLONE_CONFIG_PATH"
         chmod 0600 "$RCLONE_CONFIG_PATH"
-        echo "  mode 0600, owner $DTK_USER re-asserted."
-        RUN_CRED="left the complete [$RCLONE_REMOTE_NAME] section in $RCLONE_CONFIG_PATH untouched (same key id as supplied); mode 0600, owner $DTK_USER re-asserted"
+        echo "  mode 0600, owner $CAPTUA_USER re-asserted."
+        RUN_CRED="left the complete [$RCLONE_REMOTE_NAME] section in $RCLONE_CONFIG_PATH untouched (same key id as supplied); mode 0600, owner $CAPTUA_USER re-asserted"
         provision_read_remote "$RCLONE_REMOTE_NAME" "$B2_BUCKET" new
         offsite_write_or_fail "$RCLONE_REMOTE_NAME:$B2_BUCKET"
         sync
@@ -3409,15 +3409,15 @@ if [ "$HAVE_KEY" -eq 1 ]; then
         echo "  ⚠ $RCLONE_CONFIG_PATH already exists and was NOT replaced."
         echo "    The key material supplied was not used."
         describe_config_state "    "
-        chown "$DTK_USER:$DTK_USER" "$RCLONE_CONFIG_PATH"
+        chown "$CAPTUA_USER:$CAPTUA_USER" "$RCLONE_CONFIG_PATH"
         chmod 0600 "$RCLONE_CONFIG_PATH"
-        echo "    mode 0600, owner $DTK_USER re-asserted."
-        RUN_CRED="not written: $RCLONE_CONFIG_PATH already exists and was preserved; mode 0600, owner $DTK_USER re-asserted"
+        echo "    mode 0600, owner $CAPTUA_USER re-asserted."
+        RUN_CRED="not written: $RCLONE_CONFIG_PATH already exists and was preserved; mode 0600, owner $CAPTUA_USER re-asserted"
         echo ""
         echo "    To replace it with the key material you supplied, move it"
         echo "    aside and re-run:"
         echo "      sudo mv $RCLONE_CONFIG_PATH $RCLONE_CONFIG_PATH.bad"
-        echo "      sudo DTK_OFFSITE_KEY_FILE=<file> $SCRIPT_DIR/provision-rclone.sh"
+        echo "      sudo CAPTUA_OFFSITE_KEY_FILE=<file> $SCRIPT_DIR/provision-rclone.sh"
         read_key_unused "the upload key supplied was not written"
         # This exits nonzero, so setup.sh stops and update.sh carries on. An
         # operator supplied a credential for this unit and the unit is holding
@@ -3466,7 +3466,7 @@ RCLONE_CONF
     if [ "$HAVE_READ_KEY" -eq 1 ]; then
         emit_read_section >> "$RCLONE_CONF_TMP"
     fi
-    chown "$DTK_USER:$DTK_USER" "$RCLONE_CONF_TMP"
+    chown "$CAPTUA_USER:$CAPTUA_USER" "$RCLONE_CONF_TMP"
     # `ln` and not `mv`: the publish must be atomic AND non-replacing.
     #
     # `mv` over the final path replaces whatever is there without being
@@ -3498,8 +3498,8 @@ RCLONE_CONF
     fi
     rm -f "$RCLONE_CONF_TMP"
     trap - EXIT
-    echo "  mode 0600, owner $DTK_USER  ✓"
-    RUN_CRED="wrote a [$RCLONE_REMOTE_NAME] section to $RCLONE_CONFIG_PATH (mode 0600, owner $DTK_USER)"
+    echo "  mode 0600, owner $CAPTUA_USER  ✓"
+    RUN_CRED="wrote a [$RCLONE_REMOTE_NAME] section to $RCLONE_CONFIG_PATH (mode 0600, owner $CAPTUA_USER)"
     CONFIG_PATH_ESTABLISHED=1
 
     # Verify what was just written really reads back as a complete credential
@@ -3563,7 +3563,7 @@ fi
 # This is the recovery the note at the end of this script tells an operator to
 # run:
 #
-#   sudo DTK_OFFSITE_BUCKET=<bucket> provision-rclone.sh \
+#   sudo CAPTUA_OFFSITE_BUCKET=<bucket> provision-rclone.sh \
 #       --config-path <the file that holds the credential>
 #
 # A bucket alone makes B2_BUCKET non-empty with no key id and no application
@@ -3579,7 +3579,7 @@ fi
 # Nothing here creates or replaces a credential.
 #
 # The last of those four conditions exists because this branch writes
-# DTK_OFFSITE_REMOTE, and a
+# CAPTUA_OFFSITE_REMOTE, and a
 # selector recorded without the path its credential is in names a remote the
 # backend may not find — so the path has to be recorded beside it. What it may
 # NOT do is infer the path from the fact that a complete section of the right
@@ -3594,11 +3594,11 @@ if [ -n "$B2_BUCKET" ] && [ -z "$B2_KEY_ID" ] && [ -z "$B2_APP_KEY" ] \
     echo "    path to record beside the remote it would write."
     describe_config_state "    "
     echo "    That path is this script's default: $OFFSITE_ENV_PATH records no"
-    echo "    DTK_RCLONE_CONFIG and no --config-path was given. A section named"
+    echo "    CAPTUA_RCLONE_CONFIG and no --config-path was given. A section named"
     echo "    [$CHECK_NAME] is this script's own remote name, which is not evidence"
     echo "    that this is the credential the recorded remote uses. Nothing was"
     echo "    changed. Name the file that holds it and re-run:"
-    echo "      sudo DTK_OFFSITE_BUCKET=$B2_BUCKET \\"
+    echo "      sudo CAPTUA_OFFSITE_BUCKET=$B2_BUCKET \\"
     echo "          $SCRIPT_DIR/provision-rclone.sh \\"
     echo "          --config-path $RCLONE_CONFIG_PATH"
     read_key_unused "the bucket-only recovery was refused"
@@ -3606,12 +3606,12 @@ if [ -n "$B2_BUCKET" ] && [ -z "$B2_KEY_ID" ] && [ -z "$B2_APP_KEY" ] \
 fi
 if [ -n "$B2_BUCKET" ] && [ -z "$B2_KEY_ID" ] && [ -z "$B2_APP_KEY" ] \
         && [ "$CONFIG_STATE" = "complete" ]; then
-    chown "$DTK_USER:$DTK_USER" "$RCLONE_CONFIG_PATH"
+    chown "$CAPTUA_USER:$CAPTUA_USER" "$RCLONE_CONFIG_PATH"
     chmod 0600 "$RCLONE_CONFIG_PATH"
     describe_config_state "  "
     echo "  It was left untouched — no credential was created or replaced."
-    echo "  mode 0600, owner $DTK_USER  ✓"
-    RUN_CRED="$RUN_CRED; mode 0600, owner $DTK_USER re-asserted"
+    echo "  mode 0600, owner $CAPTUA_USER  ✓"
+    RUN_CRED="$RUN_CRED; mode 0600, owner $CAPTUA_USER re-asserted"
     # CONFIG_PATH_ESTABLISHED is already 1 — the branch above refuses this
     # recovery otherwise — so the path written beside the selector is one
     # offsite.env recorded or --config-path named, never one inferred here.
@@ -3623,7 +3623,7 @@ if [ -n "$B2_BUCKET" ] && [ -z "$B2_KEY_ID" ] && [ -z "$B2_APP_KEY" ] \
     echo "  The bucket was taken on trust: it is recorded as supplied, and"
     echo "  nothing here checked that this unit's key can reach it. If the"
     echo "  next backup fails, check the bucket name first:"
-    echo "    sudo -u $DTK_USER $RCLONE_USE_BIN --config $RCLONE_CONFIG_PATH \\"
+    echo "    sudo -u $CAPTUA_USER $RCLONE_USE_BIN --config $RCLONE_CONFIG_PATH \\"
     echo "        lsf --max-depth 1 $CHECK_NAME:$B2_BUCKET"
     run_report
     exit 0
@@ -3651,10 +3651,10 @@ fi
 # Nothing is recorded and no key material was supplied. offsite.env is still
 # written, because it records which rclone the backend runs, and that is a fact
 # about this unit whether or not it backs up. What it does NOT do is declare
-# DTK_OFFSITE_REMOTE, and it declares DTK_RCLONE_CONFIG only when this run
+# CAPTUA_OFFSITE_REMOTE, and it declares CAPTUA_RCLONE_CONFIG only when this run
 # established that path.
 #
-# An explicit empty DTK_OFFSITE_REMOTE might seem to state "disabled" more
+# An explicit empty CAPTUA_OFFSITE_REMOTE might seem to state "disabled" more
 # clearly than an absent key, but it states it to the wrong audience:
 # offsite.env is later than .env in the backend's env_file tuple, so an empty
 # declaration here overrides .env with nothing, and on a unit configured
@@ -3668,7 +3668,7 @@ read_key_unused "no upload remote is recorded or being written"
 # recorded there is nothing for it to read beside, so it is dropped rather
 # than carried forward; one naming the upload remote was refused above.
 if [ -n "$READ_REMOTE_FINAL" ]; then
-    echo "  ⚠ DTK_OFFSITE_READ_REMOTE=$READ_REMOTE_FINAL was recorded with no upload"
+    echo "  ⚠ CAPTUA_OFFSITE_READ_REMOTE=$READ_REMOTE_FINAL was recorded with no upload"
     echo "    remote beside it. It was dropped from $OFFSITE_ENV_PATH."
     RUN_READ_CRED="dropped the recorded $READ_REMOTE_FINAL: no upload remote is recorded"
     READ_REMOTE_FINAL=""
@@ -3680,7 +3680,7 @@ if [ "$CONFIG_STATE" = "complete" ]; then
     echo "    Nothing this script wrote names it. If that credential is meant"
     echo "    to be used, name this unit's bucket and the file the credential"
     echo "    is in, which needs no new credential:"
-    echo "      sudo DTK_OFFSITE_BUCKET=<bucket> \\"
+    echo "      sudo CAPTUA_OFFSITE_BUCKET=<bucket> \\"
     echo "          $SCRIPT_DIR/provision-rclone.sh \\"
     echo "          --config-path $RCLONE_CONFIG_PATH"
 elif [ "$CONFIG_STATE" = "missing" ]; then

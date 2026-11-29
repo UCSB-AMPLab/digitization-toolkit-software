@@ -288,7 +288,7 @@ def _dump_dir() -> Path:
     """Where the temporary dump is written.
 
     Under the data dir rather than the system temp dir: that is the tree the
-    appliance's own pre-update dumps already use (/var/lib/dtk/backups in
+    appliance's own pre-update dumps already use (/var/lib/captua/backups in
     scripts/update.sh), it is known to be writable by the service user, and it
     does not depend on what /tmp is backed by on a given image.
     """

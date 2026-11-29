@@ -2,7 +2,7 @@
 # install-network-permissions.sh — install the polkit rule that lets the
 # appliance user manage Wi-Fi. Idempotent: safe to re-run.
 #
-# The backend runs as the user pi (dtk.service). Staff join and forget Wi-Fi
+# The backend runs as the user pi (captua.service). Staff join and forget Wi-Fi
 # networks from Captua's settings, and the backend does that through nmcli.
 # NetworkManager refuses those calls from a process outside a local session
 # unless polkit grants them. The rule grants pi three actions and no others:

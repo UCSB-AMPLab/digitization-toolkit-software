@@ -15,11 +15,11 @@ The project builds on a decade of community-based digitization work in the Globa
 
 ## Status
 
-> Captua is in active development. Current release: [0.3.2](https://github.com/UCSB-AMPLab/digitization-toolkit-software/releases/tag/0.3.2), with which an update runs the new version's own steps on its first run. [0.3.1](https://github.com/UCSB-AMPLab/digitization-toolkit-software/releases/tag/0.3.1) moved Captua's code into a single repository. [0.3.0](https://github.com/UCSB-AMPLab/digitization-toolkit-software/releases/tag/0.3.0) lets an administrator choose what a unit sends outside, pair a unit with Fisqua from Settings, and work from Fisqua's queue. [0.1.0-beta](https://github.com/UCSB-AMPLab/digitization-toolkit-software/releases/tag/0.1.0-beta) was the first release built to be tested in day-to-day operation in an archive. It is tested on one configuration: a Captua unit with two Canon EOS Rebel T7 cameras connected over gphoto2, and a monitor, keyboard and mouse.
+> Captua is in active development. Current release: [0.3.2](https://github.com/UCSB-AMPLab/captua/releases/tag/0.3.2), with which an update runs the new version's own steps on its first run. [0.3.1](https://github.com/UCSB-AMPLab/captua/releases/tag/0.3.1) moved Captua's code into a single repository. [0.3.0](https://github.com/UCSB-AMPLab/captua/releases/tag/0.3.0) lets an administrator choose what a unit sends outside, pair a unit with Fisqua from Settings, and work from Fisqua's queue. [0.1.0-beta](https://github.com/UCSB-AMPLab/captua/releases/tag/0.1.0-beta) was the first release built to be tested in day-to-day operation in an archive. It is tested on one configuration: a Captua unit with two Canon EOS Rebel T7 cameras connected over gphoto2, and a monitor, keyboard and mouse.
 
 ## Release History
 
-See the [GitHub Releases page](https://github.com/UCSB-AMPLab/digitization-toolkit-software/releases) for version history and release notes.
+See the [GitHub Releases page](https://github.com/UCSB-AMPLab/captua/releases) for version history and release notes.
 
 ***
 
@@ -56,7 +56,7 @@ docker compose -f docker-compose.yml -f docker-compose.pi.yml up -d --pull never
 cd backend && pixi run start
 ```
 
-The Pi overlay (`docker-compose.pi.yml`) is required in production: it bind-mounts Postgres at `/var/lib/dtk/db/postgres` (instead of the base compose's `postgres_data` named volume) and adds the Nginx reverse proxy that puts frontend and backend behind one origin on port 80.
+The Pi overlay (`docker-compose.pi.yml`) is required in production: it bind-mounts Postgres at `/var/lib/captua/db/postgres` (instead of the base compose's `postgres_data` named volume) and adds the Nginx reverse proxy that puts frontend and backend behind one origin on port 80.
 
 **Access (production):** [http://localhost](http://localhost) (Nginx, port 80 — proxies `/` to the frontend and `/api/` to the backend) | [http://localhost:8000/docs](http://localhost:8000/docs) (API, direct)
 **Access (dev):** [http://localhost:5173](http://localhost:5173) (frontend, Vite) | [http://localhost:8000/docs](http://localhost:8000/docs) (API)
@@ -89,7 +89,7 @@ Flash **Raspberry Pi OS (Legacy, 64-bit) Lite — Debian 12 "Bookworm"** — the
 OS. Beware that Raspberry Pi Imager's plain "Raspberry Pi OS Lite (64-bit)" entry
 now installs Debian 13 (Trixie), which this stack has not been validated against.
 In Imager's advanced options set the username to **`pi`** — the service and kiosk
-installers hardcode `User=pi` and `/home/pi/dtk` — and enable SSH if provisioning
+installers hardcode `User=pi` and `/home/pi/captua` — and enable SSH if provisioning
 headless.
 
 ```bash
@@ -104,8 +104,8 @@ curl -fsSL https://pixi.sh/install.sh | PIXI_VERSION=v0.73.0 bash
 # 1. Clone the repository. The submodules are registered over SSH; this makes
 #    git fetch them over HTTPS, so the clone needs no GitHub key
 git config --global url."https://github.com/".insteadOf "git@github.com:"
-git clone --recurse-submodules https://github.com/UCSB-AMPLab/digitization-toolkit-software.git ~/dtk
-cd ~/dtk
+git clone --recurse-submodules https://github.com/UCSB-AMPLab/captua.git ~/captua
+cd ~/captua
 
 # 2. Run the one-time provisioning script (internet required here)
 #    Creates .env if missing, builds Docker images, installs pixi env,
@@ -114,7 +114,7 @@ sudo ./scripts/setup.sh
 
 # 3. Install and enable the systemd service (auto-start on boot)
 sudo ./scripts/install-service.sh
-sudo systemctl start dtk
+sudo systemctl start captua
 
 # 4. Kiosk mode (fullscreen browser on the attached display)
 sudo ./scripts/installkb.sh
@@ -136,13 +136,13 @@ From another machine on the network, the unit answers at `http://captua.local`.
 
 ```bash
 # On the Pi — shut down cleanly
-sudo systemctl stop dtk
+sudo systemctl stop captua
 sudo poweroff
 
 # On a host machine with the SD card inserted (replace sdX with your device)
-sudo dd if=/dev/sdX of=dtk-$(date +%Y%m%d).img bs=4M status=progress
+sudo dd if=/dev/sdX of=captua-$(date +%Y%m%d).img bs=4M status=progress
 # Compress for storage/transfer
-xz -T0 dtk-$(date +%Y%m%d).img
+xz -T0 captua-$(date +%Y%m%d).img
 ```
 
 ### Flashing for end users
@@ -158,7 +158,7 @@ The application starts automatically on boot — no configuration needed.
 | PostgreSQL | Docker image in `/var/lib/docker/` | No |
 | Backend Python env | `backend/.pixi/` | No |
 | camera libraries | `/usr/lib/python3/dist-packages/` | No (system OS) |
-| Application data | `/var/lib/dtk/` | No |
+| Application data | `/var/lib/captua/` | No |
 
 ## Setup
 
@@ -167,7 +167,7 @@ When cloning, make sure to fetch submodules as well:
 
 ```bash
 # Clone with submodules
-git clone --recurse-submodules git@github.com:UCSB-AMPLab/digitization-toolkit-software.git
+git clone --recurse-submodules git@github.com:UCSB-AMPLab/captua.git
 ```
 
 If you already cloned without `--recurse-submodules`, you can initialize and update submodules manually:

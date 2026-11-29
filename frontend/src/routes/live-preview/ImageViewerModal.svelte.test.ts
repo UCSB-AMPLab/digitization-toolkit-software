@@ -249,7 +249,7 @@ describe('live-preview ImageViewerModal — thumbnails first, full size on reque
 		thumbSpy = vi.spyOn(recordsApi, 'getImageThumbnailUrl').mockReturnValue(THUMB);
 		fileSpy = vi
 			.spyOn(recordsApi, 'getImageFileUrl')
-			.mockReturnValue('http://dtk.invalid/records/images/1/file');
+			.mockReturnValue('http://captua.invalid/records/images/1/file');
 		fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 200 }));
 	});
 	afterEach(() => {

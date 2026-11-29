@@ -17,7 +17,7 @@ import pytest
 def helper(monkeypatch, tmp_path):
     from app.core import system_helper
 
-    path = tmp_path / "dtk-system-helper"
+    path = tmp_path / "captua-system-helper"
     monkeypatch.setattr(system_helper, "HELPER", str(path))
     monkeypatch.setattr(system_helper.shutil, "which", lambda name: "/usr/bin/sudo" if name == "sudo" else None)
     calls = []

@@ -2255,7 +2255,7 @@ export const camerasApi = {
 	},
 
 	/**
-	 * Delete stale preview temp files from /tmp (dtk_preview_c*.jpg).
+	 * Delete stale preview temp files from /tmp (captua_preview_c*.jpg).
 	 * Safe to call at any time — active previews recreate the file on the next poll.
 	 */
 	async flushPreviewTmp(): Promise<{ deleted: number; detail: string }> {

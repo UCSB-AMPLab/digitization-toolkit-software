@@ -1,8 +1,8 @@
 #!/bin/bash
-# dtk-mdns-alias NAME — answer NAME (digitool.local) over mDNS with this
+# captua-mdns-alias NAME — answer NAME (digitool.local) over mDNS with this
 # unit's address, for as long as it runs. Installed to
-# /usr/local/sbin/dtk-mdns-alias by scripts/provision-hostname.sh and run by
-# dtk-mdns-alias.service, outside the checkout, so a rollback to code that
+# /usr/local/sbin/captua-mdns-alias by scripts/provision-hostname.sh and run by
+# captua-mdns-alias.service, outside the checkout, so a rollback to code that
 # predates the rename keeps the old name answering.
 #
 # Units renamed from digitool to captua keep digitool.local through 0.1.x,
@@ -39,7 +39,7 @@ set -u
 
 NAME="${1:-}"
 if [ -z "$NAME" ]; then
-    echo "usage: dtk-mdns-alias NAME" >&2
+    echo "usage: captua-mdns-alias NAME" >&2
     exit 2
 fi
 
@@ -80,11 +80,11 @@ fi
 if [ -z "$ADDR" ]; then
     # No address yet (no network, DHCP still pending). Restart=on-failure
     # tries again; the dispatcher hook restarts it once an address comes up.
-    echo "dtk-mdns-alias: no IPv4 address on a real interface yet" >&2
+    echo "captua-mdns-alias: no IPv4 address on a real interface yet" >&2
     exit 1
 fi
 
-echo "dtk-mdns-alias: publishing $NAME as $ADDR"
+echo "captua-mdns-alias: publishing $NAME as $ADDR"
 
 # The IPv6 publisher runs in the background and the IPv4 one replaces this
 # shell, so the unit's main process is the IPv4 publisher: if it exits, the
@@ -96,7 +96,7 @@ IFACE="$(interface_of "$ADDR")"
 ADDR6=""
 [ -z "$IFACE" ] || ADDR6="$(global_ipv6 "$IFACE")"
 if [ -n "$ADDR6" ]; then
-    echo "dtk-mdns-alias: publishing $NAME as $ADDR6"
+    echo "captua-mdns-alias: publishing $NAME as $ADDR6"
     avahi-publish -a -R "$NAME" "$ADDR6" &
 fi
 

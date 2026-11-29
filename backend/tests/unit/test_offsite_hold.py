@@ -63,8 +63,8 @@ def test_the_hold_file_defaults_to_offsite_hold_in_the_data_dir(db_session, monk
     from app.core.offsite_hold import hold_file
 
     monkeypatch.setattr(config.settings, "OFFSITE_HOLD_FILE", "")
-    monkeypatch.setattr(config.settings, "DATA_DIR", "/var/lib/dtk")
-    assert str(hold_file()) == "/var/lib/dtk/offsite-hold"
+    monkeypatch.setattr(config.settings, "DATA_DIR", "/var/lib/captua")
+    assert str(hold_file()) == "/var/lib/captua/offsite-hold"
 
     monkeypatch.setattr(config.settings, "OFFSITE_HOLD_FILE", str(tmp_path / "elsewhere"))
     assert hold_file() == tmp_path / "elsewhere"

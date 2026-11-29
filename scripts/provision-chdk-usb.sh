@@ -12,7 +12,7 @@
 # hardest to debug. Two copies of this block would drift, and the copy that
 # drifts is the one nobody runs by hand.
 #
-# Does not start, stop, or restart the dtk service: both callers manage that
+# Does not start, stop, or restart the captua service: both callers manage that
 # themselves, on their own schedule, and this script must not add a restart
 # neither of them is already doing.
 #
@@ -31,13 +31,13 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 if [ -n "$SUDO_USER" ]; then
-    DTK_USER="$SUDO_USER"
+    CAPTUA_USER="$SUDO_USER"
 else
     # No SUDO_USER means a service unit or a plain root shell, where whoami
     # is root, and what this script does for "the user" would then be done
     # for root. The checkout's owner is the user the backend runs as.
     # Reproduced on the bench unit 2026-10-20 through provision-rclone.sh.
-    DTK_USER="$(stat -c %U "$PROJECT_ROOT" 2>/dev/null || whoami)"
+    CAPTUA_USER="$(stat -c %U "$PROJECT_ROOT" 2>/dev/null || whoami)"
 fi
 
 # A CHDK body is a plain USB device that pychdk drives through pyusb, not
@@ -100,18 +100,18 @@ SUBSYSTEM=="usb", ATTR{idVendor}=="04a9", GROUP="plugdev", MODE="0660", TAG+="ua
 EOF
 echo "  /etc/udev/rules.d/60-captua-chdk.rules  ✓"
 
-echo "→ Adding $DTK_USER to plugdev group..."
+echo "→ Adding $CAPTUA_USER to plugdev group..."
 # Required, not conditional: run bare so set -e stops the script if this
 # fails, the same reasoning as libusb and the directory above. A silent
 # `if usermod ...; then ... else warn; fi` here would let provisioning
 # report success while the udev rule's GROUP="plugdev" grant — and
-# scripts/dtk.service's deliberately duplicate `SupplementaryGroups=` entry —
+# scripts/captua.service's deliberately duplicate `SupplementaryGroups=` entry —
 # both resolve to a group the appliance user was never actually added to.
 # usermod -aG is itself idempotent — adding a user to a group they already
 # belong to is a silent no-op — so this is exactly as safe to re-run as
 # everything else here, on every update, not just the once.
-usermod -aG plugdev "$DTK_USER"
-echo "  $DTK_USER in plugdev group  ✓"
+usermod -aG plugdev "$CAPTUA_USER"
+echo "  $CAPTUA_USER in plugdev group  ✓"
 
 if command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules && udevadm trigger \

@@ -1,10 +1,10 @@
 # The project name Compose derives on a unit from the checkout's directory
-# (/home/pi/dtk), written out so that it does not depend on where the checkout
+# (/home/pi/captua), written out so that it does not depend on where the checkout
 # is: it prefixes the containers, the network, the postgres_data volume and
-# the dtk-frontend image that update.sh tags and restores. On a development
-# checkout in another directory the names change once, to dtk-*, and the
+# the captua-frontend image that update.sh tags and restores. On a development
+# checkout in another directory the names change once, to captua-*, and the
 # development database volume with them.
-name: dtk
+name: captua
 
 services:
   db:
@@ -58,16 +58,16 @@ services:
       - ./backend:/app
       - ./backend/requirements.txt:/app/requirements.txt
       # Portable host folders, just for development
-      - ./_data:/var/lib/dtk
-      - ./_logs:/var/log/dtk
+      - ./_data:/var/lib/captua
+      - ./_logs:/var/log/captua
     environment:
       - DATABASE_HOST=db
       - DATABASE_USER=${DATABASE_USER:-user}
       - DATABASE_PASSWORD=${DATABASE_PASSWORD:-password}
       - DATABASE_NAME=${DATABASE_NAME:-digitization_toolkit}
       - DATABASE_PORT=5432
-      - DTK_DATA_DIR=/var/lib/dtk
-      - DTK_LOG_DIR=/var/log/dtk
+      - CAPTUA_DATA_DIR=/var/lib/captua
+      - CAPTUA_LOG_DIR=/var/log/captua
     depends_on:
       db:
         condition: service_healthy

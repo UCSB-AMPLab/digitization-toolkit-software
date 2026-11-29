@@ -16,7 +16,7 @@ echo "Starting Digitization Toolkit (Production)"
 echo "=========================================="
 echo ""
 
-# Uses docker-compose.pi.yml overlay for proper appliance volume paths (/var/lib/dtk, /var/log/dtk)
+# Uses docker-compose.pi.yml overlay for proper appliance volume paths (/var/lib/captua, /var/log/captua)
 echo "→ Starting database and frontend containers..."
 # --pull never: skip registry checks (device is offline after initial build)
 # --wait: block until services report healthy (db) or running (others) before
@@ -27,9 +27,9 @@ echo "→ Starting database and frontend containers..."
 # than serving with a silently degraded stack.
 # The update page must give port 80 back to nginx. update.sh and
 # rollback-update.sh, the only scripts that start it, stop it before they
-# start dtk, so this is a precaution and normally does nothing. A helper
+# start captua, so this is a precaution and normally does nothing. A helper
 # older than the verb refuses it, which is ignored.
-sudo -n /usr/local/bin/dtk-system-helper update-page-stop || true
+sudo -n /usr/local/bin/captua-system-helper update-page-stop || true
 docker compose -f docker-compose.yml -f docker-compose.pi.yml up -d --pull never --wait --remove-orphans
 
 echo ""

@@ -3,7 +3,7 @@
 #
 #   bash scripts/tests/generate-secrets.test.sh
 #
-# generate-secrets.sh needs root, a Pi serial, /var/lib/dtk and docker compose,
+# generate-secrets.sh needs root, a Pi serial, /var/lib/captua and docker compose,
 # so it is not run whole. The functions that read .env and decide whether a
 # value is a placeholder are taken out of the real script by name and run as an
 # ordinary user; they touch no file but the one they are pointed at.

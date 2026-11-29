@@ -49,7 +49,7 @@ function json(body: unknown, s = 200) {
 }
 
 function clearCookies() {
-	for (const name of [LOCALE_COOKIE, 'dtk_locale']) document.cookie = `${name}=; path=/; max-age=0`;
+	document.cookie = `${LOCALE_COOKIE}=; path=/; max-age=0`;
 }
 
 beforeEach(() => {

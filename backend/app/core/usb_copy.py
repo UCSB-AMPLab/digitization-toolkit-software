@@ -103,7 +103,7 @@ What holds:
   again; that copy writes a new folder and leaves the cut one as it is.
 
 The helper is reached through _run_helper only, as `sudo
-/usr/local/bin/dtk-system-helper mount <device> <mountpoint>` and `...
+/usr/local/bin/captua-system-helper mount <device> <mountpoint>` and `...
 umount <mountpoint>`, the verbs and arguments the installed helper takes;
 lsblk through _run_lsblk only; the free space, the allocation unit, the
 clock and the job's thread through _free_bytes, _allocation_unit, _now and
@@ -132,7 +132,7 @@ from typing import Callable, Optional
 logger = logging.getLogger(__name__)
 
 # The directory the helper mounts drives under, one level deep.
-MOUNT_BASE = Path("/var/lib/dtk/mounts")
+MOUNT_BASE = Path("/var/lib/captua/mounts")
 # The free space a copy leaves on the drive beyond the bytes it writes.
 FREE_MARGIN_BYTES = 64 * 1024 * 1024
 # The bytes read and written at a time.
@@ -143,7 +143,7 @@ HELPER_TIMEOUT_SECONDS = 30
 KEEP_FINISHED = 20
 
 FILE_SYSTEMS = frozenset({"vfat", "exfat"})
-# The helper's device pattern (dtk-system-helper DEVICE_RE).
+# The helper's device pattern (captua-system-helper DEVICE_RE).
 DEVICE_RE = re.compile(r"^/dev/(sd[a-z][0-9]+|mmcblk[0-9]+p[0-9]+|nvme[0-9]+n[0-9]+p[0-9]+)$")
 # A name vfat and exFAT both hold: ASCII letters, digits, `-`, `_`, `.`, 1 to 255 characters, not
 # beginning or ending with a dot.

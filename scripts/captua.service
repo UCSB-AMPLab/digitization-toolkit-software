@@ -1,13 +1,13 @@
 [Unit]
 Description=Digitization Toolkit
-# dtk-secrets.service must run and SUCCEED first: on a freshly flashed
+# captua-secrets.service must run and SUCCEED first: on a freshly flashed
 # (cloned) card it generates this unit's own SECRET_KEY/DATABASE_PASSWORD
 # before the backend reads .env (NEH-158). Requires= (not Wants=) so a failed
 # secret rotation blocks the app from starting with placeholder or stale
 # credentials — a visibly failed unit beats silently forgeable auth.
-After=docker.service dtk-secrets.service
-Requires=docker.service dtk-secrets.service
-Documentation=https://github.com/UCSB-AMPLab/digitization-toolkit-software
+After=docker.service captua-secrets.service
+Requires=docker.service captua-secrets.service
+Documentation=https://github.com/UCSB-AMPLab/captua
 
 [Service]
 Type=simple
@@ -21,13 +21,13 @@ Group=pi
 # difference between a working and a camera-less appliance if it is ever
 # wrong. Do not remove it as redundant with the user's own membership.
 SupplementaryGroups=docker plugdev
-WorkingDirectory=/home/pi/dtk
+WorkingDirectory=/home/pi/captua
 
 # Ensure pixi and docker are on PATH (systemd uses a stripped environment)
 Environment="PATH=/home/pi/.pixi/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-ExecStart=/home/pi/dtk/scripts/start.sh
-ExecStop=/home/pi/dtk/scripts/stop.sh
+ExecStart=/home/pi/captua/scripts/start.sh
+ExecStop=/home/pi/captua/scripts/stop.sh
 
 # Verify the container half of the stack actually came up (NEH-99). For
 # Type=simple, ExecStartPost runs right after ExecStart forks — it does NOT
@@ -35,9 +35,9 @@ ExecStop=/home/pi/dtk/scripts/stop.sh
 # and the frontend/nginx containers are running. If they never come up (e.g. a
 # container crash-loops at boot faster than Docker can recover), the check
 # exits non-zero, systemd marks the unit failed, and the half-dead stack is
-# visible in `systemctl status dtk`. Covers startup only; a container that dies
+# visible in `systemctl status captua`. Covers startup only; a container that dies
 # later is handled by the compose restart policy.
-ExecStartPost=/home/pi/dtk/scripts/check-stack-health.sh
+ExecStartPost=/home/pi/captua/scripts/check-stack-health.sh
 
 Restart=on-failure
 RestartSec=10s
@@ -50,7 +50,7 @@ SuccessExitStatus=143
 
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=dtk
+SyslogIdentifier=captua
 
 [Install]
 WantedBy=multi-user.target

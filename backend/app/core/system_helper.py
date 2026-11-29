@@ -1,4 +1,4 @@
-"""The root-owned system helper (scripts/dtk-system-helper in the superproject), and asking whether it has a verb.
+"""The root-owned system helper (scripts/captua-system-helper in the superproject), and asking whether it has a verb.
 
 The helper is installed at HELPER, root-owned, with a sudoers line that
 lets the service user run it with any arguments
@@ -21,7 +21,7 @@ import subprocess
 
 logger = logging.getLogger(__name__)
 
-HELPER = "/usr/local/bin/dtk-system-helper"
+HELPER = "/usr/local/bin/captua-system-helper"
 RESTART_BACKEND = "restart-backend"
 TIMEOUT_SECONDS = 30
 
@@ -44,10 +44,10 @@ def run(verb: str) -> bool:
         result = subprocess.run(["sudo", HELPER, verb], capture_output=True, text=True,
                                 timeout=TIMEOUT_SECONDS, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as exc:
-        logger.error("dtk-system-helper %s could not be run: %s", verb, type(exc).__name__)
+        logger.error("captua-system-helper %s could not be run: %s", verb, type(exc).__name__)
         return False
     if result.returncode != 0:
         detail = (result.stderr or "").strip() or (result.stdout or "").strip() or "no output"
-        logger.error("dtk-system-helper %s failed (rc=%s): %s", verb, result.returncode, detail)
+        logger.error("captua-system-helper %s failed (rc=%s): %s", verb, result.returncode, detail)
         return False
     return True

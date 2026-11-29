@@ -1,7 +1,7 @@
 """
 Persistent override for the active projects storage path.
 
-Stored in /var/lib/dtk/storage-override.json so it survives backend restarts
+Stored in /var/lib/captua/storage-override.json so it survives backend restarts
 without requiring an env var change or service restart.
 
 A missing override file means "no override" and is normal. An override file that
@@ -27,7 +27,7 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-_OVERRIDE_FILE = Path("/var/lib/dtk/storage-override.json")
+_OVERRIDE_FILE = Path("/var/lib/captua/storage-override.json")
 
 
 class StorageOverrideError(RuntimeError):
@@ -82,16 +82,16 @@ def clear_storage_override() -> None:
 # The projects folder on a drive
 # ---------------------------------------------------------------------------
 #
-# A drive's projects folder is named dtk-projects or captua-projects. A drive
-# with neither gets dtk-projects; a drive with both is refused, because which
-# of the two holds the drive's projects cannot be told. scripts/dtk-system-helper
+# A drive's projects folder is named captua-projects or dtk-projects. A drive
+# with neither gets captua-projects; a drive with both is refused, because which
+# of the two holds the drive's projects cannot be told. scripts/captua-system-helper
 # (prepare-projects) applies the same rule and holds the same two names.
 
-PROJECTS_DIR_NAMES = ("dtk-projects", "captua-projects")
+PROJECTS_DIR_NAMES = ("captua-projects", "dtk-projects")
 NEW_PROJECTS_DIR_NAME = PROJECTS_DIR_NAMES[0]
 
 PROJECTS_DIR_CONFLICT_MESSAGE = (
-    "The drive has both a dtk-projects folder and a captua-projects folder, so the folder that holds "
+    "The drive has both a captua-projects folder and a dtk-projects folder, so the folder that holds "
     "its projects cannot be told. Keep one of the two, then activate the drive again."
 )
 

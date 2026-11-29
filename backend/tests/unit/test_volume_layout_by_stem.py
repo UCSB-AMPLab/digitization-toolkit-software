@@ -41,7 +41,7 @@ def capture_settings(override_projects_root, monkeypatch):
 
 @pytest.fixture
 def data_dir(override_projects_root, tmp_path, monkeypatch):
-    """A writable data directory for the journal and the sidecar list (the default /var/lib/dtk is not)."""
+    """A writable data directory for the journal and the sidecar list (the default /var/lib/captua is not)."""
     from app.core import config
 
     d = tmp_path / "data"

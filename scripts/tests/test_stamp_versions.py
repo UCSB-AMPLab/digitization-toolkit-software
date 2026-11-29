@@ -84,8 +84,8 @@ class RecognitionTest(unittest.TestCase):
     def test_shell_after_shebang(self):
         src = "#!/bin/bash\n# Starts it.\n#\n# Version: 0.1.0-beta\n\nset -e\n"
         self.assertEqual(values("scripts/start.sh", src), ["0.1.0-beta"])
-        self.assertEqual(values("scripts/dtk-system-helper", src), ["0.1.0-beta"])
-        self.assertEqual(values("scripts/dtk-mdns-alias.dispatcher", src), ["0.1.0-beta"])
+        self.assertEqual(values("scripts/captua-system-helper", src), ["0.1.0-beta"])
+        self.assertEqual(values("scripts/captua-mdns-alias.dispatcher", src), ["0.1.0-beta"])
         ps1 = "# Starts it.\n#\n# Version: 0.1.0-beta\n\n$ErrorActionPreference = 'Stop'\n"
         self.assertEqual(values("scripts/start-dev.ps1", ps1), ["0.1.0-beta"])
 

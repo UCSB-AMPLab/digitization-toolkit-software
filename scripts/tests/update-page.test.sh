@@ -1,14 +1,14 @@
 #!/bin/bash
-# Tests for the callers of the update page (dtk-system-helper's
+# Tests for the callers of the update page (captua-system-helper's
 # update-page-start and update-page-stop):
 #   - stop.sh never asks for the page: a stop, a crash and systemd's restart
-#     of dtk show nothing; start.sh asks for it to go before its compose up,
+#     of captua show nothing; start.sh asks for it to go before its compose up,
 #     and does not fail when the helper refuses the verb;
 #   - install-system-helper.sh installs the page beside the helper, and the
-#     dtk.service drop-in that stops the page before every start of dtk;
+#     captua.service drop-in that stops the page before every start of captua;
 #   - update.sh and rollback-update.sh own the page: each writes its marker
-#     once, immediately before its stop of dtk, asks for the page after the
-#     stack is down, asks for it to go immediately before every start of dtk,
+#     once, immediately before its stop of captua, asks for the page after the
+#     stack is down, asks for it to go immediately before every start of captua,
 #     and on exit leaves it up in its failed state when the unresolved flag
 #     remains, or stops it. Their page functions are lifted out by name and
 #     run with their paths pointed into the work directory; where they are
@@ -56,7 +56,7 @@ cat > "$FAKEBIN/sudo" <<'EOF'
 # the verb would (unknown verb, status 1).
 printf '%s\n' "sudo $*" >> "$CALL_LOG"
 if [ "${FAKE_SUDO_STATUS:-0}" -ne 0 ]; then
-    echo "dtk-system-helper: unknown verb: $3" >&2
+    echo "captua-system-helper: unknown verb: $3" >&2
     exit "$FAKE_SUDO_STATUS"
 fi
 exit 0
@@ -85,14 +85,14 @@ expect_before() {   # expect_before <first> <second>: both logged, first earlier
     fi
 }
 
-HELPER_START="sudo -n /usr/local/bin/dtk-system-helper update-page-start"
-HELPER_STOP="sudo -n /usr/local/bin/dtk-system-helper update-page-stop"
+HELPER_START="sudo -n /usr/local/bin/captua-system-helper update-page-start"
+HELPER_STOP="sudo -n /usr/local/bin/captua-system-helper update-page-stop"
 
 # ── stop.sh ─────────────────────────────────────────────────────────────────
 case_ "stop.sh does not ask for the update page"
 run_script -- "$SCRIPTS/stop.sh"
 expect_status 0
-if grep -q "dtk-system-helper" "$LOG"; then bad "stop.sh called the helper: $(cat "$LOG")"; else ok; fi
+if grep -q "captua-system-helper" "$LOG"; then bad "stop.sh called the helper: $(cat "$LOG")"; else ok; fi
 if grep -q "update-page" "$SCRIPTS/stop.sh"; then bad "stop.sh mentions update-page"; else ok; fi
 
 # ── start.sh ────────────────────────────────────────────────────────────────
@@ -126,24 +126,24 @@ rm -f "$LOG"
 OUT="$(env -i PATH="$INSTALL_FAKES:/usr/bin:/bin" CALL_LOG="$LOG" /bin/bash "$SCRIPTS/install-system-helper.sh" 2>&1)"
 STATUS=$?
 expect_status 0
-expect_before "install -o root -g root -m 0755 $SCRIPTS/dtk-system-helper /usr/local/bin/dtk-system-helper" \
-    "install -o root -g root -m 0755 -d /usr/local/share/dtk-update-page"
+expect_before "install -o root -g root -m 0755 $SCRIPTS/captua-system-helper /usr/local/bin/captua-system-helper" \
+    "install -o root -g root -m 0755 -d /usr/local/share/captua-update-page"
 for f in index.html serve.py; do
-    if grep -qxF "install -o root -g root -m 0644 $SCRIPTS/update-page/$f /usr/local/share/dtk-update-page/$f" "$LOG"; then ok; else
-        bad "$f is not installed into /usr/local/share/dtk-update-page; log: $(cat "$LOG")"
+    if grep -qxF "install -o root -g root -m 0644 $SCRIPTS/update-page/$f /usr/local/share/captua-update-page/$f" "$LOG"; then ok; else
+        bad "$f is not installed into /usr/local/share/captua-update-page; log: $(cat "$LOG")"
     fi
 done
 
-case_ "install-system-helper.sh installs the update-page drop-in for dtk.service, then reloads systemd"
-expect_before "install -o root -g root -m 0755 -d /etc/systemd/system/dtk.service.d" \
-    "install -o root -g root -m 0644 $SCRIPTS/dtk-update-page.conf /etc/systemd/system/dtk.service.d/update-page.conf"
-expect_before "install -o root -g root -m 0644 $SCRIPTS/dtk-update-page.conf /etc/systemd/system/dtk.service.d/update-page.conf" \
+case_ "install-system-helper.sh installs the update-page drop-in for captua.service, then reloads systemd"
+expect_before "install -o root -g root -m 0755 -d /etc/systemd/system/captua.service.d" \
+    "install -o root -g root -m 0644 $SCRIPTS/captua-update-page.conf /etc/systemd/system/captua.service.d/update-page.conf"
+expect_before "install -o root -g root -m 0644 $SCRIPTS/captua-update-page.conf /etc/systemd/system/captua.service.d/update-page.conf" \
     "systemctl daemon-reload"
 
 case_ "the drop-in stops the page before every start, as root, never failing the start"
-if [ "$(grep -v '^#' "$SCRIPTS/dtk-update-page.conf" 2>/dev/null | grep -v '^$')" = "[Service]
-ExecStartPre=+-/usr/local/bin/dtk-system-helper update-page-stop" ]; then ok; else
-    bad "dtk-update-page.conf is: $(cat "$SCRIPTS/dtk-update-page.conf" 2>&1)"
+if [ "$(grep -v '^#' "$SCRIPTS/captua-update-page.conf" 2>/dev/null | grep -v '^$')" = "[Service]
+ExecStartPre=+-/usr/local/bin/captua-system-helper update-page-stop" ]; then ok; else
+    bad "captua-update-page.conf is: $(cat "$SCRIPTS/captua-update-page.conf" 2>&1)"
 fi
 
 case_ "install-system-helper.sh does not fail without systemctl"
@@ -155,42 +155,42 @@ expect_status 0
 if grep -q "update-page.conf" "$LOG"; then ok; else bad "the drop-in was not installed"; fi
 
 # uninstall-service.sh runs as a copy whose fixed paths (/etc/systemd/system,
-# /etc/dtk, /run, the helper) point into the work directory and whose root
+# /etc/captua, /run, the helper) point into the work directory and whose root
 # check is removed; systemctl and the helper are fakes that record calls.
 U="$WORK/uninstall"
-rm -rf "$U"; mkdir -p "$U/systemd/dtk.service.d" "$U/etc-dtk" "$U/run/dtk-update-page" "$U/bin" "$U/fakes"
+rm -rf "$U"; mkdir -p "$U/systemd/captua.service.d" "$U/etc-captua" "$U/run/captua-update-page" "$U/bin" "$U/fakes"
 sed -e 's#"\$EUID" -ne 0#0 -ne 0#' \
-    -e "s#/etc/systemd/system#$U/systemd#g" -e "s#/etc/dtk#$U/etc-dtk#g" \
-    -e "s#/run/dtk-update-page#$U/run/dtk-update-page#g" \
-    -e "s#/usr/local/bin/dtk-system-helper#$U/bin/dtk-system-helper#g" \
+    -e "s#/etc/systemd/system#$U/systemd#g" -e "s#/etc/captua#$U/etc-captua#g" \
+    -e "s#/run/captua-update-page#$U/run/captua-update-page#g" \
+    -e "s#/usr/local/bin/captua-system-helper#$U/bin/captua-system-helper#g" \
     "$SCRIPTS/uninstall-service.sh" > "$U/uninstall-service.sh"
-cat > "$U/bin/dtk-system-helper" <<EOF
+cat > "$U/bin/captua-system-helper" <<EOF
 #!/bin/sh
 printf '%s\n' "helper \$*" >> "\$CALL_LOG"
-[ -e "$U/systemd/dtk.service.d/update-page.conf" ] && echo "drop-in present" >> "\$CALL_LOG"
+[ -e "$U/systemd/captua.service.d/update-page.conf" ] && echo "drop-in present" >> "\$CALL_LOG"
 exit "\${FAKE_HELPER_STATUS:-0}"
 EOF
 printf '#!/bin/sh\nprintf "%%s\\n" "systemctl $*" >> "$CALL_LOG"\n[ "$1" = is-active ] && exit 3\n[ "$1" = is-enabled ] && exit 1\nexit 0\n' > "$U/fakes/systemctl"
-chmod +x "$U/bin/dtk-system-helper" "$U/fakes/systemctl"
+chmod +x "$U/bin/captua-system-helper" "$U/fakes/systemctl"
 uninstall_fixture() {
-    : > "$U/systemd/dtk.service.d/update-page.conf"
-    : > "$U/systemd/dtk.service.d/unresolved.conf"
-    mkdir -p "$U/run/dtk-update-page" "$U/etc-dtk"; : > "$U/run/dtk-update-page/state.json"
-    : > "$U/run/dtk-update-page.wanted"; : > "$U/run/dtk-update-page.lock"; : > "$U/etc-dtk/unresolved-deployment"
+    : > "$U/systemd/captua.service.d/update-page.conf"
+    : > "$U/systemd/captua.service.d/unresolved.conf"
+    mkdir -p "$U/run/captua-update-page" "$U/etc-captua"; : > "$U/run/captua-update-page/state.json"
+    : > "$U/run/captua-update-page.wanted"; : > "$U/run/captua-update-page.lock"; : > "$U/etc-captua/unresolved-deployment"
 }
 
 case_ "uninstall-service.sh stops the page first, through the helper and directly, and removes it"
-if grep -q "$U/run/dtk-update-page" "$U/uninstall-service.sh"; then ok; else bad "the copy has no page paths to redirect"; fi
+if grep -q "$U/run/captua-update-page" "$U/uninstall-service.sh"; then ok; else bad "the copy has no page paths to redirect"; fi
 uninstall_fixture
 rm -f "$LOG"
 OUT="$(env -i PATH="$U/fakes:/usr/bin:/bin" CALL_LOG="$LOG" /bin/bash "$U/uninstall-service.sh" 2>&1)"
 STATUS=$?
 expect_status 0
 expect_before "helper update-page-stop" "drop-in present"
-expect_before "helper update-page-stop" "systemctl stop dtk-update-page.service"
-expect_before "systemctl stop dtk-update-page.service" "systemctl daemon-reload"
-for f in "$U/run/dtk-update-page" "$U/run/dtk-update-page.wanted" "$U/run/dtk-update-page.lock" \
-         "$U/systemd/dtk.service.d/update-page.conf"; do
+expect_before "helper update-page-stop" "systemctl stop captua-update-page.service"
+expect_before "systemctl stop captua-update-page.service" "systemctl daemon-reload"
+for f in "$U/run/captua-update-page" "$U/run/captua-update-page.wanted" "$U/run/captua-update-page.lock" \
+         "$U/systemd/captua.service.d/update-page.conf"; do
     if [ ! -e "$f" ]; then ok; else bad "$f remains"; fi
 done
 
@@ -200,29 +200,29 @@ rm -f "$LOG"
 OUT="$(env -i PATH="$U/fakes:/usr/bin:/bin" CALL_LOG="$LOG" FAKE_HELPER_STATUS=1 /bin/bash "$U/uninstall-service.sh" 2>&1)"
 STATUS=$?
 expect_status 0
-if grep -qx "systemctl stop dtk-update-page.service" "$LOG"; then ok; else bad "no direct stop: $(cat "$LOG")"; fi
+if grep -qx "systemctl stop captua-update-page.service" "$LOG"; then ok; else bad "no direct stop: $(cat "$LOG")"; fi
 uninstall_fixture
-mv "$U/bin/dtk-system-helper" "$U/bin/away"
+mv "$U/bin/captua-system-helper" "$U/bin/away"
 rm -f "$LOG"
 OUT="$(env -i PATH="$U/fakes:/usr/bin:/bin" CALL_LOG="$LOG" /bin/bash "$U/uninstall-service.sh" 2>&1)"
 STATUS=$?
-mv "$U/bin/away" "$U/bin/dtk-system-helper"
+mv "$U/bin/away" "$U/bin/captua-system-helper"
 expect_status 0
-if grep -qx "systemctl stop dtk-update-page.service" "$LOG"; then ok; else bad "no direct stop: $(cat "$LOG")"; fi
-if [ ! -e "$U/run/dtk-update-page" ]; then ok; else bad "the runtime copy remains"; fi
+if grep -qx "systemctl stop captua-update-page.service" "$LOG"; then ok; else bad "no direct stop: $(cat "$LOG")"; fi
+if [ ! -e "$U/run/captua-update-page" ]; then ok; else bad "the runtime copy remains"; fi
 
 case_ "install-system-helper.sh does not fail without the page"
-cp "$SCRIPTS/install-system-helper.sh" "$SCRIPTS/dtk-system-helper" "$WORK/"
+cp "$SCRIPTS/install-system-helper.sh" "$SCRIPTS/captua-system-helper" "$WORK/"
 rm -f "$LOG"
 OUT="$(env -i PATH="$INSTALL_FAKES:/usr/bin:/bin" CALL_LOG="$LOG" /bin/bash "$WORK/install-system-helper.sh" 2>&1)"
 STATUS=$?
 expect_status 0
 case "$OUT" in *"update page"*) ok ;; *) bad "no warning about the missing page (output: $OUT)" ;; esac
-rm -f "$WORK/install-system-helper.sh" "$WORK/dtk-system-helper"
+rm -f "$WORK/install-system-helper.sh" "$WORK/captua-system-helper"
 
 # ── The page in update.sh and rollback-update.sh ────────────────────────────
 FLAG="$WORK/unresolved-deployment"
-MARKER="$WORK/dtk-update-page.wanted"
+MARKER="$WORK/captua-update-page.wanted"
 FAKE_HELPER="$WORK/fake-helper"
 cat > "$FAKE_HELPER" <<'EOF'
 #!/bin/sh
@@ -321,18 +321,18 @@ for script in update.sh rollback-update.sh; do
     rm -f "$FLAG" "$MARKER"
 
     case_ "$script: the helper and the marker are the installed ones"
-    if grep -qx 'SYSTEM_HELPER="/usr/local/bin/dtk-system-helper"' "$S"; then ok; else
-        bad "no SYSTEM_HELPER=\"/usr/local/bin/dtk-system-helper\" line"
+    if grep -qx 'SYSTEM_HELPER="/usr/local/bin/captua-system-helper"' "$S"; then ok; else
+        bad "no SYSTEM_HELPER=\"/usr/local/bin/captua-system-helper\" line"
     fi
-    if grep -qx 'UPDATE_PAGE_MARKER="/run/dtk-update-page.wanted"' "$S"; then ok; else
-        bad "no UPDATE_PAGE_MARKER=\"/run/dtk-update-page.wanted\" line"
+    if grep -qx 'UPDATE_PAGE_MARKER="/run/captua-update-page.wanted"' "$S"; then ok; else
+        bad "no UPDATE_PAGE_MARKER=\"/run/captua-update-page.wanted\" line"
     fi
 
     # The calls, in the script's text (outside the function definitions).
-    case_ "$script: the marker is written once, on the line before the stop of dtk"
+    case_ "$script: the marker is written once, on the line before the stop of captua"
     N="$(grep -c '^[[:space:]]*mark_update_page$' "$S")"
     M="$(grep -n '^[[:space:]]*mark_update_page$' "$S" | head -n 1 | cut -d: -f1)"
-    STOP="$(grep -n '^systemctl stop dtk' "$S" | head -n 1 | cut -d: -f1)"
+    STOP="$(grep -n '^systemctl stop captua' "$S" | head -n 1 | cut -d: -f1)"
     if [ "$N" = 1 ] && [ -n "$M" ] && [ -n "$STOP" ] && [ "$((M + 1))" -eq "$STOP" ]; then ok; else
         bad "mark_update_page calls: $N, at ${M:-none}; deliberate stop at ${STOP:-none}"
     fi
@@ -347,9 +347,9 @@ for script in update.sh rollback-update.sh; do
         bad "show_update_page calls: $N, at ${P:-none}; teardown at ${DOWN:-none}; backend check ends at ${FI:-none}"
     fi
 
-    case_ "$script: every start of dtk follows end_update_page on the line before"
-    STARTS="$(grep -n 'systemctl start dtk' "$S" | grep -v '^[0-9]*:[[:space:]]*#' | grep -v 'echo ' | cut -d: -f1)"
-    if [ -z "$STARTS" ]; then bad "no start of dtk found"; fi
+    case_ "$script: every start of captua follows end_update_page on the line before"
+    STARTS="$(grep -n 'systemctl start captua' "$S" | grep -v '^[0-9]*:[[:space:]]*#' | grep -v 'echo ' | cut -d: -f1)"
+    if [ -z "$STARTS" ]; then bad "no start of captua found"; fi
     for l in $STARTS; do
         prev="$(sed -n "$((l - 1))p" "$S" | sed 's/^[[:space:]]*//')"
         if [ "$prev" = "end_update_page" ]; then ok; else bad "line $l: '$(sed -n "${l}p" "$S" | sed 's/^[[:space:]]*//')' follows '$prev'"; fi
@@ -365,7 +365,7 @@ if [ -n "$R" ] && [ -n "$H" ] && [ -n "$E" ] && [ "$R" -lt "$H" ] && [ "$H" -lt 
     bad "restore_after_stop at ${R:-none}, hook at ${H:-none}, end_trap at ${E:-none}"
 fi
 
-case_ "update.sh: --resolve-forward --no-start, which leaves dtk stopped with the flag cleared, stops the page"
+case_ "update.sh: --resolve-forward --no-start, which leaves captua stopped with the flag cleared, stops the page"
 BODY="$(lift "$SCRIPTS/update.sh" resolve_forward)"
 NS="$(printf '%s\n' "$BODY" | grep -n 'RESOLVE_NO_START" -eq 1' | head -n 1 | cut -d: -f1)"
 EP="$(printf '%s\n' "$BODY" | awk -v s="${NS:-0}" 'NR > s && /^        end_update_page$/ { print NR; exit }')"
@@ -383,15 +383,15 @@ if [ -n "$CLEAR" ] && [ -n "$SET" ] && [ -n "$MK" ] && [ "$CLEAR" -lt "$SET" ] &
     bad "trap - EXIT at ${CLEAR:-none}, hook trap at ${SET:-none}, marker at ${MK:-none}, a later EXIT trap at ${LATER:-none}"
 fi
 
-case_ "the page's unit does not depend on dtk, so a start of dtk skipped by the flag leaves the page up"
-# A start of dtk while the flag exists is skipped by the drop-in's
+case_ "the page's unit does not depend on captua, so a start of captua skipped by the flag leaves the page up"
+# A start of captua while the flag exists is skipped by the drop-in's
 # ConditionPathExists: no ExecStart (so no start.sh, no update-page-stop)
 # runs. systemd itself cannot run here; what can be checked is that the
 # condition is the one installed and that nothing ties the page's unit to
-# dtk.service, which would otherwise stop it.
-if grep -qx 'ConditionPathExists=!/etc/dtk/unresolved-deployment' "$SCRIPTS/dtk-unresolved.conf"; then ok; else bad "dtk-unresolved.conf has no ConditionPathExists on the flag"; fi
-if grep -nE 'Conflicts=|BindsTo=|PartOf=|Before=dtk|After=dtk' "$SCRIPTS/dtk-system-helper" >/dev/null; then
-    bad "dtk-system-helper ties the page to another unit: $(grep -nE 'Conflicts=|BindsTo=|PartOf=|Before=dtk|After=dtk' "$SCRIPTS/dtk-system-helper")"
+# captua.service, which would otherwise stop it.
+if grep -qx 'ConditionPathExists=!/etc/captua/unresolved-deployment' "$SCRIPTS/captua-unresolved.conf"; then ok; else bad "captua-unresolved.conf has no ConditionPathExists on the flag"; fi
+if grep -nE 'Conflicts=|BindsTo=|PartOf=|Before=captua|After=captua' "$SCRIPTS/captua-system-helper" >/dev/null; then
+    bad "captua-system-helper ties the page to another unit: $(grep -nE 'Conflicts=|BindsTo=|PartOf=|Before=captua|After=captua' "$SCRIPTS/captua-system-helper")"
 else ok; fi
 
 echo ""

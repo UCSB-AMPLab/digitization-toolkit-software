@@ -30,7 +30,7 @@ at the next tick and removing it resumes the next tick, with no restart. The
 one-time commands do not read it: they are what runs during it.
 
 The path is CAPTUA_OFFSITE_HOLD_FILE, by default `offsite-hold` in CAPTUA_DATA_DIR
-(/var/lib/dtk/offsite-hold on a unit). Only the file's existence counts;
+(/var/lib/captua/offsite-hold on a unit). Only the file's existence counts;
 its contents are not read.
 
 Version: 0.1.0-beta

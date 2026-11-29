@@ -977,7 +977,7 @@ def test_public_routes_and_missing_sessions_are_left_alone(world, client):
         assert client.get(path).status_code == 401, path
         assert client.get(path, headers={"Authorization": "Bearer not-a-token"}).status_code == 401, path
     # A cookie session's write without the CSRF header keeps the route's own 403, whatever it names.
-    client.cookies.set("dtk_session", world.headers["operator"]["Authorization"].split()[1])
+    client.cookies.set("captua_session", world.headers["operator"]["Authorization"].split()[1])
     try:
         resp = client.delete(f"/records/{world.R[TESTING].id}")
         assert resp.status_code == 403 and "X-Requested-With" in resp.text, resp.text

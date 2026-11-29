@@ -1,6 +1,6 @@
 // Version: 0.3.0
 
-const DEFAULT_REPO = 'UCSB-AMPLab/digitization-toolkit-software';
+const DEFAULT_REPO = 'UCSB-AMPLab/captua';
 
 /** GitHub "new issue" URL, prefilled with title, body and the `bug` label. */
 export function buildIssueUrl(title: string, body: string, repo: string = DEFAULT_REPO): string {

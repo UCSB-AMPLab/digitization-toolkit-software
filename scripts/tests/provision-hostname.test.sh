@@ -10,7 +10,7 @@
 #
 #   hostnamectl    `set-hostname N` writes N to <root>/etc/hostname, and fails
 #                  instead when N is FAKE_HOSTNAMECTL_FAIL_TO.
-#   systemctl      records every call. `enable --now dtk-mdns-alias.service`
+#   systemctl      records every call. `enable --now captua-mdns-alias.service`
 #                  marks the alias enabled (fails under FAKE_ALIAS_FAIL),
 #                  `disable --now` unmarks it; `is-active avahi-daemon`
 #                  succeeds unless FAKE_AVAHI_DOWN.
@@ -71,11 +71,11 @@ cat > "$FAKEBIN/systemctl" <<'EOF'
 echo "systemctl $*" >> "$R/log"
 case "$*" in
     "is-active --quiet avahi-daemon") [ -z "${FAKE_AVAHI_DOWN:-}" ] ;;
-    "is-enabled --quiet dtk-mdns-alias.service") [ -f "$R/alias-enabled" ] ;;
-    "enable --now dtk-mdns-alias.service")
+    "is-enabled --quiet captua-mdns-alias.service") [ -f "$R/alias-enabled" ] ;;
+    "enable --now captua-mdns-alias.service")
         [ -z "${FAKE_ALIAS_FAIL:-}" ] || exit 1
         touch "$R/alias-enabled" ;;
-    "disable --now dtk-mdns-alias.service") rm -f "$R/alias-enabled" ;;
+    "disable --now captua-mdns-alias.service") rm -f "$R/alias-enabled" ;;
     *) exit 0 ;;
 esac
 EOF
@@ -133,17 +133,17 @@ APP_ENV=production
 HOST_IP=digitool.local
 CORS_ORIGINS=["http://digitool.local","http://localhost","http://localhost:5173","http://localhost:3000"]
 PUBLIC_API_BASE=http://${HOST_IP}/api
-DTK_OFFSITE_BWLIMIT=750k'
+CAPTUA_OFFSITE_BWLIMIT=750k'
 
 # new_unit <name> [hostname] [env text]: a fresh root for one case, R.
 new_unit() {
     CASE="$1"
     R="$WORK/cases/$(echo "$CASE" | tr ' /,' '___')"
-    mkdir -p "$R/etc" "$R/dtk" "$R/avahibin"
+    mkdir -p "$R/etc" "$R/captua" "$R/avahibin"
     printf '%s\n' "${2:-digitool}" > "$R/etc/hostname"
     printf '%s\n' "$HOSTS_STOCK" > "$R/etc/hosts"
-    printf '%s\n' "${3:-$ENV_STOCK}" > "$R/dtk/.env"
-    chmod 0640 "$R/dtk/.env"
+    printf '%s\n' "${3:-$ENV_STOCK}" > "$R/captua/.env"
+    chmod 0640 "$R/captua/.env"
     : > "$R/log"
     export R
 }
@@ -153,10 +153,10 @@ with_avahi() {
 }
 run() {
     OUT="$(PATH="$FAKEBIN:$R/avahibin:/usr/bin:/bin:/usr/sbin:/sbin" \
-        bash "$SCRIPT" --prefix "$R" --env-file "$R/dtk/.env" "$@" 2>&1 </dev/null)"
+        bash "$SCRIPT" --prefix "$R" --env-file "$R/captua/.env" "$@" 2>&1 </dev/null)"
     RC=$?
 }
-env_line() { grep "^$1=" "$R/dtk/.env" | tail -n 1; }
+env_line() { grep "^$1=" "$R/captua/.env" | tail -n 1; }
 hosts_line() { grep '^127\.0\.1\.1' "$R/etc/hosts"; }
 hostname_is() { eq "$(cat "$R/etc/hostname")" "$1" "hostname is $1"; }
 # The .env lines other than HOST_IP and CORS_ORIGINS, byte for byte.
@@ -164,7 +164,7 @@ other_env() { grep -v -e '^HOST_IP=' -e '^CORS_ORIGINS=' "$1"; }
 count_of() { grep -o -F -- "$2" "$1" | wc -l | tr -d ' '; }
 alias_on()  { if [ -f "$R/alias-enabled" ]; then ok "the alias is enabled"; else fail "the alias is not enabled"; fi; }
 alias_off() { if [ -f "$R/alias-enabled" ]; then fail "the alias is enabled"; else ok "the alias is not enabled"; fi; }
-marker_state() { sed -n 's/^state=//p' "$R/etc/dtk/hostname-switch" 2>/dev/null; }
+marker_state() { sed -n 's/^state=//p' "$R/etc/captua/hostname-switch" 2>/dev/null; }
 # prepared: the alias installed, as update.sh's --prepare leaves it; the log
 # starts empty after it.
 prepared() { run --prepare --advisory; : > "$R/log"; }
@@ -174,8 +174,8 @@ echo "provision-hostname.sh"
 # ── A unit in service as digitool, online ───────────────────────────────────
 new_unit "fresh digitool unit"
 with_avahi
-ENV_BEFORE="$(other_env "$R/dtk/.env")"
-UID_BEFORE="$(uid_of "$R/dtk/.env")"
+ENV_BEFORE="$(other_env "$R/captua/.env")"
+UID_BEFORE="$(uid_of "$R/captua/.env")"
 run --wait 3
 eq "$RC" 0 "exit status"
 hostname_is captua
@@ -184,25 +184,25 @@ eq "$(grep -c . "$R/etc/hosts")" 6 "/etc/hosts keeps its other lines"
 if grep -qF '192.0.2.99	archive-nas   # added by hand' "$R/etc/hosts"; then ok "a line added by hand is kept"; else fail "a line added by hand is lost"; fi
 eq "$(env_line HOST_IP)" "HOST_IP=captua.local" "HOST_IP"
 eq "$(env_line CORS_ORIGINS)" 'CORS_ORIGINS=["http://digitool.local","http://localhost","http://localhost:5173","http://localhost:3000","http://captua.local"]' "CORS_ORIGINS gains captua.local and keeps the rest"
-eq "$(other_env "$R/dtk/.env")" "$ENV_BEFORE" "every other .env line is byte-identical"
-eq "$(mode_of "$R/dtk/.env")" 640 ".env keeps its mode"
-eq "$(uid_of "$R/dtk/.env")" "$UID_BEFORE" ".env keeps its owner"
+eq "$(other_env "$R/captua/.env")" "$ENV_BEFORE" "every other .env line is byte-identical"
+eq "$(mode_of "$R/captua/.env")" 640 ".env keeps its mode"
+eq "$(uid_of "$R/captua/.env")" "$UID_BEFORE" ".env keeps its owner"
 alias_on
 eq "$(marker_state)" done "the switch is recorded as done"
-if [ -e "$R/etc/dtk/hosts.before-hostname-switch" ]; then fail "the /etc/hosts copy is left behind"; else ok "the /etc/hosts copy is removed"; fi
-if [ -x "$R/usr/local/sbin/dtk-mdns-alias" ]; then ok "alias script installed, executable"; else fail "alias script missing"; fi
-if [ -f "$R/etc/systemd/system/dtk-mdns-alias.service" ]; then ok "alias unit installed"; else fail "alias unit missing"; fi
-if [ -x "$R/etc/NetworkManager/dispatcher.d/90-dtk-mdns-alias" ]; then ok "dispatcher hook installed"; else fail "dispatcher hook missing"; fi
-if grep -q -- '--repair --advisory' "$R/etc/systemd/system/dtk.service.d/hostname-repair.conf" 2>/dev/null; then ok "dtk drop-in runs --repair"; else fail "dtk drop-in missing"; fi
-if grep -q '^ExecStartPre=-+/bin/sh -c ' "$R/etc/systemd/system/dtk.service.d/hostname-repair.conf" 2>/dev/null; then ok "the drop-in runs as root and never fails the start"; else fail "drop-in ExecStartPre is not -+"; fi
+if [ -e "$R/etc/captua/hosts.before-hostname-switch" ]; then fail "the /etc/hosts copy is left behind"; else ok "the /etc/hosts copy is removed"; fi
+if [ -x "$R/usr/local/sbin/captua-mdns-alias" ]; then ok "alias script installed, executable"; else fail "alias script missing"; fi
+if [ -f "$R/etc/systemd/system/captua-mdns-alias.service" ]; then ok "alias unit installed"; else fail "alias unit missing"; fi
+if [ -x "$R/etc/NetworkManager/dispatcher.d/90-captua-mdns-alias" ]; then ok "dispatcher hook installed"; else fail "dispatcher hook missing"; fi
+if grep -q -- '--repair --advisory' "$R/etc/systemd/system/captua.service.d/hostname-repair.conf" 2>/dev/null; then ok "captua drop-in runs --repair"; else fail "captua drop-in missing"; fi
+if grep -q '^ExecStartPre=-+/bin/sh -c ' "$R/etc/systemd/system/captua.service.d/hostname-repair.conf" 2>/dev/null; then ok "the drop-in runs as root and never fails the start"; else fail "drop-in ExecStartPre is not -+"; fi
 logged "systemctl daemon-reload"
-logged "systemctl reset-failed dtk-mdns-alias.service"
+logged "systemctl reset-failed captua-mdns-alias.service"
 unlogged "apt-get"
 # Order: the alias starts only after the host stopped claiming digitool.local.
-order="$(grep -n -e 'hostnamectl set-hostname captua' -e 'systemctl restart avahi-daemon' -e 'systemctl enable --now dtk-mdns-alias' "$R/log" | cut -d: -f1 | tr '\n' ' ')"
+order="$(grep -n -e 'hostnamectl set-hostname captua' -e 'systemctl restart avahi-daemon' -e 'systemctl enable --now captua-mdns-alias' "$R/log" | cut -d: -f1 | tr '\n' ' ')"
 first="$(grep -n 'hostnamectl set-hostname captua' "$R/log" | cut -d: -f1)"
 restart="$(grep -n 'systemctl restart avahi-daemon' "$R/log" | head -n 1 | cut -d: -f1)"
-enable="$(grep -n 'systemctl enable --now dtk-mdns-alias' "$R/log" | cut -d: -f1)"
+enable="$(grep -n 'systemctl enable --now captua-mdns-alias' "$R/log" | cut -d: -f1)"
 if [ -n "$first" ] && [ -n "$restart" ] && [ -n "$enable" ] && [ "$first" -lt "$restart" ] && [ "$restart" -lt "$enable" ]; then
     ok "hostname, then avahi restart, then the alias ($order)"
 else
@@ -213,26 +213,26 @@ logged "getent hosts digitool.local"
 
 # ── The same unit again: nothing changes ────────────────────────────────────
 CASE="fresh digitool unit, run again"
-ENV_SUM="$(sum_of "$R/dtk/.env")"; HOSTS_SUM="$(sum_of "$R/etc/hosts")"
+ENV_SUM="$(sum_of "$R/captua/.env")"; HOSTS_SUM="$(sum_of "$R/etc/hosts")"
 : > "$R/log"
 run --wait 3
 eq "$RC" 0 "exit status"
-eq "$(sum_of "$R/dtk/.env")" "$ENV_SUM" ".env unchanged"
+eq "$(sum_of "$R/captua/.env")" "$ENV_SUM" ".env unchanged"
 eq "$(sum_of "$R/etc/hosts")" "$HOSTS_SUM" "/etc/hosts unchanged"
 unlogged "hostnamectl"
 unlogged "systemctl restart avahi-daemon"
 unlogged "systemctl daemon-reload"
 has "already captua"
-eq "$(count_of "$R/dtk/.env" '"http://captua.local"')" 1 "captua.local listed once"
+eq "$(count_of "$R/captua/.env" '"http://captua.local"')" 1 "captua.local listed once"
 
 # ── A hostname set by hand is left alone ────────────────────────────────────
 new_unit "custom hostname" scanner-2
 with_avahi
-ENV_SUM="$(sum_of "$R/dtk/.env")"
+ENV_SUM="$(sum_of "$R/captua/.env")"
 run --wait 3
 eq "$RC" 0 "exit status"
 hostname_is scanner-2
-eq "$(sum_of "$R/dtk/.env")" "$ENV_SUM" ".env unchanged"
+eq "$(sum_of "$R/captua/.env")" "$ENV_SUM" ".env unchanged"
 unlogged "hostnamectl"
 alias_off
 has "named by hand, left alone"
@@ -240,17 +240,17 @@ has "named by hand, left alone"
 # ── HOST_IP set to an IP is left alone ──────────────────────────────────────
 new_unit "IP HOST_IP" digitool "$(printf '%s\n' "$ENV_STOCK" | sed 's/^HOST_IP=.*/HOST_IP=192.168.1.50/')"
 with_avahi
-ENV_SUM="$(sum_of "$R/dtk/.env")"
+ENV_SUM="$(sum_of "$R/captua/.env")"
 run --wait 3
 eq "$RC" 0 "exit status"
 hostname_is digitool
-eq "$(sum_of "$R/dtk/.env")" "$ENV_SUM" ".env unchanged"
+eq "$(sum_of "$R/captua/.env")" "$ENV_SUM" ".env unchanged"
 unlogged "hostnamectl"
 has "set by hand, left alone"
 
 # ── Offline, without avahi-utils: skipped, nothing changes ──────────────────
 new_unit "offline skip"
-ENV_SUM="$(sum_of "$R/dtk/.env")"; HOSTS_SUM="$(sum_of "$R/etc/hosts")"
+ENV_SUM="$(sum_of "$R/captua/.env")"; HOSTS_SUM="$(sum_of "$R/etc/hosts")"
 run --prepare --advisory --offline
 eq "$RC" 0 "prepare: exit status"
 unlogged "apt-get"
@@ -259,7 +259,7 @@ has "The rename to captua waits for avahi-utils"
 run --switch --advisory --wait 3
 eq "$RC" 0 "switch: exit status"
 hostname_is digitool
-eq "$(sum_of "$R/dtk/.env")" "$ENV_SUM" ".env unchanged"
+eq "$(sum_of "$R/captua/.env")" "$ENV_SUM" ".env unchanged"
 eq "$(sum_of "$R/etc/hosts")" "$HOSTS_SUM" "/etc/hosts unchanged"
 unlogged "hostnamectl"
 has "keeps the name digitool"
@@ -287,43 +287,43 @@ hostname_is digitool
 # ── A name that does not resolve: everything undone, .env untouched ─────────
 new_unit "getent fails"
 with_avahi
-ENV_SUM="$(sum_of "$R/dtk/.env")"; HOSTS_SUM="$(sum_of "$R/etc/hosts")"
+ENV_SUM="$(sum_of "$R/captua/.env")"; HOSTS_SUM="$(sum_of "$R/etc/hosts")"
 FAKE_UNRESOLVED="digitool.local" run --advisory --wait 1
 eq "$RC" 0 "--advisory: exit status"
 hostname_is digitool
-eq "$(sum_of "$R/dtk/.env")" "$ENV_SUM" ".env byte-identical"
+eq "$(sum_of "$R/captua/.env")" "$ENV_SUM" ".env byte-identical"
 eq "$(sum_of "$R/etc/hosts")" "$HOSTS_SUM" "/etc/hosts restored byte for byte"
 alias_off
 eq "$(marker_state)" "" "no switch recorded"
 has "did not both resolve"
 has "advisory"
-logged "systemctl disable --now dtk-mdns-alias.service"
+logged "systemctl disable --now captua-mdns-alias.service"
 eq "$(grep -c 'systemctl restart avahi-daemon' "$R/log")" 2 "avahi restarted for the switch and again for the undo"
 CASE="getent fails, without --advisory"
 FAKE_UNRESOLVED="captua.local" run --switch --wait 1
 eq "$RC" 1 "exit status"
 hostname_is digitool
-eq "$(sum_of "$R/dtk/.env")" "$ENV_SUM" ".env byte-identical"
+eq "$(sum_of "$R/captua/.env")" "$ENV_SUM" ".env byte-identical"
 
 # ── A name that resolves to another device: undone ──────────────────────────
 new_unit "name resolves elsewhere"
 with_avahi
-ENV_SUM="$(sum_of "$R/dtk/.env")"
+ENV_SUM="$(sum_of "$R/captua/.env")"
 FAKE_FOREIGN="captua.local" run --advisory --wait 1
 eq "$RC" 0 "exit status"
 hostname_is digitool
-eq "$(sum_of "$R/dtk/.env")" "$ENV_SUM" ".env byte-identical"
+eq "$(sum_of "$R/captua/.env")" "$ENV_SUM" ".env byte-identical"
 alias_off
 has "resolves to 198.51.100.7, which is not this unit"
 
 # ── The alias does not start: undone ────────────────────────────────────────
 new_unit "alias fails to start"
 with_avahi
-ENV_SUM="$(sum_of "$R/dtk/.env")"
+ENV_SUM="$(sum_of "$R/captua/.env")"
 FAKE_ALIAS_FAIL=1 run --advisory --wait 3
 eq "$RC" 0 "exit status"
 hostname_is digitool
-eq "$(sum_of "$R/dtk/.env")" "$ENV_SUM" ".env byte-identical"
+eq "$(sum_of "$R/captua/.env")" "$ENV_SUM" ".env byte-identical"
 unlogged "getent"
 
 # ── avahi not running: not renamed ──────────────────────────────────────────
@@ -339,7 +339,7 @@ new_unit "no duplicate CORS" digitool "$(printf '%s\n' "$ENV_STOCK" | sed 's#^CO
 with_avahi
 run --wait 3
 eq "$RC" 0 "exit status"
-eq "$(count_of "$R/dtk/.env" '"http://captua.local"')" 1 "captua.local listed once"
+eq "$(count_of "$R/captua/.env" '"http://captua.local"')" 1 "captua.local listed once"
 eq "$(env_line CORS_ORIGINS)" 'CORS_ORIGINS=["http://captua.local","http://localhost:3000","http://digitool.local"]' "digitool.local added, since the old code needs it"
 
 # ── No CORS_ORIGINS line: one is written ────────────────────────────────────
@@ -352,13 +352,13 @@ eq "$(env_line CORS_ORIGINS)" 'CORS_ORIGINS=["http://localhost:5173","http://loc
 # ── CORS_ORIGINS that is not a JSON list: undone ────────────────────────────
 new_unit "CORS not a list" digitool "$(printf '%s\n' "$ENV_STOCK" | sed 's#^CORS_ORIGINS=.*#CORS_ORIGINS=http://digitool.local#')"
 with_avahi
-ENV_SUM="$(sum_of "$R/dtk/.env")"
+ENV_SUM="$(sum_of "$R/captua/.env")"
 run --advisory --wait 3
 eq "$RC" 0 "exit status"
 hostname_is digitool
-eq "$(sum_of "$R/dtk/.env")" "$ENV_SUM" ".env byte-identical"
+eq "$(sum_of "$R/captua/.env")" "$ENV_SUM" ".env byte-identical"
 has "not a JSON list"
-if ls -A "$R/dtk" | grep -q '^\.env\.hostname\.'; then fail "a temporary file is left behind"; else ok "no temporary file left behind"; fi
+if ls -A "$R/captua" | grep -q '^\.env\.hostname\.'; then fail "a temporary file is left behind"; else ok "no temporary file left behind"; fi
 
 # ── --repair ────────────────────────────────────────────────────────────────
 new_unit "repair, nothing pending"
@@ -370,17 +370,17 @@ eq "$(cat "$R/log")" "" "no command run"
 new_unit "repair, cut after the hostname changed"
 with_avahi
 prepared
-mkdir -p "$R/etc/dtk"
-cp "$R/etc/hosts" "$R/etc/dtk/hosts.before-hostname-switch"
-printf 'state=pending\nfrom=digitool\nto=captua\n' > "$R/etc/dtk/hostname-switch"
+mkdir -p "$R/etc/captua"
+cp "$R/etc/hosts" "$R/etc/captua/hosts.before-hostname-switch"
+printf 'state=pending\nfrom=digitool\nto=captua\n' > "$R/etc/captua/hostname-switch"
 printf 'captua\n' > "$R/etc/hostname"
-ENV_BEFORE="$(other_env "$R/dtk/.env")"
+ENV_BEFORE="$(other_env "$R/captua/.env")"
 run --repair --advisory
 eq "$RC" 0 "exit status"
 hostname_is captua
 eq "$(env_line HOST_IP)" "HOST_IP=captua.local" "HOST_IP finished"
-eq "$(other_env "$R/dtk/.env")" "$ENV_BEFORE" "every other .env line is byte-identical"
-eq "$(mode_of "$R/dtk/.env")" 640 ".env keeps its mode"
+eq "$(other_env "$R/captua/.env")" "$ENV_BEFORE" "every other .env line is byte-identical"
+eq "$(mode_of "$R/captua/.env")" 640 ".env keeps its mode"
 alias_on
 eq "$(marker_state)" done "recorded as done"
 eq "$(hosts_line)" "$(printf '127.0.1.1\tcaptua digitool')" "/etc/hosts names captua and digitool again"
@@ -391,16 +391,16 @@ logged "getent hosts digitool.local"
 new_unit "repair, cut before the hostname changed"
 with_avahi
 HOSTS_SUM="$(sum_of "$R/etc/hosts")"
-ENV_SUM="$(sum_of "$R/dtk/.env")"
-mkdir -p "$R/etc/dtk"
-cp "$R/etc/hosts" "$R/etc/dtk/hosts.before-hostname-switch"
-printf 'state=pending\nfrom=digitool\nto=captua\n' > "$R/etc/dtk/hostname-switch"
+ENV_SUM="$(sum_of "$R/captua/.env")"
+mkdir -p "$R/etc/captua"
+cp "$R/etc/hosts" "$R/etc/captua/hosts.before-hostname-switch"
+printf 'state=pending\nfrom=digitool\nto=captua\n' > "$R/etc/captua/hostname-switch"
 printf '127.0.0.1\tlocalhost\n127.0.1.1\tcaptua digitool\n' > "$R/etc/hosts"
 run --repair --advisory
 eq "$RC" 0 "exit status"
 hostname_is digitool
 eq "$(sum_of "$R/etc/hosts")" "$HOSTS_SUM" "/etc/hosts restored"
-eq "$(sum_of "$R/dtk/.env")" "$ENV_SUM" ".env untouched"
+eq "$(sum_of "$R/captua/.env")" "$ENV_SUM" ".env untouched"
 alias_off
 eq "$(marker_state)" "" "the record is removed"
 CASE="repair, cut before the hostname changed: the next update"
@@ -411,12 +411,12 @@ hostname_is captua
 new_unit "repair, done but .env names digitool again"
 with_avahi
 run --wait 3
-cp "$R/dtk/.env" "$R/env.after"
-sed 's/^HOST_IP=.*/HOST_IP=digitool.local/' "$R/env.after" > "$R/dtk/.env"
+cp "$R/captua/.env" "$R/env.after"
+sed 's/^HOST_IP=.*/HOST_IP=digitool.local/' "$R/env.after" > "$R/captua/.env"
 run --repair --advisory
 eq "$RC" 0 "exit status"
 eq "$(env_line HOST_IP)" "HOST_IP=captua.local" "HOST_IP forward again"
-eq "$(count_of "$R/dtk/.env" '"http://captua.local"')" 1 "captua.local listed once"
+eq "$(count_of "$R/captua/.env" '"http://captua.local"')" 1 "captua.local listed once"
 
 # A pending switch with the hostname captua, but captua.local answering from
 # another device: undone, and HOST_IP, which the switch had already
@@ -425,11 +425,11 @@ new_unit "repair, pending, captua.local is another device's"
 with_avahi
 prepared
 HOSTS_SUM="$(sum_of "$R/etc/hosts")"
-mkdir -p "$R/etc/dtk"
-cp "$R/etc/hosts" "$R/etc/dtk/hosts.before-hostname-switch"
-printf 'state=pending\nfrom=digitool\nto=captua\n' > "$R/etc/dtk/hostname-switch"
+mkdir -p "$R/etc/captua"
+cp "$R/etc/hosts" "$R/etc/captua/hosts.before-hostname-switch"
+printf 'state=pending\nfrom=digitool\nto=captua\n' > "$R/etc/captua/hostname-switch"
 printf 'captua\n' > "$R/etc/hostname"
-sed -i.bak 's/^HOST_IP=.*/HOST_IP=captua.local/' "$R/dtk/.env" && rm -f "$R/dtk/.env.bak"
+sed -i.bak 's/^HOST_IP=.*/HOST_IP=captua.local/' "$R/captua/.env" && rm -f "$R/captua/.env.bak"
 FAKE_FOREIGN="captua.local" run --repair --advisory --wait 1
 eq "$RC" 0 "exit status"
 hostname_is digitool
@@ -444,11 +444,11 @@ has "another device on this network has the name"
 new_unit "repair, pending, captua.local elsewhere, .env cannot be restored"
 with_avahi
 prepared
-mkdir -p "$R/etc/dtk"
-cp "$R/etc/hosts" "$R/etc/dtk/hosts.before-hostname-switch"
-printf 'state=pending\nfrom=digitool\nto=captua\n' > "$R/etc/dtk/hostname-switch"
+mkdir -p "$R/etc/captua"
+cp "$R/etc/hosts" "$R/etc/captua/hosts.before-hostname-switch"
+printf 'state=pending\nfrom=digitool\nto=captua\n' > "$R/etc/captua/hostname-switch"
 printf 'captua\n' > "$R/etc/hostname"
-sed -i.bak -e 's/^HOST_IP=.*/HOST_IP=captua.local/' -e 's#^CORS_ORIGINS=.*#CORS_ORIGINS=http://captua.local#' "$R/dtk/.env" && rm -f "$R/dtk/.env.bak"
+sed -i.bak -e 's/^HOST_IP=.*/HOST_IP=captua.local/' -e 's#^CORS_ORIGINS=.*#CORS_ORIGINS=http://captua.local#' "$R/captua/.env" && rm -f "$R/captua/.env.bak"
 FAKE_FOREIGN="captua.local" run --repair --advisory --wait 1
 eq "$RC" 0 "exit status"
 hostname_is captua
@@ -462,8 +462,8 @@ has "the undo waits for the next start"
 new_unit "repair, pending, names not resolving yet"
 with_avahi
 prepared
-mkdir -p "$R/etc/dtk"
-printf 'state=pending\nfrom=digitool\nto=captua\n' > "$R/etc/dtk/hostname-switch"
+mkdir -p "$R/etc/captua"
+printf 'state=pending\nfrom=digitool\nto=captua\n' > "$R/etc/captua/hostname-switch"
 printf 'captua\n' > "$R/etc/hostname"
 FAKE_UNRESOLVED="captua.local digitool.local" run --repair --advisory --wait 1
 eq "$RC" 0 "exit status"
@@ -481,8 +481,8 @@ eq "$(marker_state)" done "recorded as done once both names resolve"
 new_unit "repair, pending, then named by hand"
 with_avahi
 prepared
-mkdir -p "$R/etc/dtk"
-printf 'state=pending\nfrom=digitool\nto=captua\n' > "$R/etc/dtk/hostname-switch"
+mkdir -p "$R/etc/captua"
+printf 'state=pending\nfrom=digitool\nto=captua\n' > "$R/etc/captua/hostname-switch"
 printf 'captua\n' > "$R/etc/hostname"
 FAKE_UNRESOLVED="captua.local digitool.local" run --name captua-2 --advisory --wait 1
 hostname_is captua-2
@@ -502,8 +502,8 @@ for rec in empty garbled; do
     new_unit "repair, $rec record, hostname captua"
     with_avahi
     prepared
-    mkdir -p "$R/etc/dtk"
-    if [ "$rec" = empty ]; then : > "$R/etc/dtk/hostname-switch"; else printf 'state=garbled\n' > "$R/etc/dtk/hostname-switch"; fi
+    mkdir -p "$R/etc/captua"
+    if [ "$rec" = empty ]; then : > "$R/etc/captua/hostname-switch"; else printf 'state=garbled\n' > "$R/etc/captua/hostname-switch"; fi
     printf 'captua\n' > "$R/etc/hostname"
     run --repair --advisory --wait 3
     eq "$RC" 0 "exit status"
@@ -516,16 +516,16 @@ for rec in empty garbled; do
 
     new_unit "repair, $rec record, hostname digitool"
     with_avahi
-    HOSTS_SUM="$(sum_of "$R/etc/hosts")"; ENV_SUM="$(sum_of "$R/dtk/.env")"
-    mkdir -p "$R/etc/dtk"
-    cp "$R/etc/hosts" "$R/etc/dtk/hosts.before-hostname-switch"
-    if [ "$rec" = empty ]; then : > "$R/etc/dtk/hostname-switch"; else printf 'state=garbled\n' > "$R/etc/dtk/hostname-switch"; fi
+    HOSTS_SUM="$(sum_of "$R/etc/hosts")"; ENV_SUM="$(sum_of "$R/captua/.env")"
+    mkdir -p "$R/etc/captua"
+    cp "$R/etc/hosts" "$R/etc/captua/hosts.before-hostname-switch"
+    if [ "$rec" = empty ]; then : > "$R/etc/captua/hostname-switch"; else printf 'state=garbled\n' > "$R/etc/captua/hostname-switch"; fi
     printf '127.0.0.1\tlocalhost\n127.0.1.1\tcaptua digitool\n' > "$R/etc/hosts"
     run --repair --advisory
     eq "$RC" 0 "exit status"
     hostname_is digitool
     eq "$(sum_of "$R/etc/hosts")" "$HOSTS_SUM" "/etc/hosts restored"
-    eq "$(sum_of "$R/dtk/.env")" "$ENV_SUM" ".env untouched"
+    eq "$(sum_of "$R/captua/.env")" "$ENV_SUM" ".env untouched"
     eq "$(marker_state)" "" "the record is removed"
 done
 
@@ -559,14 +559,14 @@ has "No rename was recorded on this unit"
 # ── The undo cannot set the hostname back ───────────────────────────────────
 new_unit "hostnamectl fails during the undo"
 with_avahi
-HOSTS_SUM="$(sum_of "$R/etc/hosts")"; ENV_SUM="$(sum_of "$R/dtk/.env")"
+HOSTS_SUM="$(sum_of "$R/etc/hosts")"; ENV_SUM="$(sum_of "$R/captua/.env")"
 FAKE_FOREIGN="captua.local" FAKE_HOSTNAMECTL_FAIL_TO=digitool run --advisory --wait 1
 eq "$RC" 0 "--advisory: exit status"
 hostname_is captua
 eq "$(hosts_line)" "$(printf '127.0.1.1\tcaptua digitool')" "/etc/hosts still names both, valid under captua"
 alias_on
 eq "$(marker_state)" pending "the record stays, for the next start"
-eq "$(sum_of "$R/dtk/.env")" "$ENV_SUM" ".env untouched"
+eq "$(sum_of "$R/captua/.env")" "$ENV_SUM" ".env untouched"
 has "The hostname is still 'captua'"
 CASE="hostnamectl fails during the undo: the next start"
 FAKE_FOREIGN="captua.local" run --repair --advisory --wait 1
@@ -577,26 +577,26 @@ eq "$(marker_state)" "" "the record is removed"
 
 # ── Temporary files ─────────────────────────────────────────────────────────
 new_unit "stale temporary files, --repair"
-mkdir -p "$R/etc/dtk"
-touch "$R/dtk/.env.hostname.a1B2c3" "$R/etc/.hosts.Zz9yX8" "$R/etc/dtk/.hostname-switch.q1w2e3"
+mkdir -p "$R/etc/captua"
+touch "$R/captua/.env.hostname.a1B2c3" "$R/etc/.hosts.Zz9yX8" "$R/etc/captua/.hostname-switch.q1w2e3"
 # Not this script's: other names, or other lengths.
-touch "$R/dtk/.env.hostname.toolong7" "$R/dtk/.env.backup" "$R/etc/.hosts.ab12"
+touch "$R/captua/.env.hostname.toolong7" "$R/captua/.env.backup" "$R/etc/.hosts.ab12"
 run --repair --advisory
 eq "$RC" 0 "exit status"
-for f in dtk/.env.hostname.a1B2c3 etc/.hosts.Zz9yX8 etc/dtk/.hostname-switch.q1w2e3; do
+for f in captua/.env.hostname.a1B2c3 etc/.hosts.Zz9yX8 etc/captua/.hostname-switch.q1w2e3; do
     if [ -e "$R/$f" ]; then fail "$f is left"; else ok "$f removed"; fi
 done
-for f in dtk/.env.hostname.toolong7 dtk/.env.backup etc/.hosts.ab12; do
+for f in captua/.env.hostname.toolong7 captua/.env.backup etc/.hosts.ab12; do
     if [ -e "$R/$f" ]; then ok "$f kept"; else fail "$f removed"; fi
 done
 
 new_unit "stale temporary files, --prepare"
 with_avahi
 mkdir -p "$R/etc/systemd/system" "$R/etc/NetworkManager/dispatcher.d"
-touch "$R/etc/systemd/system/.dtk-mdns-alias.service.k9j8h7" "$R/etc/NetworkManager/dispatcher.d/.90-dtk-mdns-alias.m1n2b3"
+touch "$R/etc/systemd/system/.captua-mdns-alias.service.k9j8h7" "$R/etc/NetworkManager/dispatcher.d/.90-captua-mdns-alias.m1n2b3"
 run --prepare --advisory
 eq "$RC" 0 "exit status"
-for f in etc/systemd/system/.dtk-mdns-alias.service.k9j8h7 etc/NetworkManager/dispatcher.d/.90-dtk-mdns-alias.m1n2b3; do
+for f in etc/systemd/system/.captua-mdns-alias.service.k9j8h7 etc/NetworkManager/dispatcher.d/.90-captua-mdns-alias.m1n2b3; do
     if [ -e "$R/$f" ]; then fail "$f is left"; else ok "$f removed"; fi
 done
 
@@ -615,7 +615,7 @@ exit 0
 EOF
 chmod +x "$R/sigbin/cp"
 OUT="$(PATH="$R/sigbin:$FAKEBIN:$R/avahibin:/usr/bin:/bin:/usr/sbin:/sbin" \
-    bash "$SCRIPT" --prefix "$R" --env-file "$R/dtk/.env" --switch --wait 1 2>&1 </dev/null)"
+    bash "$SCRIPT" --prefix "$R" --env-file "$R/captua/.env" --switch --wait 1 2>&1 </dev/null)"
 RC=$?
 eq "$RC" 143 "exit status"
 if ls -A "$R/etc" | grep -q '^\.hosts\.'; then fail "the temporary copy of /etc/hosts is left"; else ok "the temporary copy of /etc/hosts is removed"; fi
@@ -672,8 +672,8 @@ new_unit "kiosk lock, cut after the hostname changed"
 with_avahi
 with_kiosk
 prepared
-mkdir -p "$R/etc/dtk"
-printf 'state=pending\nfrom=digitool\nto=captua\n' > "$R/etc/dtk/hostname-switch"
+mkdir -p "$R/etc/captua"
+printf 'state=pending\nfrom=digitool\nto=captua\n' > "$R/etc/captua/hostname-switch"
 printf 'captua\n' > "$R/etc/hostname"
 run --repair --advisory --wait 3
 lock_is captua-3437
@@ -778,8 +778,8 @@ FAKE_CHROMIUM_RUNNING=1 run_kiosk
 klogged "present SingletonLock" "the running Chromium's lock is kept"
 has "still running"
 
-# ── scripts/dtk-mdns-alias: which address it publishes ──────────────────────
-ALIAS="$(dirname "$HERE")/dtk-mdns-alias"
+# ── scripts/captua-mdns-alias: which address it publishes ──────────────────────
+ALIAS="$(dirname "$HERE")/captua-mdns-alias"
 ABIN="$WORK/aliasbin"
 mkdir -p "$ABIN"
 # ip: FAKE_ADDRS lines "<if> <addr>"; FAKE_ROUTE_SRC the default route's source.
@@ -849,18 +849,18 @@ case "$OUT" in *fd00:2::99*|*fd00:2::98*) fail "published an unusable IPv6" ;; *
 CASE="alias unit file"
 SCRIPTS_DIR="$(dirname "$HERE")"
 DR="$WORK/dispatcher"; mkdir -p "$DR"
-if grep -q '^StartLimitIntervalSec=0$' "$SCRIPTS_DIR/dtk-mdns-alias.service"; then ok "StartLimitIntervalSec=0"; else fail "StartLimitIntervalSec=0 missing"; fi
-if grep -q '^Restart=on-failure$' "$SCRIPTS_DIR/dtk-mdns-alias.service" && grep -q '^RestartSec=10s$' "$SCRIPTS_DIR/dtk-mdns-alias.service"; then ok "Restart=on-failure, RestartSec=10s kept"; else fail "restart policy changed"; fi
+if grep -q '^StartLimitIntervalSec=0$' "$SCRIPTS_DIR/captua-mdns-alias.service"; then ok "StartLimitIntervalSec=0"; else fail "StartLimitIntervalSec=0 missing"; fi
+if grep -q '^Restart=on-failure$' "$SCRIPTS_DIR/captua-mdns-alias.service" && grep -q '^RestartSec=10s$' "$SCRIPTS_DIR/captua-mdns-alias.service"; then ok "Restart=on-failure, RestartSec=10s kept"; else fail "restart policy changed"; fi
 
 run_dispatcher() {  # run_dispatcher EVENT
     DBIN="$DR/bin"; mkdir -p "$DBIN"; : > "$DR/dlog"
     printf '#!/bin/sh\necho "$*" >> "%s/dlog"\n' "$DR" > "$DBIN/systemctl"; chmod +x "$DBIN/systemctl"
-    PATH="$DBIN:$PATH" sh "$SCRIPTS_DIR/dtk-mdns-alias.dispatcher" eth0 "$1"
+    PATH="$DBIN:$PATH" sh "$SCRIPTS_DIR/captua-mdns-alias.dispatcher" eth0 "$1"
 }
 for ev in up down dhcp4-change dhcp6-change; do
     CASE="dispatcher, $ev"
     run_dispatcher "$ev"
-    if grep -qF 'restart --no-block dtk-mdns-alias.service' "$DR/dlog"; then ok "restarts the alias"; else fail "did not restart the alias"; fi
+    if grep -qF 'restart --no-block captua-mdns-alias.service' "$DR/dlog"; then ok "restarts the alias"; else fail "did not restart the alias"; fi
 done
 for ev in connectivity-change pre-up hostname; do
     CASE="dispatcher, $ev"

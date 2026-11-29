@@ -55,7 +55,7 @@ def _logout(client, token=None, cookie=None):
     if token is not None:
         headers.update(_bearer(token))
     if cookie is not None:
-        headers["Cookie"] = f"dtk_session={cookie}"
+        headers["Cookie"] = f"captua_session={cookie}"
     return client.post("/auth/logout", headers=headers)
 
 
@@ -71,14 +71,14 @@ def _cookie_session(client, username, password=PASSWORD):
     client.cookies.clear()
     resp = client.post("/auth/login", json={"username": username, "password": password}, headers=CSRF)
     assert resp.status_code == 200, resp.text
-    value = resp.cookies.get("dtk_session")
+    value = resp.cookies.get("captua_session")
     assert value
     client.cookies.clear()
     return value
 
 
 def _with_cookie(cookie):
-    return {**CSRF, "Cookie": f"dtk_session={cookie}"}
+    return {**CSRF, "Cookie": f"captua_session={cookie}"}
 
 
 class _Statements:
@@ -199,7 +199,7 @@ def test_the_sign_out_answers_as_before_and_clears_the_cookie(client, db_session
     assert resp.status_code == 204
     assert resp.content == b""
     set_cookie = resp.headers.get("set-cookie", "")
-    assert "dtk_session=" in set_cookie and "max-age=0" in set_cookie.lower()
+    assert "captua_session=" in set_cookie and "max-age=0" in set_cookie.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -437,7 +437,7 @@ def test_a_database_failure_still_answers_204_and_clears_the_cookie(client, db_s
         resp = _logout(client, token)
     assert resp.status_code == 204
     set_cookie = resp.headers.get("set-cookie", "")
-    assert "dtk_session=" in set_cookie and "max-age=0" in set_cookie.lower()
+    assert "captua_session=" in set_cookie and "max-age=0" in set_cookie.lower()
     errors = _auth_errors(caplog)
     assert len(errors) == 1, [r.getMessage() for r in errors]
     assert str(user.id) in errors[0].getMessage()

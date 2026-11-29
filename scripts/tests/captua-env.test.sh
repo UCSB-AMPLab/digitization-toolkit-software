@@ -120,7 +120,7 @@ stem() {  # stem <VAR=value>...
         eval "$(awk "/^stem_roots\\(\\) \\{/ {on=1} on {print} on && /^\\}/ {exit}" "$1")"
         stem_roots' _ "$S" 2>/dev/null
 }
-check "data dir default"     "/var/lib/dtk/projects" "$(stem)"
+check "data dir default"     "/var/lib/captua/projects" "$(stem)"
 check "data dir: DTK_ name"  "/d1/projects" "$(stem DTK_DATA_DIR=/d1)"
 check "data dir: CAPTUA_"    "/d2/projects" "$(stem CAPTUA_DATA_DIR=/d2 DTK_DATA_DIR=/d1)"
 

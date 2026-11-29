@@ -29,16 +29,16 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
 # Resolve the real (non-root) user so pixi runs under the correct home dir
 if [ -n "$SUDO_USER" ]; then
-    DTK_USER="$SUDO_USER"
+    CAPTUA_USER="$SUDO_USER"
 else
     # No SUDO_USER means a service unit or a plain root shell, where whoami
     # is root, and what this script does for "the user" would then be done
     # for root. The checkout's owner is the user the backend runs as.
     # Reproduced on the bench unit 2026-10-20 through provision-rclone.sh.
-    DTK_USER="$(stat -c %U "$PROJECT_ROOT" 2>/dev/null || whoami)"
+    CAPTUA_USER="$(stat -c %U "$PROJECT_ROOT" 2>/dev/null || whoami)"
 fi
-DTK_USER_HOME=$(eval echo "~$DTK_USER")
-PIXI_BIN="$DTK_USER_HOME/.pixi/bin/pixi"
+CAPTUA_USER_HOME=$(eval echo "~$CAPTUA_USER")
+PIXI_BIN="$CAPTUA_USER_HOME/.pixi/bin/pixi"
 
 # Pinned pixi for provisioning (NEH-170). The committed pixi.lock is
 # lock-file format v7, written by pixi 0.73 (see backend/DEVELOPMENT.md);
@@ -49,21 +49,21 @@ PIXI_BIN="$DTK_USER_HOME/.pixi/bin/pixi"
 PIXI_VERSION="v0.73.0"
 
 if [ ! -x "$PIXI_BIN" ]; then
-    echo "→ pixi not found — installing pinned pixi $PIXI_VERSION as $DTK_USER..."
+    echo "→ pixi not found — installing pinned pixi $PIXI_VERSION as $CAPTUA_USER..."
     # PIXI_VERSION must sit on bash's side of the pipe: the installer reads
     # it (VERSION="${PIXI_VERSION:-latest}"); prefixing curl would set it in
     # curl's environment only and silently install latest.
-    sudo -u "$DTK_USER" env HOME="$DTK_USER_HOME" bash -c \
+    sudo -u "$CAPTUA_USER" env HOME="$CAPTUA_USER_HOME" bash -c \
         "curl -fsSL https://pixi.sh/install.sh | PIXI_VERSION=$PIXI_VERSION bash"
     if [ ! -x "$PIXI_BIN" ]; then
         echo "✗ pixi install failed (still not found at $PIXI_BIN)."
-        echo "  Install it manually as $DTK_USER and re-run setup:"
+        echo "  Install it manually as $CAPTUA_USER and re-run setup:"
         echo "    curl -fsSL https://pixi.sh/install.sh | PIXI_VERSION=$PIXI_VERSION bash"
         exit 1
     fi
 fi
 
-INSTALLED_PIXI="$(sudo -u "$DTK_USER" "$PIXI_BIN" --version 2>/dev/null | awk '{print $2}' || true)"
+INSTALLED_PIXI="$(sudo -u "$CAPTUA_USER" "$PIXI_BIN" --version 2>/dev/null | awk '{print $2}' || true)"
 if [ -n "$INSTALLED_PIXI" ] && [ "v$INSTALLED_PIXI" != "$PIXI_VERSION" ]; then
     echo "⚠ pixi $INSTALLED_PIXI is installed, but this repo is validated with"
     echo "  $PIXI_VERSION. If 'pixi install --locked' later fails on the"
@@ -71,9 +71,9 @@ if [ -n "$INSTALLED_PIXI" ] && [ "v$INSTALLED_PIXI" != "$PIXI_VERSION" ]; then
     echo "    pixi self-update --version ${PIXI_VERSION#v}"
 fi
 
-# Run a command as DTK_USER, preserving the pixi bin in PATH
+# Run a command as CAPTUA_USER, preserving the pixi bin in PATH
 run_as_user() {
-    sudo -u "$DTK_USER" env HOME="$DTK_USER_HOME" PATH="$DTK_USER_HOME/.pixi/bin:$PATH" "$@"
+    sudo -u "$CAPTUA_USER" env HOME="$CAPTUA_USER_HOME" PATH="$CAPTUA_USER_HOME/.pixi/bin:$PATH" "$@"
 }
 
 COMPOSE="docker compose -f $PROJECT_ROOT/docker-compose.yml -f $PROJECT_ROOT/docker-compose.pi.yml"
@@ -94,14 +94,14 @@ echo ""
 # fails late, deep in a psycopg traceback, with a half-initialized data dir.
 if [ ! -f "$PROJECT_ROOT/.env" ]; then
     echo "→ No .env found — creating it from .env.example..."
-    # 0600 from the start: dtk-secrets later writes the real SECRET_KEY and
+    # 0600 from the start: captua-secrets later writes the real SECRET_KEY and
     # DB password into this file. It asserts mode 600 on every boot, but leaves
     # the mode as it is when it cannot establish a non-root owner.
-    install -m 600 -o "$DTK_USER" -g "$DTK_USER" \
+    install -m 600 -o "$CAPTUA_USER" -g "$CAPTUA_USER" \
         "$PROJECT_ROOT/.env.example" "$PROJECT_ROOT/.env"
     echo "  HOST_IP and CORS_ORIGINS are set for the unit's name in step 6f."
     echo "  SECRET_KEY and DATABASE_PASSWORD may stay as placeholders:"
-    echo "  dtk-secrets.service generates per-unit values on first boot."
+    echo "  captua-secrets.service generates per-unit values on first boot."
     echo ""
 fi
 
@@ -115,7 +115,7 @@ fi
 # checkout restores the SSH URLs and the update fails mid-way with
 # "Permission denied (publickey)" (the Rionegro unit was found running such an
 # edit). The rewrite lives in
-# DTK_USER's global git config because the documented update workflow runs
+# CAPTUA_USER's global git config because the documented update workflow runs
 # git pull / submodule update as that user.
 echo "→ Configuring HTTPS fallback for GitHub submodule URLs..."
 run_as_user git config --global url."https://github.com/".insteadOf "git@github.com:"
@@ -133,12 +133,12 @@ echo ""
 # 2. System directories
 # ---------------------------------------------------------------------------
 echo "→ Creating system directories..."
-mkdir -p /var/lib/dtk/db/postgres
-mkdir -p /var/lib/dtk/mounts
-mkdir -p /var/log/dtk
-chown -R "$DTK_USER:$DTK_USER" /var/lib/dtk /var/log/dtk 2>/dev/null || true
-echo "  /var/lib/dtk  ✓"
-echo "  /var/log/dtk  ✓"
+mkdir -p /var/lib/captua/db/postgres
+mkdir -p /var/lib/captua/mounts
+mkdir -p /var/log/captua
+chown -R "$CAPTUA_USER:$CAPTUA_USER" /var/lib/captua /var/log/captua 2>/dev/null || true
+echo "  /var/lib/captua  ✓"
+echo "  /var/log/captua  ✓"
 echo ""
 
 # ---------------------------------------------------------------------------
@@ -160,9 +160,9 @@ echo ""
 # ---------------------------------------------------------------------------
 # 2c. Docker group membership (no sudo needed for docker after re-login)
 # ---------------------------------------------------------------------------
-echo "→ Adding $DTK_USER to docker group..."
-usermod -aG docker "$DTK_USER"
-echo "  $DTK_USER added to docker group  ✓"
+echo "→ Adding $CAPTUA_USER to docker group..."
+usermod -aG docker "$CAPTUA_USER"
+echo "  $CAPTUA_USER added to docker group  ✓"
 echo "  (Log out and back in after setup for this to take effect)"
 echo ""
 
@@ -239,7 +239,7 @@ fi
 # copy, called by both, so an appliance updating to a release with the CHDK
 # backend gets this too, not only one freshly provisioned from scratch.
 # Idempotent — safe on every provisioning run and every later update — and
-# does not touch the dtk service itself; see that script for the reasoning.
+# does not touch the captua service itself; see that script for the reasoning.
 "$SCRIPT_DIR/provision-chdk-usb.sh"
 
 # ---------------------------------------------------------------------------
@@ -280,7 +280,7 @@ echo ""
 # brick the device. Cap persistent journald usage at 100M via a drop-in.
 echo "→ Capping journald size (SD-card appliance)..."
 mkdir -p /etc/systemd/journald.conf.d
-tee /etc/systemd/journald.conf.d/dtk.conf >/dev/null <<'EOF'
+tee /etc/systemd/journald.conf.d/captua.conf >/dev/null <<'EOF'
 # Digitization Toolkit — SD-card appliance.
 # Logs must never fill the root partition, so cap journald's on-disk usage.
 [Journal]
@@ -299,7 +299,7 @@ echo ""
 # Shared with update.sh, not copied, the way provision-chdk-usb.sh is: one
 # copy called from both, so an appliance updating to a release whose backend
 # uploads through rclone gets the binary too, not only one freshly
-# provisioned. See step 4c in update.sh. Idempotent, touches neither the dtk
+# provisioned. See step 4c in update.sh. Idempotent, touches neither the captua
 # service nor the network when a new-enough rclone is already present and no
 # new credential is being written, and writes no remote at all unless this
 # unit's B2 key material was supplied — see that script.
@@ -369,20 +369,20 @@ echo ""
 # BACKUP_DIR / LAST_DEPLOYED_SHA_FILE.
 echo "→ Recording the provisioned version..."
 # root:root 0700: update.sh writes its pre-update database dumps here, and
-# they hold every account's password hash. Nothing that runs as $DTK_USER
+# they hold every account's password hash. Nothing that runs as $CAPTUA_USER
 # reads this directory (see update.sh, secure_backup_dir). On a re-run of
 # this script the blanket chown -R in step 2 has just given the directory and
-# every dump in it to $DTK_USER, so ownership is returned to root recursively
+# every dump in it to $CAPTUA_USER, so ownership is returned to root recursively
 # and the directory's mode set explicitly, whatever install -d does with a
 # directory that already exists.
-install -d -o root -g root -m 0700 /var/lib/dtk/backups
-chown -R root:root /var/lib/dtk/backups
-chmod 0700 /var/lib/dtk/backups
+install -d -o root -g root -m 0700 /var/lib/captua/backups
+chown -R root:root /var/lib/captua/backups
+chmod 0700 /var/lib/captua/backups
 # git must run as the repo owner: root-run git hits dubious-ownership on a
 # user-cloned repo and would silently poison the record.
 PROVISIONED_SHA="$(run_as_user git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || echo "")"
 if [ -n "$PROVISIONED_SHA" ]; then
-    echo "$PROVISIONED_SHA" > /var/lib/dtk/backups/last-deployed-SHA
+    echo "$PROVISIONED_SHA" > /var/lib/captua/backups/last-deployed-SHA
     echo "  last-deployed-SHA = $PROVISIONED_SHA  ✓"
 else
     echo "  ⚠ Could not read the repository HEAD — last-deployed-SHA not"

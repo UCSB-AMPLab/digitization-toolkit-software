@@ -457,7 +457,7 @@ export const es = {
 	log_actor_system: 'sistema',
 	config_section_maintenance: 'Mantenimiento',
 	config_tmp_files: 'Archivos temporales de previsualización',
-	// Fragments around the <code> elements (dtk_preview_c*.jpg and /tmp)
+	// Fragments around the <code> elements (captua_preview_c*.jpg and /tmp)
 	config_tmp_files_desc_p1: 'Elimina los archivos ',
 	config_tmp_files_desc_p2: ' de ',
 	config_tmp_files_desc_p3: ' que pueden quedar si el servidor se reinicia inesperadamente',

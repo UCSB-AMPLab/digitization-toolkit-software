@@ -34,7 +34,7 @@ allow_contributor = RoleChecker(["admin", "operator"])
 
 # Single root-privileged entry point installed (root-owned, sudoers-whitelisted)
 # by the superproject setup. All privileged shell-outs go through this helper
-# rather than raw mount/umount/mkdir/chown; see /etc/sudoers.d/dtk-system-helper.
+# rather than raw mount/umount/mkdir/chown; see /etc/sudoers.d/captua-system-helper.
 # The path is app.core.system_helper's, which the pairing restart also uses.
 from app.core.system_helper import HELPER  # noqa: E402
 
@@ -630,7 +630,7 @@ _USABLE_FSTYPES = {"ext4", "ext3", "ext2", "vfat", "exfat", "ntfs", "btrfs", "xf
 _DEVICE_RE = re.compile(r"^/dev/(sd[a-z][0-9]+|mmcblk[0-9]+p[0-9]+|nvme[0-9]+n[0-9]+p[0-9]+)$")
 
 # Base directory of the mount points Captua manages (pi user owns this)
-_MOUNT_BASE = Path("/var/lib/dtk/mounts")
+_MOUNT_BASE = Path("/var/lib/captua/mounts")
 
 
 def _parse_lsblk() -> list[dict]:
@@ -771,10 +771,10 @@ def mount_device(
     current_user: User = Depends(allow_admin),
     db: Session = Depends(get_db_dependency),
 ):
-    """Mount an unmounted partition via the dtk-system-helper (no polkit/D-Bus).
+    """Mount an unmounted partition via the captua-system-helper (no polkit/D-Bus).
 
-    Requires /etc/sudoers.d/dtk-system-helper to grant the service user
-    passwordless sudo for /usr/local/bin/dtk-system-helper. The helper adds the
+    Requires /etc/sudoers.d/captua-system-helper to grant the service user
+    passwordless sudo for /usr/local/bin/captua-system-helper. The helper adds the
     uid/gid options for vfat/exfat itself and always mounts nosuid,nodev. This
     is set up by the superproject installer.
 
@@ -797,7 +797,7 @@ def mount_device(
     if dev_info.get("mountpoint"):
         return {"mountpoint": dev_info["mountpoint"], "message": "Device is already mounted."}
 
-    # Build a safe mount point name under the data directory (/var/lib/dtk). The mounts root is
+    # Build a safe mount point name under the data directory (/var/lib/captua). The mounts root is
     # root-owned; the helper creates the directory itself (and removes it if the
     # mount fails), so we don't mkdir here.
     label = dev_info.get("label") or dev_info["name"]
@@ -925,9 +925,9 @@ def activate_storage(
     )
 
     # The resulting projects root is the drive's projects folder
-    # (projects_dir_on_drive: dtk-projects or captua-projects, whichever
-    # exists; dtk-projects when neither does). A drive with both is refused
-    # below, after the guard, which then names dtk-projects. Not while an
+    # (projects_dir_on_drive: captua-projects or dtk-projects, whichever
+    # exists; captua-projects when neither does). A drive with both is refused
+    # below, after the guard, which then names captua-projects. Not while an
     # adoption is running or unfinished, unless that root is the one the
     # unfinished adoption's files are on (app.core.adopt_journal.storage_switch_guard).
     try:
@@ -959,10 +959,10 @@ def activate_storage(
         # the drive; they do not defend against code already running as pi
         # changing the drive between the steps (pi has full sudo on a unit, so
         # such code is already root). The helper validates the arguments
-        # passed here on the same terms. Creating a folder never makes two: only dtk-projects is ever created,
-        # with a plain mkdir that fails if it exists, and a captua-projects
-        # present right after it removes the new dtk-projects and refuses;
-        # captua-projects is used only if it exists.
+        # passed here on the same terms. Creating a folder never makes two: only captua-projects is ever created,
+        # with a plain mkdir that fails if it exists, and a dtk-projects
+        # present right after it removes the new captua-projects and refuses;
+        # dtk-projects is used only if it exists.
         need_helper = False
         if projects_path.name == NEW_PROJECTS_DIR_NAME and not os.path.lexists(projects_path):
             try:
@@ -990,9 +990,9 @@ def activate_storage(
         if not need_helper and not os.access(projects_path, os.W_OK | os.X_OK):
             need_helper = True
         if need_helper:
-            # The helper creates dtk-projects or takes an existing folder, and
+            # The helper creates captua-projects or takes an existing folder, and
             # hands ownership to the invoking user (the path must end in
-            # dtk-projects or captua-projects, and it refuses a drive with
+            # captua-projects or dtk-projects, and it refuses a drive with
             # both, as projects_dir_on_drive does).
             r1 = subprocess.run(
                 ["sudo", HELPER, "prepare-projects", str(projects_path)],

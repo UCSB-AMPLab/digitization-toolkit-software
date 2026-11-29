@@ -234,12 +234,12 @@ STATUS=0
 
 new_unit() {
     ROOT="$WORK/unit.$RANDOM$RANDOM"
-    mkdir -p "$ROOT/usr/local/bin" "$ROOT/var/lib/dtk"
+    mkdir -p "$ROOT/usr/local/bin" "$ROOT/var/lib/captua"
     printf '#!/bin/sh\nexec python3 -I %s "$@"\n' "$WORK/fake-rclone.py" > "$ROOT/usr/local/bin/rclone"
     chmod +x "$ROOT/usr/local/bin/rclone"
 }
-env_file()  { echo "$ROOT/var/lib/dtk/offsite.env"; }
-conf_file() { echo "$ROOT/var/lib/dtk/rclone.conf"; }
+env_file()  { echo "$ROOT/var/lib/captua/offsite.env"; }
+conf_file() { echo "$ROOT/var/lib/captua/rclone.conf"; }
 
 # run [VAR=value ...] -- [script args...]
 run() {
@@ -318,8 +318,8 @@ for t in ahr sbmal captua-test a1-b2-c3 a "$TENANT_63" api-test apps my-app; do
     new_unit
     run -- --tenant "$t"
     expect_status 0
-    expect_line "$(env_file)" "DTK_OFFSITE_TENANT=$t"
-    expect_no_key "$(env_file)" DTK_OFFSITE_REMOTE
+    expect_line "$(env_file)" "CAPTUA_OFFSITE_TENANT=$t"
+    expect_no_key "$(env_file)" CAPTUA_OFFSITE_REMOTE
 done
 
 for t in AHR Ahr ahr/x /ahr ahr/ -ahr ahr- ahr--x ahr_x "ahr x" " ahr" "ahr;x" "ahr.x" \
@@ -354,7 +354,7 @@ for r in "$RCPT" "$RCPT_UPPER"; do
     new_unit
     run -- --dump-recipient "$r"
     expect_status 0
-    expect_line "$(env_file)" "DTK_OFFSITE_DUMP_RECIPIENT=$r"
+    expect_line "$(env_file)" "CAPTUA_OFFSITE_DUMP_RECIPIENT=$r"
 done
 
 for r in "$RCPT_BADSUM" "$RCPT_MIXED" "$RCPT_M" "$RCPT_HRP" "$RCPT_SHORT" "${RCPT}q" " $RCPT" "age1" "notakey"; do
@@ -392,7 +392,7 @@ expect_no_secrets
 
 case_ "recipient: a secret key recorded in offsite.env is refused, not printed"
 new_unit
-printf 'DTK_RCLONE_BIN=%s\nDTK_OFFSITE_DUMP_RECIPIENT=%s\n' "$ROOT/usr/local/bin/rclone" "$FAKE_SECRET" > "$(env_file)"
+printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_OFFSITE_DUMP_RECIPIENT=%s\n' "$ROOT/usr/local/bin/rclone" "$FAKE_SECRET" > "$(env_file)"
 cp "$(env_file)" "$WORK/saved.env"
 run --
 expect_status 1
@@ -411,14 +411,14 @@ expect_absent "$(env_file)"
 case_ "fresh unit: both keys, tenant and recipient"
 new_unit
 KF="$(key_file both.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET" "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --dump-recipient "$RCPT"
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --dump-recipient "$RCPT"
 expect_status 0
 expect_no_secrets
-expect_line "$(env_file)" "DTK_OFFSITE_REMOTE=b2unit:$BUCKET"
-expect_line "$(env_file)" "DTK_OFFSITE_READ_REMOTE=b2read:$BUCKET"
-expect_line "$(env_file)" "DTK_OFFSITE_TENANT=ahr"
-expect_line "$(env_file)" "DTK_OFFSITE_DUMP_RECIPIENT=$RCPT"
-expect_line "$(env_file)" "DTK_RCLONE_CONFIG=$(conf_file)"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_REMOTE=b2unit:$BUCKET"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_READ_REMOTE=b2read:$BUCKET"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_TENANT=ahr"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_DUMP_RECIPIENT=$RCPT"
+expect_line "$(env_file)" "CAPTUA_RCLONE_CONFIG=$(conf_file)"
 expect_line "$(conf_file)" "[b2unit]"
 expect_line "$(conf_file)" "[b2read]"
 # Each key in its own section, and never the other's.
@@ -432,7 +432,7 @@ case "$RD_SECTION" in *"$UP_ID"*|*"$UP_KEY"*) bad "read section holds the upload
 case_ "idempotence: the same run again changes nothing"
 cp "$(env_file)" "$WORK/saved.env"
 cp "$(conf_file)" "$WORK/saved.conf"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --dump-recipient "$RCPT"
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --dump-recipient "$RCPT"
 expect_status 0
 expect_same "$(env_file)" "$WORK/saved.env"
 expect_same "$(conf_file)" "$WORK/saved.conf"
@@ -455,7 +455,7 @@ expect_same "$(conf_file)" "$WORK/saved.conf"
 case_ "same key id supplied for both remotes"
 new_unit
 KF="$(key_file same.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET" "READ_KEY_ID=$UP_ID" "READ_APP_KEY=$RD_KEY")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 1
 expect_out "the read key id is the same as the upload key id"
 expect_no_secrets
@@ -463,7 +463,7 @@ expect_absent "$(conf_file)"
 expect_absent "$(env_file)"
 
 case_ "same key id under --advisory: still refused, and nothing written"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --advisory
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --advisory
 expect_status 0
 expect_out "the read key id is the same as the upload key id"
 expect_out "--advisory: not failing the caller"
@@ -473,12 +473,12 @@ expect_absent "$(env_file)"
 case_ "read key id equal to the installed upload section's"
 new_unit
 KF="$(key_file up.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 0
 cp "$(env_file)" "$WORK/saved.env"
 cp "$(conf_file)" "$WORK/saved.conf"
 KF="$(key_file rdsame.key "READ_KEY_ID=$UP_ID" "READ_APP_KEY=$RD_KEY")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 1
 expect_out "already"
 expect_out "holds the key id supplied as the READ key"
@@ -490,17 +490,17 @@ expect_same "$(env_file)" "$WORK/saved.env"
 case_ "read key added later: appended beside the upload section"
 new_unit
 KF="$(key_file up.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET")"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --tenant sbmal
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant sbmal
 expect_status 0
 cp "$(conf_file)" "$WORK/before.conf"
 KF="$(key_file rd.key "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 0
 expect_no_secrets
 expect_out "Adding the [b2read] remote"
-expect_line "$(env_file)" "DTK_OFFSITE_READ_REMOTE=b2read:$BUCKET"
-expect_line "$(env_file)" "DTK_OFFSITE_REMOTE=b2unit:$BUCKET"
-expect_line "$(env_file)" "DTK_OFFSITE_TENANT=sbmal"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_READ_REMOTE=b2read:$BUCKET"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_REMOTE=b2unit:$BUCKET"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_TENANT=sbmal"
 # The old file is a byte-for-byte prefix of the new one.
 if [ "$(head -c "$(wc -c < "$WORK/before.conf")" "$(conf_file)" | cmp -s - "$WORK/before.conf"; echo $?)" = 0 ]; then ok; else bad "the upload section was not preserved byte for byte"; fi
 expect_line "$(conf_file)" "account = $RD_ID"
@@ -508,14 +508,14 @@ expect_line "$(conf_file)" "account = $RD_ID"
 case_ "read key added later: the same run again changes nothing"
 cp "$(env_file)" "$WORK/saved.env"
 cp "$(conf_file)" "$WORK/saved.conf"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 0
 expect_same "$(conf_file)" "$WORK/saved.conf"
 expect_same "$(env_file)" "$WORK/saved.env"
 
 case_ "a different read key over an existing [b2read] is refused"
 KF2="$(key_file rd2.key "READ_KEY_ID=000fakeread000000000000099" "READ_APP_KEY=K000FAKEotherReadKey00099")"
-run DTK_OFFSITE_KEY_FILE="$KF2" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF2" --
 expect_status 1
 expect_out "different key id"
 expect_not_out "K000FAKEotherReadKey00099"
@@ -525,44 +525,44 @@ expect_same "$(env_file)" "$WORK/saved.env"
 case_ "appending that would change how another section reads is not promoted"
 new_unit
 KF="$(key_file up.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 cp "$(conf_file)" "$WORK/drift.conf"
 cp "$(env_file)" "$WORK/drift.env"
 KF="$(key_file rd.key "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
-run FAKE_RCLONE_DRIFT=1 DTK_OFFSITE_KEY_FILE="$KF" --
+run FAKE_RCLONE_DRIFT=1 CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 1
 expect_out "was not promoted"
 expect_out "  changed or unread,"
 expect_same "$(conf_file)" "$WORK/drift.conf"
 expect_same "$(env_file)" "$WORK/drift.env"
 LEFT=0
-for f in "$ROOT"/var/lib/dtk/rclone.conf.*; do [ -e "$f" ] && LEFT=1; done
+for f in "$ROOT"/var/lib/captua/rclone.conf.*; do [ -e "$f" ] && LEFT=1; done
 if [ "$LEFT" -eq 1 ]; then bad "a temporary config was left behind"; else ok; fi
 
 case_ "read key with no upload remote is not used"
 new_unit
 KF="$(key_file rdonly.key "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 0
 expect_out "The read key supplied was NOT used"
 expect_no_secrets
 expect_absent "$(conf_file)"
-expect_no_key "$(env_file)" DTK_OFFSITE_READ_REMOTE
+expect_no_key "$(env_file)" CAPTUA_OFFSITE_READ_REMOTE
 
 case_ "incomplete read key material"
 new_unit
 KF="$(key_file rdhalf.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET" "READ_KEY_ID=$RD_ID")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 0
 expect_out "INCOMPLETE read key material — missing: READ_APP_KEY"
-expect_line "$(env_file)" "DTK_OFFSITE_REMOTE=b2unit:$BUCKET"
-expect_no_key "$(env_file)" DTK_OFFSITE_READ_REMOTE
+expect_line "$(env_file)" "CAPTUA_OFFSITE_REMOTE=b2unit:$BUCKET"
+expect_no_key "$(env_file)" CAPTUA_OFFSITE_READ_REMOTE
 if grep -q '^\[b2read\]' "$(conf_file)"; then bad "a read section was written from half a key"; else ok; fi
 
 case_ "read key id outside the token class"
 new_unit
 KF="$(key_file rdbad.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET" "READ_KEY_ID=bad[id]" "READ_APP_KEY=$RD_KEY")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 1
 expect_out "refusing the B2 read key id"
 expect_absent "$(conf_file)"
@@ -570,7 +570,7 @@ expect_absent "$(conf_file)"
 case_ "read application key outside the token class is refused and not printed"
 new_unit
 KF="$(key_file rdbadkey.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET" "READ_KEY_ID=$RD_ID" "READ_APP_KEY=sec#ret[x]")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 1
 expect_out "refusing the B2 read application key"
 expect_not_out "sec#ret[x]"
@@ -578,7 +578,7 @@ expect_absent "$(conf_file)"
 
 case_ "read remote recorded in a bad shape is refused"
 new_unit
-printf 'DTK_RCLONE_BIN=%s\nDTK_OFFSITE_READ_REMOTE=nobucket\n' "$ROOT/usr/local/bin/rclone" > "$(env_file)"
+printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_OFFSITE_READ_REMOTE=nobucket\n' "$ROOT/usr/local/bin/rclone" > "$(env_file)"
 cp "$(env_file)" "$WORK/saved.env"
 run --
 expect_status 1
@@ -595,7 +595,7 @@ hard_delete = false
 account = $UP_ID
 key = $UP_KEY
 EOF
-    printf 'DTK_RCLONE_BIN=%s\nDTK_RCLONE_CONFIG=%s\nDTK_OFFSITE_REMOTE=b2unit:%s\n' \
+    printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_RCLONE_CONFIG=%s\nCAPTUA_OFFSITE_REMOTE=b2unit:%s\n' \
         "$ROOT/usr/local/bin/rclone" "$(conf_file)" "$BUCKET" > "$(env_file)"
 }
 
@@ -603,12 +603,12 @@ case_ "old three keys only: a plain run keeps them and adds nothing"
 legacy_unit
 run -- --advisory
 expect_status 0
-expect_line "$(env_file)" "DTK_RCLONE_BIN=$ROOT/usr/local/bin/rclone"
-expect_line "$(env_file)" "DTK_RCLONE_CONFIG=$(conf_file)"
-expect_line "$(env_file)" "DTK_OFFSITE_REMOTE=b2unit:$BUCKET"
-expect_no_key "$(env_file)" DTK_OFFSITE_TENANT
-expect_no_key "$(env_file)" DTK_OFFSITE_DUMP_RECIPIENT
-expect_no_key "$(env_file)" DTK_OFFSITE_READ_REMOTE
+expect_line "$(env_file)" "CAPTUA_RCLONE_BIN=$ROOT/usr/local/bin/rclone"
+expect_line "$(env_file)" "CAPTUA_RCLONE_CONFIG=$(conf_file)"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_REMOTE=b2unit:$BUCKET"
+expect_no_key "$(env_file)" CAPTUA_OFFSITE_TENANT
+expect_no_key "$(env_file)" CAPTUA_OFFSITE_DUMP_RECIPIENT
+expect_no_key "$(env_file)" CAPTUA_OFFSITE_READ_REMOTE
 cp "$(env_file)" "$WORK/saved.env"
 run -- --advisory
 expect_same "$(env_file)" "$WORK/saved.env"
@@ -617,9 +617,9 @@ case_ "old three keys only: options add the new keys, and later runs keep them"
 legacy_unit
 run -- --tenant ahr --dump-recipient "$RCPT"
 expect_status 0
-expect_line "$(env_file)" "DTK_OFFSITE_REMOTE=b2unit:$BUCKET"
-expect_line "$(env_file)" "DTK_OFFSITE_TENANT=ahr"
-expect_line "$(env_file)" "DTK_OFFSITE_DUMP_RECIPIENT=$RCPT"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_REMOTE=b2unit:$BUCKET"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_TENANT=ahr"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_DUMP_RECIPIENT=$RCPT"
 cp "$(env_file)" "$WORK/saved.env"
 run -- --advisory
 expect_same "$(env_file)" "$WORK/saved.env"
@@ -649,14 +649,14 @@ case_ "a changed tenant with --change-tenant is applied and said"
 run -- --tenant sbmal --change-tenant
 expect_status 0
 expect_out "replaces the recorded tenant ahr"
-expect_line "$(env_file)" "DTK_OFFSITE_TENANT=sbmal"
-expect_line "$(env_file)" "DTK_OFFSITE_DUMP_RECIPIENT=$RCPT"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_TENANT=sbmal"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_DUMP_RECIPIENT=$RCPT"
 
 case_ "--change-tenant on a unit with no recorded tenant"
 new_unit
 run -- --tenant ahr --change-tenant
 expect_status 0
-expect_line "$(env_file)" "DTK_OFFSITE_TENANT=ahr"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_TENANT=ahr"
 
 case_ "--change-tenant alone is a caller error"
 new_unit
@@ -672,11 +672,11 @@ expect_status 0
 run -- --dump-recipient "$RCPT_UPPER"
 expect_status 0
 expect_out "--dump-recipient replaces the recorded recipient"
-expect_line "$(env_file)" "DTK_OFFSITE_DUMP_RECIPIENT=$RCPT_UPPER"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_DUMP_RECIPIENT=$RCPT_UPPER"
 
 case_ "offsite.env with a line this script does not write: options not recorded"
 legacy_unit
-echo "DTK_OFFSITE_BWLIMIT=1M" >> "$(env_file)"
+echo "CAPTUA_OFFSITE_BWLIMIT=1M" >> "$(env_file)"
 cp "$(env_file)" "$WORK/saved.env"
 run -- --tenant ahr
 expect_status 0
@@ -692,18 +692,18 @@ type = b2
 account = $UP_ID
 key = $UP_KEY
 EOF
-printf 'DTK_RCLONE_BIN=%s\nDTK_OFFSITE_REMOTE=b2unit:%s\n' "$ROOT/usr/local/bin/rclone" "$BUCKET" > "$(env_file)"
+printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_OFFSITE_REMOTE=b2unit:%s\n' "$ROOT/usr/local/bin/rclone" "$BUCKET" > "$(env_file)"
 cp "$(conf_file)" "$WORK/saved.conf"
 KF="$(key_file rd.key "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 1
 expect_out "has not established that file"
 expect_same "$(conf_file)" "$WORK/saved.conf"
 
 case_ "the same, with --config-path naming the file: appended"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --config-path "$(conf_file)"
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --config-path "$(conf_file)"
 expect_status 0
-expect_line "$(env_file)" "DTK_OFFSITE_READ_REMOTE=b2read:$BUCKET"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_READ_REMOTE=b2read:$BUCKET"
 expect_line "$(conf_file)" "[b2read]"
 
 # An age-secret-shaped value is never printed and never written, wherever
@@ -725,15 +725,15 @@ for s in "$FAKE_SECRET" "$FAKE_SECRET_LOWER"; do
     new_unit
     secret_case "--prefix ${s:0:4}" 1 -- -- --prefix "$ROOT/$s"
 done
-for key in DTK_OFFSITE_TENANT DTK_RCLONE_CONFIG DTK_OFFSITE_REMOTE DTK_OFFSITE_READ_REMOTE DTK_OFFSITE_BWLIMIT; do
+for key in CAPTUA_OFFSITE_TENANT CAPTUA_RCLONE_CONFIG CAPTUA_OFFSITE_REMOTE CAPTUA_OFFSITE_READ_REMOTE CAPTUA_OFFSITE_BWLIMIT; do
     for s in "$FAKE_SECRET" "$FAKE_SECRET_LOWER"; do
         new_unit
         case "$key" in
-            DTK_RCLONE_CONFIG) v="/$s" ;;
-            DTK_OFFSITE_REMOTE|DTK_OFFSITE_READ_REMOTE) v="b2unit:$s" ;;
+            CAPTUA_RCLONE_CONFIG) v="/$s" ;;
+            CAPTUA_OFFSITE_REMOTE|CAPTUA_OFFSITE_READ_REMOTE) v="b2unit:$s" ;;
             *) v="$s" ;;
         esac
-        printf 'DTK_RCLONE_BIN=%s\n%s=%s\n' "$ROOT/usr/local/bin/rclone" "$key" "$v" > "$(env_file)"
+        printf 'CAPTUA_RCLONE_BIN=%s\n%s=%s\n' "$ROOT/usr/local/bin/rclone" "$key" "$v" > "$(env_file)"
         cp "$(env_file)" "$WORK/planted.env"
         secret_case "recorded $key ${s:0:4}" 1 -- --
         expect_same "$(env_file)" "$WORK/planted.env"
@@ -747,7 +747,7 @@ for field in KEY_ID BUCKET READ_KEY_ID; do
         case "${lines[i]}" in "$field="*) lines[i]="$field=$FAKE_SECRET" ;; esac
     done
     KF="$(key_file secret.key "${lines[@]}")"
-    secret_case "key file $field" 1 -- DTK_OFFSITE_KEY_FILE="$KF" --
+    secret_case "key file $field" 1 -- CAPTUA_OFFSITE_KEY_FILE="$KF" --
     expect_absent "$(conf_file)"
 done
 
@@ -756,17 +756,17 @@ done
 case_ "interrupted run with read keys: the first run fails at offsite.env"
 new_unit
 KF="$(key_file both.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET" "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
-run FAKE_CHOWN_FAIL="offsite.env." DTK_OFFSITE_KEY_FILE="$KF" -- --tenant ahr
+run FAKE_CHOWN_FAIL="offsite.env." CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant ahr
 expect_status 1
 expect_absent "$(env_file)"
 expect_line "$(conf_file)" "[b2read]"
 cp "$(conf_file)" "$WORK/saved.conf"
 case_ "interrupted run with read keys: the re-run resumes"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --tenant ahr
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant ahr
 expect_status 0
 expect_out "already holds a complete [b2read]"
-expect_line "$(env_file)" "DTK_OFFSITE_REMOTE=b2unit:$BUCKET"
-expect_line "$(env_file)" "DTK_OFFSITE_READ_REMOTE=b2read:$BUCKET"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_REMOTE=b2unit:$BUCKET"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_READ_REMOTE=b2read:$BUCKET"
 expect_same "$(conf_file)" "$WORK/saved.conf"
 
 # The file an append would rename over must be a path of the safe class.
@@ -776,7 +776,7 @@ EVIL="$ROOT/x';touch pwned;'.conf"
 mv "$(conf_file)" "$EVIL"
 ln -s "$EVIL" "$(conf_file)"
 KF="$(key_file rd.key "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 1
 expect_out "refusing the resolved rclone config path"
 if [ -L "$(conf_file)" ]; then ok; else bad "the case did not set up its symlink"; fi
@@ -786,26 +786,26 @@ if grep -q '^\[b2read\]' "$EVIL"; then bad "appended through an unsafe target"; 
 # remote is dropped, and said.
 case_ "fresh write: recorded read remote on another bucket is dropped"
 new_unit
-printf 'DTK_RCLONE_BIN=%s\nDTK_OFFSITE_REMOTE=b2unit:old-bucket-1\nDTK_OFFSITE_READ_REMOTE=b2read:old-bucket-1\n' \
+printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_OFFSITE_REMOTE=b2unit:old-bucket-1\nCAPTUA_OFFSITE_READ_REMOTE=b2read:old-bucket-1\n' \
     "$ROOT/usr/local/bin/rclone" > "$(env_file)"
 KF="$(key_file up.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 0
 expect_out "dropped"
-expect_no_key "$(env_file)" DTK_OFFSITE_READ_REMOTE
-expect_line "$(env_file)" "DTK_OFFSITE_REMOTE=b2unit:$BUCKET"
+expect_no_key "$(env_file)" CAPTUA_OFFSITE_READ_REMOTE
+expect_line "$(env_file)" "CAPTUA_OFFSITE_REMOTE=b2unit:$BUCKET"
 case_ "fresh write: recorded read remote with no section in the new file is dropped"
 new_unit
-printf 'DTK_RCLONE_BIN=%s\nDTK_OFFSITE_READ_REMOTE=b2read:%s\n' "$ROOT/usr/local/bin/rclone" "$BUCKET" > "$(env_file)"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_OFFSITE_READ_REMOTE=b2read:%s\n' "$ROOT/usr/local/bin/rclone" "$BUCKET" > "$(env_file)"
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 0
 expect_out "dropped"
-expect_no_key "$(env_file)" DTK_OFFSITE_READ_REMOTE
+expect_no_key "$(env_file)" CAPTUA_OFFSITE_READ_REMOTE
 
 # A recorded read remote must not name the upload remote, nor another bucket.
 case_ "recorded read remote naming the upload remote is refused"
 legacy_unit
-echo "DTK_OFFSITE_READ_REMOTE=b2unit:$BUCKET" >> "$(env_file)"
+echo "CAPTUA_OFFSITE_READ_REMOTE=b2unit:$BUCKET" >> "$(env_file)"
 cp "$(env_file)" "$WORK/saved.env"
 run --
 expect_status 1
@@ -813,7 +813,7 @@ expect_out "names the upload remote"
 expect_same "$(env_file)" "$WORK/saved.env"
 case_ "recorded read remote on another bucket than the upload remote is refused"
 legacy_unit
-echo "DTK_OFFSITE_READ_REMOTE=b2read:other-bucket-2" >> "$(env_file)"
+echo "CAPTUA_OFFSITE_READ_REMOTE=b2read:other-bucket-2" >> "$(env_file)"
 cp "$(env_file)" "$WORK/saved.env"
 run --
 expect_status 1
@@ -827,7 +827,7 @@ expect_same "$(env_file)" "$WORK/saved.env"
 case_ "online probes: prefix-scoped keys, both probes list the tenant prefix"
 new_unit
 KF="$(key_file both.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET" "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
-run FAKE_ONLINE=1 FAKE_LSF_PREFIX_ONLY=ahr DTK_OFFSITE_KEY_FILE="$KF" -- --tenant ahr
+run FAKE_ONLINE=1 FAKE_LSF_PREFIX_ONLY=ahr CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant ahr
 expect_status 0
 expect_out "a listing of b2unit:$BUCKET/ahr succeeded"
 expect_out "a listing of b2read:$BUCKET/ahr succeeded"
@@ -836,7 +836,7 @@ expect_not_out "swapped"
 expect_no_secrets
 case_ "online probes: an upload listing that fails says nothing about a swap"
 new_unit
-run FAKE_ONLINE=1 FAKE_LSF_FAIL=b2unit DTK_OFFSITE_KEY_FILE="$KF" -- --tenant ahr
+run FAKE_ONLINE=1 FAKE_LSF_FAIL=b2unit CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant ahr
 expect_status 0
 expect_out "the listing of b2unit:$BUCKET/ahr did not succeed"
 expect_out "a listing of b2read:$BUCKET/ahr succeeded"
@@ -844,7 +844,7 @@ expect_not_out "swapped"
 case_ "online probes: with no tenant the upload probe lists the bucket"
 new_unit
 KF="$(key_file up.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET")"
-run FAKE_ONLINE=1 DTK_OFFSITE_KEY_FILE="$KF" --
+run FAKE_ONLINE=1 CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 0
 expect_out "a listing of b2unit:$BUCKET succeeded"
 if grep -q "^lsf .* b2unit:$BUCKET\$" "$ROOT/rclone.log"; then ok; else bad "the upload probe did not list the bucket root"; fi
@@ -855,7 +855,7 @@ for st in 405 403 404 500; do
     case_ "online probes: api.backblazeb2.com answers $st, so both probes are attempted"
     new_unit
     KF="$(key_file both.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET" "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
-    run FAKE_HTTP_STATUS="$st" DTK_OFFSITE_KEY_FILE="$KF" -- --tenant ahr
+    run FAKE_HTTP_STATUS="$st" CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant ahr
     expect_status 0
     expect_out "a listing of b2unit:$BUCKET/ahr succeeded"
     expect_out "a listing of b2read:$BUCKET/ahr succeeded"
@@ -865,7 +865,7 @@ for how in refused dns; do
     case_ "online probes: api.backblazeb2.com unreachable ($how), so neither is attempted"
     new_unit
     KF="$(key_file both.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET" "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
-    run FAKE_CURL_FAIL="$how" DTK_OFFSITE_KEY_FILE="$KF" -- --tenant ahr
+    run FAKE_CURL_FAIL="$how" CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant ahr
     expect_status 0
     expect_out "api.backblazeb2.com did not answer"
     expect_not_out "a listing of b2unit:$BUCKET/ahr succeeded"
@@ -876,10 +876,10 @@ done
 case_ "read key in the environment is ignored"
 new_unit
 KF="$(key_file up.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET")"
-run DTK_B2_READ_KEY_ID="$RD_ID" DTK_B2_READ_APP_KEY="$RD_KEY" DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_B2_READ_KEY_ID="$RD_ID" CAPTUA_B2_READ_APP_KEY="$RD_KEY" CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 0
 if grep -q '^\[b2read\]' "$(conf_file)"; then bad "a read section was written from the environment"; else ok; fi
-expect_no_key "$(env_file)" DTK_OFFSITE_READ_REMOTE
+expect_no_key "$(env_file)" CAPTUA_OFFSITE_READ_REMOTE
 
 # The append replaces a file, so it needs the lock.
 case_ "append without flock is refused"
@@ -887,7 +887,7 @@ legacy_unit
 cp "$(conf_file)" "$WORK/saved.conf"
 KF="$(key_file rd.key "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
 RUN_PATH="$FAKEBIN:$NOLOCKBIN"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 RUN_PATH="$DEFAULT_PATH"
 expect_status 1
 expect_out "flock is not installed"
@@ -897,7 +897,7 @@ case_ "fresh write without flock still works"
 new_unit
 KF="$(key_file both.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET" "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
 RUN_PATH="$FAKEBIN:$NOLOCKBIN"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 RUN_PATH="$DEFAULT_PATH"
 expect_status 0
 expect_line "$(conf_file)" "[b2read]"
@@ -906,7 +906,7 @@ expect_line "$(conf_file)" "[b2read]"
 case_ "read refusal says what was left"
 legacy_unit
 KF="$(key_file rdsame.key "READ_KEY_ID=$UP_ID" "READ_APP_KEY=$RD_KEY")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 1
 expect_out "No [b2read] section was written and $(env_file) was not changed"
 expect_not_out "nothing was changed"
@@ -914,7 +914,7 @@ expect_out "What this run did:"
 case_ "same key id refusal says what was left"
 new_unit
 KF="$(key_file same.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET" "READ_KEY_ID=$UP_ID" "READ_APP_KEY=$RD_KEY")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 1
 expect_out "No credential was written and $(env_file) was not changed"
 expect_not_out "nothing was changed"
@@ -924,13 +924,13 @@ case_ "bash -x prints no key"
 new_unit
 KF="$(key_file both.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET" "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
 RUN_SHELL="/bin/bash -x"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 RUN_SHELL="/bin/bash"
 expect_status 0
 expect_no_secrets
 case_ "SHELLOPTS=xtrace prints no key"
 new_unit
-run SHELLOPTS=xtrace DTK_OFFSITE_KEY_FILE="$KF" --
+run SHELLOPTS=xtrace CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 0
 expect_no_secrets
 
@@ -938,12 +938,12 @@ expect_no_secrets
 case_ "append: the old file changing between copy and rename stops it"
 legacy_unit
 KF="$(key_file rd.key "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
-run FAKE_RCLONE_TOUCH="$(conf_file)" DTK_OFFSITE_KEY_FILE="$KF" --
+run FAKE_RCLONE_TOUCH="$(conf_file)" CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 1
 expect_out "old file: changed or unread"
 if grep -q '^\[b2read\]' "$(conf_file)"; then bad "promoted over a changed file"; else ok; fi
 LEFT=0
-for f in "$ROOT"/var/lib/dtk/rclone.conf.*; do [ -e "$f" ] && LEFT=1; done
+for f in "$ROOT"/var/lib/captua/rclone.conf.*; do [ -e "$f" ] && LEFT=1; done
 if [ "$LEFT" -eq 1 ]; then bad "a temporary config was left behind"; else ok; fi
 
 case_ "append through a symlink writes the target and keeps the link"
@@ -952,17 +952,17 @@ mkdir -p "$ROOT/mnt"
 mv "$(conf_file)" "$ROOT/mnt/live.conf"
 chmod 0644 "$ROOT/mnt/live.conf"
 ln -s "$ROOT/mnt/live.conf" "$(conf_file)"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 0
 if [ -L "$(conf_file)" ]; then ok; else bad "the symlink was replaced by a file"; fi
 expect_line "$ROOT/mnt/live.conf" "[b2read]"
 if [ "$(mode_of "$ROOT/mnt/live.conf")" = "0o600" ]; then ok; else bad "target mode $(mode_of "$ROOT/mnt/live.conf") after mv"; fi
-expect_line "$(env_file)" "DTK_OFFSITE_READ_REMOTE=b2read:$BUCKET"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_READ_REMOTE=b2read:$BUCKET"
 
 case_ "append to a plain file: mode 0600 after the rename"
 legacy_unit
 chmod 0644 "$(conf_file)"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 0
 if [ "$(mode_of "$(conf_file)")" = "0o600" ]; then ok; else bad "mode $(mode_of "$(conf_file)") after mv"; fi
 
@@ -980,48 +980,48 @@ type = b2
 account = $RD_ID
 key = $RD_KEY
 EOF
-printf 'DTK_RCLONE_BIN=%s\nDTK_OFFSITE_REMOTE=b2unit:%s\n' "$ROOT/usr/local/bin/rclone" "$BUCKET" > "$(env_file)"
+printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_OFFSITE_REMOTE=b2unit:%s\n' "$ROOT/usr/local/bin/rclone" "$BUCKET" > "$(env_file)"
 cp "$(env_file)" "$WORK/saved.env"
 KF="$(key_file rd.key "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 1
 expect_out "has not established that file"
 expect_same "$(env_file)" "$WORK/saved.env"
 expect_no_secrets
 case_ "kept path: the same with --config-path is recorded"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --config-path "$(conf_file)"
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --config-path "$(conf_file)"
 expect_status 0
-expect_line "$(env_file)" "DTK_OFFSITE_READ_REMOTE=b2read:$BUCKET"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_READ_REMOTE=b2read:$BUCKET"
 
 # A recorded read remote naming the upload remote is refused before the
 # fresh write publishes anything.
 case_ "fresh write: recorded read remote naming the upload remote is refused first"
 new_unit
-printf 'DTK_RCLONE_BIN=%s\nDTK_OFFSITE_READ_REMOTE=b2unit:%s\n' "$ROOT/usr/local/bin/rclone" "$BUCKET" > "$(env_file)"
+printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_OFFSITE_READ_REMOTE=b2unit:%s\n' "$ROOT/usr/local/bin/rclone" "$BUCKET" > "$(env_file)"
 cp "$(env_file)" "$WORK/saved.env"
 KF="$(key_file up.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 1
 expect_out "names the upload remote"
 expect_absent "$(conf_file)"
 expect_same "$(env_file)" "$WORK/saved.env"
 case_ "fresh write: the same with a read key supplied replaces it"
 KF="$(key_file both.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET" "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 0
-expect_line "$(env_file)" "DTK_OFFSITE_READ_REMOTE=b2read:$BUCKET"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_READ_REMOTE=b2read:$BUCKET"
 
 # With no upload remote recorded, a recorded read remote is dropped.
 case_ "no upload remote: a recorded read remote is dropped"
 new_unit
-printf 'DTK_RCLONE_BIN=%s\nDTK_OFFSITE_READ_REMOTE=b2read:%s\n' "$ROOT/usr/local/bin/rclone" "$BUCKET" > "$(env_file)"
+printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_OFFSITE_READ_REMOTE=b2read:%s\n' "$ROOT/usr/local/bin/rclone" "$BUCKET" > "$(env_file)"
 run --
 expect_status 0
 expect_out "dropped"
-expect_no_key "$(env_file)" DTK_OFFSITE_READ_REMOTE
+expect_no_key "$(env_file)" CAPTUA_OFFSITE_READ_REMOTE
 case_ "no upload remote: a recorded read remote naming b2unit is refused"
 new_unit
-printf 'DTK_RCLONE_BIN=%s\nDTK_OFFSITE_READ_REMOTE=b2unit:%s\n' "$ROOT/usr/local/bin/rclone" "$BUCKET" > "$(env_file)"
+printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_OFFSITE_READ_REMOTE=b2unit:%s\n' "$ROOT/usr/local/bin/rclone" "$BUCKET" > "$(env_file)"
 cp "$(env_file)" "$WORK/saved.env"
 run --
 expect_status 1
@@ -1033,23 +1033,23 @@ case_ "tenant containing age-secret-key but not a key is accepted"
 new_unit
 run -- --tenant age-secret-key-archive
 expect_status 0
-expect_line "$(env_file)" "DTK_OFFSITE_TENANT=age-secret-key-archive"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_TENANT=age-secret-key-archive"
 case_ "and a later run reads that file back"
 run -- --advisory
 expect_status 0
-expect_line "$(env_file)" "DTK_OFFSITE_TENANT=age-secret-key-archive"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_TENANT=age-secret-key-archive"
 case_ "bucket containing age-secret-key but not a key is accepted"
 new_unit
 KF="$(key_file up.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=age-secret-key-bucket")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 0
-expect_line "$(env_file)" "DTK_OFFSITE_REMOTE=b2unit:age-secret-key-bucket"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_REMOTE=b2unit:age-secret-key-bucket"
 case_ "config path containing age-secret-key but not a key is accepted"
 new_unit
 mkdir -p "$ROOT/srv/age-secret-key-notes"
 run -- --config-path "$ROOT/srv/age-secret-key-notes/rclone.conf"
 expect_status 0
-expect_line "$(env_file)" "DTK_RCLONE_CONFIG=$ROOT/srv/age-secret-key-notes/rclone.conf"
+expect_line "$(env_file)" "CAPTUA_RCLONE_CONFIG=$ROOT/srv/age-secret-key-notes/rclone.conf"
 case_ "the full key shape in mixed case is still refused unprinted"
 new_unit
 MIXED_SECRET="AGE-secret-KEY-1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
@@ -1077,37 +1077,37 @@ case_ "age-secret-key-test as tenant is accepted"
 new_unit
 run -- --tenant age-secret-key-test
 expect_status 0
-expect_line "$(env_file)" "DTK_OFFSITE_TENANT=age-secret-key-test"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_TENANT=age-secret-key-test"
 
 # The whole-file refusal names a line.
 case_ "whole-file refusal says a line"
 new_unit
-printf 'DTK_RCLONE_BIN=%s\nDTK_OFFSITE_TENANT=%s\n' "$ROOT/usr/local/bin/rclone" "$FAKE_SECRET_LOWER" > "$(env_file)"
+printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_OFFSITE_TENANT=%s\n' "$ROOT/usr/local/bin/rclone" "$FAKE_SECRET_LOWER" > "$(env_file)"
 run --
 expect_status 1
 expect_out "holds a line shaped like an age"
 expect_no_secrets
 
 # Under --advisory (update.sh), the read key is not taken from
-# a key file, since DTK_OFFSITE_KEY_FILE can come from .env there.
-case_ "advisory run ignores the read key in DTK_OFFSITE_KEY_FILE"
+# a key file, since CAPTUA_OFFSITE_KEY_FILE can come from .env there.
+case_ "advisory run ignores the read key in CAPTUA_OFFSITE_KEY_FILE"
 legacy_unit
 cp "$(conf_file)" "$WORK/saved.conf"
 KF="$(key_file rd.key "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --advisory
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --advisory
 expect_status 0
 expect_out "not written under --advisory"
 expect_same "$(conf_file)" "$WORK/saved.conf"
-expect_no_key "$(env_file)" DTK_OFFSITE_READ_REMOTE
+expect_no_key "$(env_file)" CAPTUA_OFFSITE_READ_REMOTE
 case_ "advisory run with no read keys in the file prints no note"
 KF2="$(key_file uponly.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET")"
-run DTK_OFFSITE_KEY_FILE="$KF2" -- --advisory
+run CAPTUA_OFFSITE_KEY_FILE="$KF2" -- --advisory
 expect_status 0
 expect_not_out "under --advisory, which is how"
 case_ "the same run without --advisory adds it"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 0
-expect_line "$(env_file)" "DTK_OFFSITE_READ_REMOTE=b2read:$BUCKET"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_READ_REMOTE=b2read:$BUCKET"
 
 # ── The Fisqua link: FISQUA_TOKEN and --fisqua-env ──────────────────────────
 # Contract 1.2 (section 9): a unit token is 64 lowercase hex characters. These
@@ -1141,12 +1141,12 @@ case_ "fisqua: a 64-hex token with --tenant and --fisqua-env is written, and nev
 new_unit
 KF="$(key_file fq.key "FISQUA_TOKEN=$FQ_TOKEN")"
 chmod 0600 "$KF"
-run_argv FAKE_CHOWN_LOG="$WORK/chown.log" DTK_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --fisqua-env production
+run_argv FAKE_CHOWN_LOG="$WORK/chown.log" CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --fisqua-env production
 expect_status 0
-expect_line "$(env_file)" "DTK_FISQUA_TOKEN=$FQ_TOKEN"
-expect_line "$(env_file)" "DTK_OFFSITE_TENANT=ahr"
-expect_line "$(env_file)" "DTK_FISQUA_ENV=production"
-expect_out "DTK_FISQUA_TOKEN written (not printed)"
+expect_line "$(env_file)" "CAPTUA_FISQUA_TOKEN=$FQ_TOKEN"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_TENANT=ahr"
+expect_line "$(env_file)" "CAPTUA_FISQUA_ENV=production"
+expect_out "CAPTUA_FISQUA_TOKEN written (not printed)"
 expect_token_kept_out "$FQ_TOKEN"
 if [ "$(mode_of "$(env_file)")" = "0o600" ]; then ok; else bad "offsite.env mode $(mode_of "$(env_file)")"; fi
 if grep -q ":.* .*offsite\.env\." "$WORK/chown.log" 2>/dev/null; then ok; else bad "offsite.env was not given its owner"; fi
@@ -1171,20 +1171,20 @@ case_ "fisqua: the full key file, under bash -x, prints no token"
 new_unit
 KF="$(key_file fqall.key "KEY_ID=$UP_ID" "APP_KEY=$UP_KEY" "BUCKET=$BUCKET" "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY" "FISQUA_TOKEN=$FQ_TOKEN")"
 RUN_SHELL="/bin/bash -x"
-run_argv DTK_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --fisqua-env staging
+run_argv CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --fisqua-env staging
 RUN_SHELL="/bin/bash"
 expect_status 0
 expect_no_secrets
 expect_token_kept_out "$FQ_TOKEN"
-expect_line "$(env_file)" "DTK_FISQUA_TOKEN=$FQ_TOKEN"
-expect_line "$(env_file)" "DTK_FISQUA_ENV=staging"
-expect_line "$(env_file)" "DTK_OFFSITE_REMOTE=b2unit:$BUCKET"
-expect_line "$(env_file)" "DTK_OFFSITE_READ_REMOTE=b2read:$BUCKET"
+expect_line "$(env_file)" "CAPTUA_FISQUA_TOKEN=$FQ_TOKEN"
+expect_line "$(env_file)" "CAPTUA_FISQUA_ENV=staging"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_REMOTE=b2unit:$BUCKET"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_READ_REMOTE=b2read:$BUCKET"
 if grep -qF "$FQ_TOKEN" "$(conf_file)"; then bad "the token reached the rclone config"; else ok; fi
 
 case_ "fisqua: SHELLOPTS=xtrace prints no token"
 new_unit
-run SHELLOPTS=xtrace DTK_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --fisqua-env staging
+run SHELLOPTS=xtrace CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --fisqua-env staging
 expect_status 0
 expect_not_out "$FQ_TOKEN"
 
@@ -1200,7 +1200,7 @@ for t in "$FQ_63" "$FQ_65" "$FQ_UPPER" "$FQ_NONHEX" "$FQ_MIXED" \
     case_ "fisqua: invalid token refused unprinted: ${#t} chars, ${t:58:6}"
     new_unit
     KF="$(key_file fqbad.key "FISQUA_TOKEN=$t")"
-    run_argv DTK_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --fisqua-env production
+    run_argv CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --fisqua-env production
     expect_status 1
     expect_out "refusing the Fisqua token"
     expect_out "The value is not printed"
@@ -1212,17 +1212,17 @@ done
 case_ "fisqua: an invalid token over a recorded one leaves offsite.env unchanged"
 new_unit
 KF="$(key_file fq.key "FISQUA_TOKEN=$FQ_TOKEN")"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --fisqua-env production
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --fisqua-env production
 expect_status 0
 cp "$(env_file)" "$WORK/saved.env"
 KF="$(key_file fqbad.key "FISQUA_TOKEN=bad token value 0123456789")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 1
 expect_not_out "bad token value"
 expect_not_out "$FQ_TOKEN"
 expect_same "$(env_file)" "$WORK/saved.env"
 case_ "fisqua: an invalid token under --advisory is not read at all"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --advisory
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --advisory
 expect_status 0
 expect_not_out "bad token value"
 expect_same "$(env_file)" "$WORK/saved.env"
@@ -1230,7 +1230,7 @@ expect_same "$(env_file)" "$WORK/saved.env"
 case_ "fisqua: token refused without a tenant"
 new_unit
 KF="$(key_file fq.key "FISQUA_TOKEN=$FQ_TOKEN")"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --fisqua-env production
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --fisqua-env production
 expect_status 1
 expect_out "no tenant prefix"
 expect_out "https://<tenant>.fisqua.org"
@@ -1239,7 +1239,7 @@ expect_absent "$(env_file)"
 case_ "fisqua: token without a tenant, under an existing offsite.env"
 legacy_unit
 cp "$(env_file)" "$WORK/saved.env"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --fisqua-env production
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --fisqua-env production
 expect_status 1
 expect_out "no tenant prefix"
 expect_not_out "$FQ_TOKEN"
@@ -1247,16 +1247,16 @@ expect_same "$(env_file)" "$WORK/saved.env"
 case_ "fisqua: token with a recorded tenant needs no --tenant"
 run -- --tenant sbmal
 expect_status 0
-run DTK_OFFSITE_KEY_FILE="$KF" -- --fisqua-env production
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --fisqua-env production
 expect_status 0
-expect_line "$(env_file)" "DTK_OFFSITE_TENANT=sbmal"
-expect_line "$(env_file)" "DTK_FISQUA_TOKEN=$FQ_TOKEN"
-expect_line "$(env_file)" "DTK_OFFSITE_REMOTE=b2unit:$BUCKET"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_TENANT=sbmal"
+expect_line "$(env_file)" "CAPTUA_FISQUA_TOKEN=$FQ_TOKEN"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_REMOTE=b2unit:$BUCKET"
 expect_not_out "$FQ_TOKEN"
 
 case_ "fisqua: a recorded token without a tenant is refused, not printed"
 new_unit
-printf 'DTK_RCLONE_BIN=%s\nDTK_FISQUA_TOKEN=%s\n' "$ROOT/usr/local/bin/rclone" "$FQ_TOKEN" > "$(env_file)"
+printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_FISQUA_TOKEN=%s\n' "$ROOT/usr/local/bin/rclone" "$FQ_TOKEN" > "$(env_file)"
 cp "$(env_file)" "$WORK/saved.env"
 run --
 expect_status 1
@@ -1267,7 +1267,7 @@ expect_same "$(env_file)" "$WORK/saved.env"
 for t in tooShort "$FQ_UPPER" "$FQ_63"; do
     case_ "fisqua: a recorded token outside the rule is refused, not printed: ${#t} chars"
     new_unit
-    printf 'DTK_RCLONE_BIN=%s\nDTK_OFFSITE_TENANT=ahr\nDTK_FISQUA_ENV=production\nDTK_FISQUA_TOKEN=%s\n' "$ROOT/usr/local/bin/rclone" "$t" > "$(env_file)"
+    printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_OFFSITE_TENANT=ahr\nCAPTUA_FISQUA_ENV=production\nCAPTUA_FISQUA_TOKEN=%s\n' "$ROOT/usr/local/bin/rclone" "$t" > "$(env_file)"
     cp "$(env_file)" "$WORK/saved.env"
     run --
     expect_status 1
@@ -1279,7 +1279,7 @@ done
 case_ "fisqua: token refused without a Fisqua environment"
 new_unit
 KF="$(key_file fq.key "FISQUA_TOKEN=$FQ_TOKEN")"
-run_argv DTK_OFFSITE_KEY_FILE="$KF" -- --tenant ahr
+run_argv CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant ahr
 expect_status 1
 expect_out "no Fisqua environment"
 expect_out "https://<tenant>.staging.fisqua.org"
@@ -1289,7 +1289,7 @@ case_ "fisqua: token without an environment over an existing offsite.env"
 run -- --tenant ahr
 expect_status 0
 cp "$(env_file)" "$WORK/saved.env"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 1
 expect_out "no Fisqua environment"
 expect_not_out "$FQ_TOKEN"
@@ -1297,14 +1297,14 @@ expect_same "$(env_file)" "$WORK/saved.env"
 case_ "fisqua: token with a recorded environment needs no --fisqua-env"
 run -- --fisqua-env staging
 expect_status 0
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 0
-expect_line "$(env_file)" "DTK_FISQUA_ENV=staging"
-expect_line "$(env_file)" "DTK_FISQUA_TOKEN=$FQ_TOKEN"
+expect_line "$(env_file)" "CAPTUA_FISQUA_ENV=staging"
+expect_line "$(env_file)" "CAPTUA_FISQUA_TOKEN=$FQ_TOKEN"
 expect_not_out "$FQ_TOKEN"
 case_ "fisqua: a recorded token without an environment is refused, not printed"
 new_unit
-printf 'DTK_RCLONE_BIN=%s\nDTK_OFFSITE_TENANT=ahr\nDTK_FISQUA_TOKEN=%s\n' "$ROOT/usr/local/bin/rclone" "$FQ_TOKEN" > "$(env_file)"
+printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_OFFSITE_TENANT=ahr\nCAPTUA_FISQUA_TOKEN=%s\n' "$ROOT/usr/local/bin/rclone" "$FQ_TOKEN" > "$(env_file)"
 cp "$(env_file)" "$WORK/saved.env"
 run --
 expect_status 1
@@ -1321,7 +1321,7 @@ expect_same "$(env_file)" "$WORK/saved.env"
 
 case_ "fisqua: a malformed token line is withheld from the malformed message"
 new_unit
-printf 'DTK_RCLONE_BIN=%s\nDTK_FISQUA_TOKEN="%s"\n' "$ROOT/usr/local/bin/rclone" "$FQ_TOKEN" > "$(env_file)"
+printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_FISQUA_TOKEN="%s"\n' "$ROOT/usr/local/bin/rclone" "$FQ_TOKEN" > "$(env_file)"
 cp "$(env_file)" "$WORK/saved.env"
 run --
 expect_status 0
@@ -1331,35 +1331,35 @@ expect_not_out "$FQ_TOKEN"
 expect_same "$(env_file)" "$WORK/saved.env"
 case_ "fisqua: a second token line is withheld as well"
 new_unit
-printf 'DTK_RCLONE_BIN=%s\nDTK_FISQUA_TOKEN=%s\nDTK_FISQUA_TOKEN=%s\n' "$ROOT/usr/local/bin/rclone" "$FQ_TOKEN" "$FQ_TOKEN2" > "$(env_file)"
+printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_FISQUA_TOKEN=%s\nCAPTUA_FISQUA_TOKEN=%s\n' "$ROOT/usr/local/bin/rclone" "$FQ_TOKEN" "$FQ_TOKEN2" > "$(env_file)"
 run --
-expect_out "a second declaration of DTK_FISQUA_TOKEN"
+expect_out "a second declaration of CAPTUA_FISQUA_TOKEN"
 expect_not_out "$FQ_TOKEN"
 expect_not_out "$FQ_TOKEN2"
 
 case_ "fisqua: a changed token is applied with a note naming neither"
 new_unit
 KF="$(key_file fq.key "FISQUA_TOKEN=$FQ_TOKEN")"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --fisqua-env production
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --fisqua-env production
 KF2="$(key_file fq2.key "FISQUA_TOKEN=$FQ_TOKEN2")"
-run_argv DTK_OFFSITE_KEY_FILE="$KF2" --
+run_argv CAPTUA_OFFSITE_KEY_FILE="$KF2" --
 expect_status 0
 expect_out "FISQUA_TOKEN replaces the recorded Fisqua"
 expect_token_kept_out "$FQ_TOKEN"
 expect_token_kept_out "$FQ_TOKEN2"
-expect_line "$(env_file)" "DTK_FISQUA_TOKEN=$FQ_TOKEN2"
+expect_line "$(env_file)" "CAPTUA_FISQUA_TOKEN=$FQ_TOKEN2"
 
 case_ "fisqua: the token in the key file is not taken under --advisory"
 new_unit
-run DTK_OFFSITE_KEY_FILE="$KF" -- --advisory --tenant ahr
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --advisory --tenant ahr
 expect_status 0
 expect_out "the Fisqua token is not written under --advisory"
 expect_not_out "$FQ_TOKEN"
-expect_no_key "$(env_file)" DTK_FISQUA_TOKEN
+expect_no_key "$(env_file)" CAPTUA_FISQUA_TOKEN
 case_ "fisqua: under --advisory a recorded token is kept over the key file's"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --fisqua-env production
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --tenant ahr --fisqua-env production
 cp "$(env_file)" "$WORK/saved.env"
-run DTK_OFFSITE_KEY_FILE="$KF2" -- --advisory
+run CAPTUA_OFFSITE_KEY_FILE="$KF2" -- --advisory
 expect_status 0
 expect_same "$(env_file)" "$WORK/saved.env"
 expect_not_out "$FQ_TOKEN"
@@ -1367,9 +1367,9 @@ expect_not_out "$FQ_TOKEN2"
 
 case_ "fisqua: the token is read from the key file only, never the environment"
 new_unit
-run DTK_FISQUA_TOKEN="$FQ_TOKEN" FISQUA_TOKEN="$FQ_TOKEN" -- --tenant ahr --fisqua-env production
+run CAPTUA_FISQUA_TOKEN="$FQ_TOKEN" FISQUA_TOKEN="$FQ_TOKEN" -- --tenant ahr --fisqua-env production
 expect_status 0
-expect_no_key "$(env_file)" DTK_FISQUA_TOKEN
+expect_no_key "$(env_file)" CAPTUA_FISQUA_TOKEN
 expect_not_out "$FQ_TOKEN"
 
 for e in production staging; do
@@ -1377,8 +1377,8 @@ for e in production staging; do
     new_unit
     run -- --fisqua-env "$e"
     expect_status 0
-    expect_line "$(env_file)" "DTK_FISQUA_ENV=$e"
-    expect_out "DTK_FISQUA_ENV=$e"
+    expect_line "$(env_file)" "CAPTUA_FISQUA_ENV=$e"
+    expect_out "CAPTUA_FISQUA_ENV=$e"
 done
 for e in prod Production STAGING "staging " dev ""; do
     case_ "fisqua: --fisqua-env '$e' is refused"
@@ -1403,14 +1403,14 @@ expect_same "$(env_file)" "$WORK/saved.env"
 run -- --fisqua-env production
 expect_status 0
 expect_out "--fisqua-env production replaces the recorded staging"
-expect_line "$(env_file)" "DTK_FISQUA_ENV=production"
-expect_line "$(env_file)" "DTK_OFFSITE_TENANT=ahr"
+expect_line "$(env_file)" "CAPTUA_FISQUA_ENV=production"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_TENANT=ahr"
 
 case_ "fisqua: options not recorded are said"
 legacy_unit
-echo "DTK_OFFSITE_BWLIMIT=1M" >> "$(env_file)"
+echo "CAPTUA_OFFSITE_BWLIMIT=1M" >> "$(env_file)"
 KF="$(key_file fq.key "FISQUA_TOKEN=$FQ_TOKEN")"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --fisqua-env staging
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --fisqua-env staging
 expect_status 0
 expect_out "was NOT recorded"
 expect_not_out "$FQ_TOKEN"
@@ -1432,7 +1432,7 @@ expect_out "[--fisqua-env production|staging]"
 # owner is set through the open descriptor, never through the path. chown is
 # a fake here, so the real change of owner is not exercised; what is checked
 # is that the root run asks for it, on the descriptor, and sets the mode.
-LOCK_REL="var/lib/dtk/provision-rclone.lock"
+LOCK_REL="var/lib/captua/provision-rclone.lock"
 ME="$(id -un)"
 
 case_ "lock: a root run hands the lock to the appliance user"
@@ -1498,7 +1498,7 @@ legacy_unit
 cp "$(conf_file)" "$WORK/saved.conf"
 cp "$(env_file)" "$WORK/saved.env"
 KF="$(key_file new.key "KEY_ID=$NEW_ID" "APP_KEY=$NEW_KEY" "BUCKET=$NEW_BUCKET")"
-run DTK_OFFSITE_KEY_FILE="$KF" --
+run CAPTUA_OFFSITE_KEY_FILE="$KF" --
 expect_status 1
 expect_out "already exists and was NOT replaced"
 expect_not_out "replaced-"
@@ -1521,7 +1521,7 @@ case_ "replace-credential: refused with incomplete key material"
 legacy_unit
 cp "$(conf_file)" "$WORK/saved.conf"
 KF="$(key_file half.key "KEY_ID=$NEW_ID" "BUCKET=$NEW_BUCKET")"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --replace-credential
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --replace-credential
 expect_status 1
 expect_out "--replace-credential needs key material"
 expect_same "$(conf_file)" "$WORK/saved.conf"
@@ -1531,7 +1531,7 @@ legacy_unit
 cp "$(conf_file)" "$WORK/saved.conf"
 KF="$(key_file new.key "KEY_ID=$NEW_ID" "APP_KEY=$NEW_KEY" "BUCKET=$NEW_BUCKET")"
 RUN_PATH="$FAKEBIN:$NOLOCKBIN"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --replace-credential
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --replace-credential
 RUN_PATH="$DEFAULT_PATH"
 expect_status 1
 expect_out "--replace-credential needs the run lock"
@@ -1542,7 +1542,7 @@ legacy_unit
 chmod 0644 "$(conf_file)"
 cp "$(conf_file)" "$WORK/saved.conf"
 KF="$(key_file new.key "KEY_ID=$NEW_ID" "APP_KEY=$NEW_KEY" "BUCKET=$NEW_BUCKET" "READ_KEY_ID=$RD_ID" "READ_APP_KEY=$RD_KEY")"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --replace-credential --tenant ahr
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --replace-credential --tenant ahr
 expect_status 0
 expect_no_secrets
 expect_not_out "$NEW_KEY"
@@ -1561,9 +1561,9 @@ expect_line "$(conf_file)" "account = $NEW_ID"
 expect_line "$(conf_file)" "[b2read]"
 if grep -qF "$UP_ID" "$(conf_file)"; then bad "the new config still holds the old key id"; else ok; fi
 if [ "$(mode_of "$(conf_file)")" = "0o600" ]; then ok; else bad "new config mode $(mode_of "$(conf_file)")"; fi
-expect_line "$(env_file)" "DTK_OFFSITE_REMOTE=b2unit:$NEW_BUCKET"
-expect_line "$(env_file)" "DTK_OFFSITE_READ_REMOTE=b2read:$NEW_BUCKET"
-expect_line "$(env_file)" "DTK_RCLONE_CONFIG=$(conf_file)"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_REMOTE=b2unit:$NEW_BUCKET"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_READ_REMOTE=b2read:$NEW_BUCKET"
+expect_line "$(env_file)" "CAPTUA_RCLONE_CONFIG=$(conf_file)"
 expect_out "replaced     "
 
 case_ "replace-credential: the path named by --config-path is the one moved"
@@ -1578,16 +1578,16 @@ EOF
 printf '[b2unit]\ntype = b2\naccount = %s\nkey = %s\n' "$RD_ID" "$RD_KEY" > "$(conf_file)"
 cp "$ROOT/mnt/live.conf" "$WORK/saved-live.conf"
 cp "$(conf_file)" "$WORK/saved.conf"
-printf 'DTK_RCLONE_BIN=%s\nDTK_OFFSITE_REMOTE=b2unit:%s\n' "$ROOT/usr/local/bin/rclone" "$BUCKET" > "$(env_file)"
+printf 'CAPTUA_RCLONE_BIN=%s\nCAPTUA_OFFSITE_REMOTE=b2unit:%s\n' "$ROOT/usr/local/bin/rclone" "$BUCKET" > "$(env_file)"
 KF="$(key_file new.key "KEY_ID=$NEW_ID" "APP_KEY=$NEW_KEY" "BUCKET=$NEW_BUCKET")"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --config-path "$ROOT/mnt/live.conf" --replace-credential
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --config-path "$ROOT/mnt/live.conf" --replace-credential
 expect_status 0
 ASIDE="$(replaced_files "$ROOT/mnt/live.conf")"
 if [ -n "$ASIDE" ]; then expect_same "$ASIDE" "$WORK/saved-live.conf"; else bad "live.conf was not moved aside"; fi
 expect_line "$ROOT/mnt/live.conf" "account = $NEW_ID"
 expect_same "$(conf_file)" "$WORK/saved.conf"
 if [ -z "$(replaced_files "$(conf_file)")" ]; then ok; else bad "the default path was moved aside"; fi
-expect_line "$(env_file)" "DTK_RCLONE_CONFIG=$ROOT/mnt/live.conf"
+expect_line "$(env_file)" "CAPTUA_RCLONE_CONFIG=$ROOT/mnt/live.conf"
 
 case_ "replace-credential: restores the original when a later step fails"
 legacy_unit
@@ -1595,7 +1595,7 @@ chmod 0640 "$(conf_file)"
 cp "$(conf_file)" "$WORK/saved.conf"
 cp "$(env_file)" "$WORK/saved.env"
 KF="$(key_file new.key "KEY_ID=$NEW_ID" "APP_KEY=$NEW_KEY" "BUCKET=$NEW_BUCKET")"
-run FAKE_CHOWN_FAIL="offsite.env." DTK_OFFSITE_KEY_FILE="$KF" -- --replace-credential
+run FAKE_CHOWN_FAIL="offsite.env." CAPTUA_OFFSITE_KEY_FILE="$KF" -- --replace-credential
 expect_status 1
 expect_out "put back"
 expect_no_secrets
@@ -1605,14 +1605,14 @@ expect_same "$(env_file)" "$WORK/saved.env"
 if [ "$(mode_of "$(conf_file)")" = "0o640" ]; then ok; else bad "restored mode $(mode_of "$(conf_file)")"; fi
 if [ -z "$(replaced_files "$(conf_file)")" ]; then ok; else bad "the moved-aside file was left after the restore"; fi
 LEFT=0
-for f in "$ROOT"/var/lib/dtk/rclone.conf.*; do [ -e "$f" ] && LEFT=1; done
+for f in "$ROOT"/var/lib/captua/rclone.conf.*; do [ -e "$f" ] && LEFT=1; done
 if [ "$LEFT" -eq 0 ]; then ok; else bad "a temporary or partial config was left behind"; fi
 
 case_ "replace-credential: restores when the new file cannot be written"
 legacy_unit
 cp "$(conf_file)" "$WORK/saved.conf"
 KF="$(key_file new.key "KEY_ID=$NEW_ID" "APP_KEY=$NEW_KEY" "BUCKET=$NEW_BUCKET")"
-run FAKE_CHOWN_FAIL="rclone.conf." DTK_OFFSITE_KEY_FILE="$KF" -- --replace-credential
+run FAKE_CHOWN_FAIL="rclone.conf." CAPTUA_OFFSITE_KEY_FILE="$KF" -- --replace-credential
 expect_status 1
 expect_out "put back"
 expect_same "$(conf_file)" "$WORK/saved.conf"
@@ -1621,7 +1621,7 @@ if [ -z "$(replaced_files "$(conf_file)")" ]; then ok; else bad "the moved-aside
 case_ "replace-credential: restores under --advisory too"
 legacy_unit
 cp "$(conf_file)" "$WORK/saved.conf"
-run FAKE_CHOWN_FAIL="offsite.env." DTK_OFFSITE_KEY_FILE="$KF" -- --advisory --replace-credential
+run FAKE_CHOWN_FAIL="offsite.env." CAPTUA_OFFSITE_KEY_FILE="$KF" -- --advisory --replace-credential
 expect_status 0
 expect_out "put back"
 expect_same "$(conf_file)" "$WORK/saved.conf"
@@ -1629,7 +1629,7 @@ expect_same "$(conf_file)" "$WORK/saved.conf"
 case_ "replace-credential: a unit with no config writes one and moves nothing"
 new_unit
 KF="$(key_file new.key "KEY_ID=$NEW_ID" "APP_KEY=$NEW_KEY" "BUCKET=$NEW_BUCKET")"
-run DTK_OFFSITE_KEY_FILE="$KF" -- --replace-credential
+run CAPTUA_OFFSITE_KEY_FILE="$KF" -- --replace-credential
 expect_status 0
 expect_out "nothing to move aside"
 expect_line "$(conf_file)" "account = $NEW_ID"
@@ -1666,10 +1666,10 @@ cp "$(conf_file)" "$WORK/saved.conf"
 KF="$(key_file new.key "KEY_ID=$NEW_ID" "APP_KEY=$NEW_KEY" "BUCKET=$NEW_BUCKET")"
 RUN_PATH="$SIGBIN:$DEFAULT_PATH"
 rm -f "$WORK/term.mark"
-run FAKE_MV_TERM_ON="offsite.env." FAKE_MV_TERM_MARK="$WORK/term.mark" DTK_OFFSITE_KEY_FILE="$KF" -- --replace-credential
+run FAKE_MV_TERM_ON="offsite.env." FAKE_MV_TERM_MARK="$WORK/term.mark" CAPTUA_OFFSITE_KEY_FILE="$KF" -- --replace-credential
 RUN_PATH="$DEFAULT_PATH"
 if [ "$STATUS" -ne 0 ]; then ok; else bad "the interrupted run exited 0"; fi
-expect_line "$(env_file)" "DTK_OFFSITE_REMOTE=b2unit:$NEW_BUCKET"
+expect_line "$(env_file)" "CAPTUA_OFFSITE_REMOTE=b2unit:$NEW_BUCKET"
 expect_line "$(conf_file)" "account = $NEW_ID"
 ASIDE="$(replaced_files "$(conf_file)")"
 if [ -n "$ASIDE" ]; then expect_same "$ASIDE" "$WORK/saved.conf"; else bad "the previous config was not kept aside"; fi
@@ -1683,7 +1683,7 @@ cp "$(conf_file)" "$WORK/saved.conf"
 cp "$(env_file)" "$WORK/saved.env"
 RUN_PATH="$SIGBIN:$DEFAULT_PATH"
 rm -f "$WORK/term.mark"
-run FAKE_MV_TERM_ON=".replaced-" FAKE_MV_TERM_MARK="$WORK/term.mark" DTK_OFFSITE_KEY_FILE="$KF" -- --replace-credential
+run FAKE_MV_TERM_ON=".replaced-" FAKE_MV_TERM_MARK="$WORK/term.mark" CAPTUA_OFFSITE_KEY_FILE="$KF" -- --replace-credential
 RUN_PATH="$DEFAULT_PATH"
 if [ "$STATUS" -ne 0 ]; then ok; else bad "the interrupted run exited 0"; fi
 expect_same "$(conf_file)" "$WORK/saved.conf"

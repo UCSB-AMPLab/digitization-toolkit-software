@@ -137,14 +137,14 @@ fi
 FAIL_AT="$(captua_env UPDATE_FAIL_AT)"
 case "$FAIL_AT" in
     ""|fetched|build|pixi|stopped|dumped|migrate|started|served) ;;
-    *) echo "✗ DTK_UPDATE_FAIL_AT='$FAIL_AT' is not a failure point this script knows."
+    *) echo "✗ CAPTUA_UPDATE_FAIL_AT='$FAIL_AT' is not a failure point this script knows."
        echo "  Known: fetched build pixi stopped dumped migrate started served (test only)."
        exit 2 ;;
 esac
 KILL_AT="$(captua_env UPDATE_KILL_AT)"
 case "$KILL_AT" in
     ""|term:checkpointed) ;;
-    *) echo "✗ DTK_UPDATE_KILL_AT='$KILL_AT' is not a point this script knows."
+    *) echo "✗ CAPTUA_UPDATE_KILL_AT='$KILL_AT' is not a point this script knows."
        echo "  Known: term:checkpointed (test only)."
        exit 2 ;;
 esac
@@ -152,11 +152,14 @@ HEALTH_TIMEOUT="$(captua_env UPDATE_HEALTH_TIMEOUT 300)"
 HEALTH_POLL="$(captua_env UPDATE_HEALTH_POLL 5)"
 
 # One update or rollback at a time. update.sh and rollback-update.sh (and
-# its kept copy under /var/lib/dtk) take the same lock, held until they exit,
+# its kept copy under /var/lib/captua) take the same lock, held until they exit,
 # so two runs cannot interleave a stop, a backup, a migration and a restore.
 # The file is opened without truncating it, so a refused run can read the
 # holder's pid; the holder writes its own once it has the lock.
-DTK_LOCK_FILE="/run/dtk-update.lock"
+# NOTE(R2): 0.3.2's scripts take 0.3.1's update lock (its old name in
+# scripts/captua-names.sh) first and then this one, so that they exclude
+# 0.3.1's.
+CAPTUA_LOCK_FILE="/run/captua-update.lock"
 # held, or none when flock is not installed; passed on at the hand-over.
 UPDATE_LOCK=none
 take_update_lock() {
@@ -165,17 +168,17 @@ take_update_lock() {
         echo "⚠ flock is not installed: another update or rollback is not ruled out."
         return 0
     fi
-    if ! exec 9<>"$DTK_LOCK_FILE"; then
-        echo "✗ Could not open $DTK_LOCK_FILE."
+    if ! exec 9<>"$CAPTUA_LOCK_FILE"; then
+        echo "✗ Could not open $CAPTUA_LOCK_FILE."
         exit 1
     fi
     if ! flock -n 9; then
-        holder="$(head -n 1 "$DTK_LOCK_FILE" 2>/dev/null | tr -dc '0-9')"
+        holder="$(head -n 1 "$CAPTUA_LOCK_FILE" 2>/dev/null | tr -dc '0-9')"
         echo "✗ Another update or rollback is running (pid ${holder:-unknown}). This one"
         echo "  will not run alongside it; wait for it to finish, then run this again."
         exit 1
     fi
-    printf '%s\n' "$$" > "$DTK_LOCK_FILE" 2>/dev/null || true
+    printf '%s\n' "$$" > "$CAPTUA_LOCK_FILE" 2>/dev/null || true
     UPDATE_LOCK=held
 }
 # handover_lock_check: in a handed-over run the lock is still the one the
@@ -197,10 +200,10 @@ handover_lock_check() {
         if ! python3 -c 'import os, sys
 a = os.fstat(9)
 b = os.stat(sys.argv[1])
-sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 1)' "$DTK_LOCK_FILE" 2>/dev/null; then
-            why="descriptor 9 is not open on $DTK_LOCK_FILE"
+sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 1)' "$CAPTUA_LOCK_FILE" 2>/dev/null; then
+            why="descriptor 9 is not open on $CAPTUA_LOCK_FILE"
         elif ! flock -n 9; then
-            why="the lock on $DTK_LOCK_FILE is held, and not through descriptor 9"
+            why="the lock on $CAPTUA_LOCK_FILE is held, and not through descriptor 9"
         fi
     elif [ "${CAPTUA_UPDATE_HANDOVER_LOCK:-}" = none ]; then
         if command -v flock >/dev/null 2>&1; then
@@ -242,29 +245,29 @@ DATABASE_NAME="${DATABASE_NAME:-digitization_toolkit}"
 # and then PIXI_BIN below would be /root/.pixi/bin/pixi, which does not exist on
 # a unit where pixi was installed for the appliance user: the deploy would stop
 # at `pixi install` with "env: '/root/.pixi/bin/pixi': No such file or
-# directory". The pixi and migration calls run as DTK_USER; git runs as the
+# directory". The pixi and migration calls run as CAPTUA_USER; git runs as the
 # checkout's owner (REPO_USER below).
 if [ -n "$SUDO_USER" ]; then
-    DTK_USER="$SUDO_USER"
+    CAPTUA_USER="$SUDO_USER"
 else
-    DTK_USER="$(stat -c %U "$PROJECT_ROOT" 2>/dev/null || whoami)"
+    CAPTUA_USER="$(stat -c %U "$PROJECT_ROOT" 2>/dev/null || whoami)"
 fi
-DTK_USER_HOME=$(eval echo "~$DTK_USER")
-PIXI_BIN="$DTK_USER_HOME/.pixi/bin/pixi"
+CAPTUA_USER_HOME=$(eval echo "~$CAPTUA_USER")
+PIXI_BIN="$CAPTUA_USER_HOME/.pixi/bin/pixi"
 
 run_as_user() {
-    sudo -u "$DTK_USER" env HOME="$DTK_USER_HOME" PATH="$DTK_USER_HOME/.pixi/bin:$PATH" "$@"
+    sudo -u "$CAPTUA_USER" env HOME="$CAPTUA_USER_HOME" PATH="$CAPTUA_USER_HOME/.pixi/bin:$PATH" "$@"
 }
 
 # Who git must run as: the repository's actual owner, asked of the filesystem
 # rather than inferred. In a service context with no SUDO_USER, git run as
 # root hits the dubious-ownership failure (NEH-271), because root's global
-# config carries no safe.directory. DTK_USER can still be root when `stat`
+# config carries no safe.directory. CAPTUA_USER can still be root when `stat`
 # fails and the fallback is whoami, so git does not use it. The owner's HOME
 # also matters: an insteadOf rewrite for the remote's URL (NEH-217) lives in
 # that user's global config, not root's.
 REPO_USER="$(stat -c %U "$PROJECT_ROOT" 2>/dev/null || true)"
-[ -n "$REPO_USER" ] || REPO_USER="$DTK_USER"
+[ -n "$REPO_USER" ] || REPO_USER="$CAPTUA_USER"
 REPO_USER_HOME=$(eval echo "~$REPO_USER")
 run_as_repo_owner() {
     sudo -u "$REPO_USER" env HOME="$REPO_USER_HOME" "$@"
@@ -273,7 +276,7 @@ run_as_repo_owner() {
 COMPOSE="docker compose -f $PROJECT_ROOT/docker-compose.yml -f $PROJECT_ROOT/docker-compose.pi.yml"
 
 # Backup location (also used by rollback-update.sh — keep these in sync).
-BACKUP_DIR="/var/lib/dtk/backups"
+BACKUP_DIR="/var/lib/captua/backups"
 SHA_FILE="$BACKUP_DIR/pre-update-SHA"
 REF_FILE="$BACKUP_DIR/pre-update-ref"
 # Written when an update fails after the new version was started: the code is
@@ -286,14 +289,14 @@ REF_FILE="$BACKUP_DIR/pre-update-ref"
 UNRESOLVED_FILE="$BACKUP_DIR/unresolved-deployment"
 # While a record exists the unit must not start, on a reboot or a restart, so
 # the record is mirrored by a flag that a systemd drop-in turns into a start
-# condition for dtk.service. Kept outside /var/lib/dtk, in a root-only
+# condition for captua.service. Kept outside /var/lib/captua, in a root-only
 # directory. rollback-update.sh and --resolve-forward remove it on success;
 # keep these paths in sync with rollback-update.sh.
-UNRESOLVED_FLAG_DIR="/etc/dtk"
+UNRESOLVED_FLAG_DIR="/etc/captua"
 UNRESOLVED_FLAG="$UNRESOLVED_FLAG_DIR/unresolved-deployment"
-UNRESOLVED_DROPIN="/etc/systemd/system/dtk.service.d/unresolved.conf"
-SYSTEM_HELPER="/usr/local/bin/dtk-system-helper"
-UPDATE_PAGE_MARKER="/run/dtk-update-page.wanted"
+UNRESOLVED_DROPIN="/etc/systemd/system/captua.service.d/unresolved.conf"
+SYSTEM_HELPER="/usr/local/bin/captua-system-helper"
+UPDATE_PAGE_MARKER="/run/captua-update-page.wanted"
 # Frontend image that was serving when LAST_DEPLOYED_SHA_FILE's commit was
 # successfully deployed ("sha:" and "image:" lines; written only on success).
 LAST_DEPLOYED_FRONTEND_FILE="$BACKUP_DIR/last-deployed-frontend"
@@ -301,7 +304,7 @@ LAST_DEPLOYED_SHA_FILE="$BACKUP_DIR/last-deployed-SHA"
 KEEP_DUMPS=5
 # State kept outside the checkout. rollback-update.sh keeps its copy of itself
 # here; update.sh puts one there before a restore moves scripts/ (below).
-STATE_DIR="/var/lib/dtk"
+STATE_DIR="/var/lib/captua"
 ROLLBACK_SCRIPT_COPY="$STATE_DIR/rollback-update.sh"
 
 # The dumps hold every account's password hash (users.hashed_password), so
@@ -310,7 +313,7 @@ ROLLBACK_SCRIPT_COPY="$STATE_DIR/rollback-update.sh"
 # user. Nothing that runs as
 # another user reads this directory: update.sh and rollback-update.sh both run
 # as root, setup.sh writes last-deployed-SHA as root, and the backend writes
-# its own catalogue dumps to /var/lib/dtk/tmp (backend
+# its own catalogue dumps to /var/lib/captua/tmp (backend
 # app/core/catalogue_backup.py, _dump_dir), not here. So the state files
 # beside the dumps (pre-update-SHA, pre-update-ref, pre-update-state-*,
 # last-deployed-*) keep their 0644 and are private through the directory.
@@ -595,7 +598,7 @@ cd "$PROJECT_ROOT"
 # frontend; /health covers the backend, which answers only once its startup
 # checks have passed.
 backend_healthy() {
-    systemctl is-active --quiet dtk 2>/dev/null || return 1
+    systemctl is-active --quiet captua 2>/dev/null || return 1
     curl -fsS --max-time 5 http://127.0.0.1:8000/health 2>/dev/null | grep -q '"status": *"ok"'
 }
 
@@ -612,7 +615,7 @@ frontend_image_id() {
 # from the layout in which frontend/ and backend/ were repositories of their
 # own to this one, and stops there: the new checkout at the root with HEAD
 # at the target, the old one at <root>.pre-merge, the unresolved-deployment
-# flag set (dtk does not start), the service stopped, and the record
+# flag set (captua does not start), the service stopped, and the record
 # CROSS_RECORD at step `crossed`. The record's identities (filesystem
 # UUID:inode:generation) and its header and lines are the bridge's, read
 # here with the bridge's rules (the same owner, mode and no-symlink checks).
@@ -668,6 +671,10 @@ frontend_image_id() {
 # A record at a bridge step (building, copying, exchanging, renaming,
 # discarding, discarded) is the bridge's to settle, from <root>.pre-merge.
 # ---------------------------------------------------------------------------
+# NOTE(R2): before its rename phase, 0.3.2's update.sh reads these records
+# under their old names (scripts/captua-names.sh), and it refuses a crossing
+# record, or a rollback-across-merge record not at done: such a unit takes
+# 0.3.1 first. After the rename phase none exists.
 CROSS_RECORD="$UNRESOLVED_FLAG_DIR/crossing"
 CROSSED=0
 CROSS_ROOT=""
@@ -1042,7 +1049,7 @@ crossing_check() {
                 # record goes: last-deployed-frontend naming the running
                 # image. The record is removed only once it does: an image
                 # that cannot be read (a failed lookup, or no frontend
-                # container: dtk can answer /health with the frontend
+                # container: captua can answer /health with the frontend
                 # container gone, since check-stack-health.sh checks it at
                 # startup only) stops the run with the crossing record kept,
                 # and a later run completes it.
@@ -1091,7 +1098,7 @@ crossing_check() {
     CROSSED=1
 }
 # A rollback across the merge (rollback-across-merge.sh) that stopped
-# part-way keeps its record in /etc/dtk until it is resolved; while it
+# part-way keeps its record in /etc/captua until it is resolved; while it
 # exists this script refuses before anything changes, whatever else it
 # finds. The rollback script is in the merged checkout: here, or at
 # <root>.post-merge once the checkouts have been exchanged.
@@ -1108,7 +1115,7 @@ crossing_check() {
 # is not at done; it returns 1, the record kept and the reason in
 # ACROSS_DONE_ERR, otherwise:
 #   (a) The old checkout (the record's preid) at the record's root, at its
-#       old commit; last-deployed-SHA that commit; dtk healthy; and no
+#       old commit; last-deployed-SHA that commit; captua healthy; and no
 #       crossing record, or the one this rollback undid (its newid the
 #       record's rootid, its target the record's merged). That crossing
 #       record, then the sentinel when it reads crossed-merge, then the
@@ -1130,10 +1137,14 @@ crossing_check() {
 # exact header and fields). It uses crossing_id_is, crossing_head,
 # crossing_absent, backend_healthy and state_remove.
 # ---------------------------------------------------------------------------
-ACROSS_RECORD="/etc/dtk/rollback-across-merge"
-ACROSS_CROSS_RECORD="/etc/dtk/crossing"
-ACROSS_DEPLOYED_FILE="/var/lib/dtk/backups/last-deployed-SHA"
-ACROSS_SENTINEL_FILE="/var/lib/dtk/backups/pre-update-SHA"
+# NOTE(R2): before its rename phase, 0.3.2's update.sh reads these records
+# under their old names (scripts/captua-names.sh), and it refuses a crossing
+# record, or a rollback-across-merge record not at done: such a unit takes
+# 0.3.1 first. After the rename phase none exists.
+ACROSS_RECORD="/etc/captua/rollback-across-merge"
+ACROSS_CROSS_RECORD="/etc/captua/crossing"
+ACROSS_DEPLOYED_FILE="/var/lib/captua/backups/last-deployed-SHA"
+ACROSS_SENTINEL_FILE="/var/lib/captua/backups/pre-update-SHA"
 ACROSS_DONE_PY='
 import os, re, stat, sys
 def ok_file(f):
@@ -1273,9 +1284,9 @@ UNRESOLVED_KIND=""
 if [ "$HANDOVER_IN" -ne 1 ] && [ "$CROSSED" -ne 1 ] && ! { [ -e "$UNRESOLVED_FILE" ] || [ -L "$UNRESOLVED_FILE" ]; } && [ -e "$UNRESOLVED_FLAG" ]; then
     echo "✗ $UNRESOLVED_FLAG exists without its record, so this update will not run."
     echo "  An earlier update or rollback could not write $UNRESOLVED_FILE, or it"
-    echo "  was removed by hand. While the flag exists systemd does not start dtk."
+    echo "  was removed by hand. While the flag exists systemd does not start captua."
     echo "  Find out which version the code is on and whether the database matches"
-    echo "  it (that run's output, systemctl status dtk) before going on. When"
+    echo "  it (that run's output, systemctl status captua) before going on. When"
     echo "  they agree, remove the flag and run this again:"
     echo "      sudo rm $UNRESOLVED_FLAG"
     exit 1
@@ -1318,7 +1329,7 @@ if [ -n "$UNRESOLVED_KIND" ] && [ "$RESOLVE_FORWARD" -ne 1 ]; then
     sed 's/^/      /' "$UNRESOLVED_FILE" 2>/dev/null || echo "      (the record could not be read)"
     if [ ! -e "$UNRESOLVED_FLAG" ]; then
         echo "  ⚠ The unit was NOT kept stopped: there is no start flag"
-        echo "    ($UNRESOLVED_FLAG), so dtk may have run since, on a reboot or a"
+        echo "    ($UNRESOLVED_FLAG), so captua may have run since, on a reboot or a"
         echo "    restart, and may have taken writes that a rollback would discard."
     fi
     rec_mtime="$(stat -c %Y "$UNRESOLVED_FILE" 2>/dev/null || stat -f %m "$UNRESOLVED_FILE" 2>/dev/null || echo "")"
@@ -1327,15 +1338,15 @@ if [ -n "$UNRESOLVED_KIND" ] && [ "$RESOLVE_FORWARD" -ne 1 ]; then
         echo "  The record is $((rec_age / 3600))h $(((rec_age % 3600) / 60))m old."
         # From the second after the record: the failed version's own start
         # can share the second the record was written in.
-        if rec_starts="$(journalctl -u dtk --since "@$((rec_mtime + 1))" -o cat --no-pager 2>/dev/null)"; then
-            if printf '%s\n' "$rec_starts" | grep -q 'Started dtk[.]service'; then
-                echo "  ⚠ dtk HAS been started since it was written (journal): the unit may"
+        if rec_starts="$(journalctl -u captua --since "@$((rec_mtime + 1))" -o cat --no-pager 2>/dev/null)"; then
+            if printf '%s\n' "$rec_starts" | grep -q 'Started captua[.]service'; then
+                echo "  ⚠ captua HAS been started since it was written (journal): the unit may"
                 echo "    have run on code and data that do not agree. Check before choosing."
             else
-                echo "  dtk has not been started since it was written (journal)."
+                echo "  captua has not been started since it was written (journal)."
             fi
         else
-            echo "  Whether dtk has been started since could not be read from the journal."
+            echo "  Whether captua has been started since could not be read from the journal."
         fi
     fi
     echo ""
@@ -1434,10 +1445,10 @@ ROLLBACK_CMD="sudo $SCRIPT_DIR/rollback-update.sh"
 note_restored()    { RESTORED_LINES="${RESTORED_LINES}    • $1"$'\n'; }
 note_not_restored() { NOT_RESTORED_LINES="${NOT_RESTORED_LINES}    • $1"$'\n'; }
 
-# Test only (see the header): fail here when DTK_UPDATE_FAIL_AT names this point.
+# Test only (see the header): fail here when CAPTUA_UPDATE_FAIL_AT names this point.
 fail_point() {
     if [ "$FAIL_AT" = "$1" ]; then
-        echo "✗ DTK_UPDATE_FAIL_AT=$1: failing here on purpose (test only)."
+        echo "✗ CAPTUA_UPDATE_FAIL_AT=$1: failing here on purpose (test only)."
         exit 1
     fi
 }
@@ -1640,7 +1651,7 @@ restore_pixi() {
     echo "     still in pixi's cache. If this unit is offline, that is why. Until it"
     echo "     is reinstalled the backend may not start."
     echo ""
-    note_not_restored "pixi environment: reinstall for the restored lock FAILED (offline?). With internet: cd $PROJECT_ROOT/backend && sudo -u $DTK_USER $PIXI_BIN install --locked"
+    note_not_restored "pixi environment: reinstall for the restored lock FAILED (offline?). With internet: cd $PROJECT_ROOT/backend && sudo -u $CAPTUA_USER $PIXI_BIN install --locked"
     return 1
 }
 
@@ -1733,9 +1744,9 @@ print_restore_summary() {
 # contains the pattern.
 backend_fully_stopped() {
     local state pid
-    state="$(systemctl show dtk -p ActiveState --value 2>/dev/null)"
+    state="$(systemctl show captua -p ActiveState --value 2>/dev/null)"
     case "$state" in inactive|failed) ;; *) return 1 ;; esac
-    pid="$(systemctl show dtk -p MainPID --value 2>/dev/null)"
+    pid="$(systemctl show captua -p MainPID --value 2>/dev/null)"
     [ -z "$pid" ] || [ "$pid" = 0 ] || return 1
     ! pgrep -f '[u]vicorn app[.]main:app' >/dev/null 2>&1
 }
@@ -1749,13 +1760,13 @@ wait_backend_stopped() {
     return 1
 }
 
-# The drop-in that keeps dtk from starting while the flag exists. Written
+# The drop-in that keeps captua from starting while the flag exists. Written
 # idempotently, root's, with a daemon-reload only when it changed.
 ensure_unresolved_dropin() {
     local want
     want="$(printf '%s\n' \
         "# Written by scripts/update.sh. While $UNRESOLVED_FLAG exists an update" \
-        "# was left unresolved (see $UNRESOLVED_FILE) and dtk must not start." \
+        "# was left unresolved (see $UNRESOLVED_FILE) and captua must not start." \
         "[Unit]" \
         "ConditionPathExists=!$UNRESOLVED_FLAG")"
     if [ "$(cat "$UNRESOLVED_DROPIN" 2>/dev/null)" != "$want" ]; then
@@ -1772,13 +1783,13 @@ clear_unresolved_marker() {
 }
 
 # The update page (scripts/update-page), served on port 80 by
-# dtk-system-helper while update.sh has the stack down. This script owns
+# captua-system-helper while update.sh has the stack down. This script owns
 # it; nothing else starts it. mark_update_page writes the marker the helper
-# requires (root's, in /run) immediately before the deliberate stop of dtk,
+# requires (root's, in /run) immediately before the deliberate stop of captua,
 # so a crash of the backend before then, and systemd's restart of it, show
 # nothing. show_update_page asks for the page once the stack is down.
 # end_update_page stops it and removes the marker, immediately before every
-# start of dtk, so port 80 is free for nginx. show_update_page_if_unresolved
+# start of captua, so port 80 is free for nginx. show_update_page_if_unresolved
 # runs on exit: with the unresolved flag left, the page stays up (or comes
 # up) saying the update failed; otherwise a page this run wanted is stopped.
 #
@@ -1816,7 +1827,7 @@ show_update_page_if_unresolved() {
 # Record the unresolved state (see UNRESOLVED_FILE): root's alone, 0600 from
 # the start, written to a temporary name and renamed.
 # The record, the flag and the drop-in, in that order of importance: the
-# record is what update.sh refuses on, the flag what keeps dtk from starting.
+# record is what update.sh refuses on, the flag what keeps captua from starting.
 # Returns non-zero unless all three are in place, so a caller about to
 # migrate or DROP refuses to without the start guard. The record is written
 # even when the flag or the drop-in fails: it is what update.sh refuses on.
@@ -1825,11 +1836,11 @@ write_unresolved_marker() {
     head="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
     if ! ( mkdir -p "$UNRESOLVED_FLAG_DIR" && chmod 0700 "$UNRESOLVED_FLAG_DIR" \
             && ( umask 077; : > "$UNRESOLVED_FLAG" ) ) 2>/dev/null; then
-        echo "  ⚠ Could not create $UNRESOLVED_FLAG: dtk is NOT kept from starting."
+        echo "  ⚠ Could not create $UNRESOLVED_FLAG: captua is NOT kept from starting."
         guard_ok=0
     fi
     if ! ensure_unresolved_dropin 2>/dev/null; then
-        echo "  ⚠ Could not install $UNRESOLVED_DROPIN: dtk is NOT kept from starting."
+        echo "  ⚠ Could not install $UNRESOLVED_DROPIN: captua is NOT kept from starting."
         guard_ok=0
     fi
     if ( umask 077
@@ -1899,10 +1910,10 @@ report_started_failure() {
     echo ""
     echo "  State of the unit:"
     if [ "$1" = stopped ]; then
-        echo "    • dtk service: STOPPED, with no backend process left running"
+        echo "    • captua service: STOPPED, with no backend process left running"
     else
-        echo "    • dtk service: asked to stop, but the backend was still running after"
-        echo "      60s. Check: systemctl status dtk"
+        echo "    • captua service: asked to stop, but the backend was still running after"
+        echo "      60s. Check: systemctl status captua"
     fi
     echo "    • code: the new version, $CURRENT_SHA (not moved back: the previous"
     echo "      code cannot run over the migrated database)"
@@ -1939,7 +1950,7 @@ restore_after_stop() {
     fi
     if [ -n "$NEW_STARTED_AT" ]; then
         keep_rollback_copy
-        systemctl stop dtk 2>/dev/null || true
+        systemctl stop captua 2>/dev/null || true
         if wait_backend_stopped; then
             $COMPOSE down --remove-orphans >/dev/null 2>&1 || true
             report_started_failure stopped
@@ -1959,7 +1970,7 @@ restore_after_stop() {
     # --remove-orphans: containers from services dropped between releases must
     # go too, or they keep an endpoint on the project network and wedge the
     # restart (NEH-214).
-    systemctl stop dtk 2>/dev/null || true
+    systemctl stop captua 2>/dev/null || true
     $COMPOSE down --remove-orphans >/dev/null 2>&1 || true
 
     if ! restore_code; then
@@ -1990,7 +2001,7 @@ restore_after_stop() {
             echo "    The database was not changed by this update. To move the code"
             echo "    back by hand, then start the unit:"
             echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT checkout -B <branch> ${RESTORE_SHA:-<previous commit>}"
-            echo "      sudo systemctl start dtk"
+            echo "      sudo systemctl start captua"
         fi
         echo ""
         return 0
@@ -2041,14 +2052,14 @@ restore_after_stop() {
         print_restore_summary
         echo ""
         echo "  ✗ The previous version was NOT started: $UNRESOLVED_FLAG exists,"
-        echo "    and while it does systemd does not start dtk. ${UNRESOLVED_KIND:+(record: $UNRESOLVED_KIND)}"
+        echo "    and while it does systemd does not start captua. ${UNRESOLVED_KIND:+(record: $UNRESOLVED_KIND)}"
         echo "    Check $UNRESOLVED_FILE before removing it."
         echo ""
         return 0
     fi
     echo "→ Starting the previous version..."
     end_update_page
-    systemctl start dtk 2>/dev/null || true
+    systemctl start captua 2>/dev/null || true
     echo "  Waiting up to ${HEALTH_TIMEOUT}s for the backend to answer /health..."
     if wait_for_health "$HEALTH_TIMEOUT"; then
         print_restore_summary
@@ -2060,7 +2071,7 @@ restore_after_stop() {
         echo ""
         echo "  ✗ The previous version did NOT come back up: the backend did not"
         echo "    answer /health within ${HEALTH_TIMEOUT}s."
-        echo "    Check logs:  journalctl -u dtk -n 50"
+        echo "    Check logs:  journalctl -u captua -n 50"
         if [ "$MIGRATION_STARTED" -eq 1 ]; then
             echo "    This run's backup is $RESTORE_DUMP. To restore code and database again:"
             echo "      $ROLLBACK_CMD"
@@ -2109,7 +2120,7 @@ report_touched_abort() {
         rm -f "$(partial_name "$DUMP_FILE")"
     fi
     local svc_active=0
-    if systemctl is-active --quiet dtk 2>/dev/null; then
+    if systemctl is-active --quiet captua 2>/dev/null; then
         svc_active=1
     fi
     if [ "$DB_STARTED_BY_US" -eq 1 ] && [ "$svc_active" -eq 0 ]; then
@@ -2123,9 +2134,9 @@ report_touched_abort() {
     echo "✗ Update aborted AFTER container state had been touched."
     echo "  Actual state of this unit right now:"
     if [ "$svc_active" -eq 1 ]; then
-        echo "    • dtk service:  active"
+        echo "    • captua service:  active"
     else
-        echo "    • dtk service:  NOT active"
+        echo "    • captua service:  NOT active"
     fi
     echo "    • containers:"
     $COMPOSE ps --format '        {{.Service}}: {{.State}}' 2>/dev/null \
@@ -2138,7 +2149,7 @@ report_touched_abort() {
         echo "    • database:     NOT listening on 127.0.0.1:5432 ✗"
         echo ""
         echo "  The database is not serving. To recover, run:"
-        echo "    sudo $SCRIPT_DIR/stop.sh && sudo systemctl start dtk"
+        echo "    sudo $SCRIPT_DIR/stop.sh && sudo systemctl start captua"
     fi
     echo ""
 }
@@ -2243,12 +2254,12 @@ crossed_on_exit() {
     echo "  INSTALL OF THE CROSSED CHECKOUT FAILED (step: $step)"
     echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
     echo ""
-    systemctl stop dtk 2>/dev/null
+    systemctl stop captua 2>/dev/null
     if wait_backend_stopped; then
         $COMPOSE down --remove-orphans >/dev/null 2>&1
         svc_line="STOPPED, with no backend process left running"
     else
-        svc_line="asked to stop, but the backend was still running after 60s (systemctl status dtk)"
+        svc_line="asked to stop, but the backend was still running after 60s (systemctl status captua)"
     fi
     # The flag again, once: a failure is reported, not retried.
     if crossing_absent "$UNRESOLVED_FLAG"; then
@@ -2256,7 +2267,7 @@ crossed_on_exit() {
                 && state_write 600 "$UNRESOLVED_FLAG" "" ) 2>/dev/null && ensure_unresolved_dropin 2>/dev/null; then
             flag_line="set again ($UNRESOLVED_FLAG)"
         else
-            flag_line="⚠ Could not set the start flag $UNRESOLVED_FLAG again: dtk is NOT kept from starting on a reboot"
+            flag_line="⚠ Could not set the start flag $UNRESOLVED_FLAG again: captua is NOT kept from starting on a reboot"
         fi
     else
         flag_line="kept from starting by $UNRESOLVED_FLAG"
@@ -2264,7 +2275,7 @@ crossed_on_exit() {
     echo "  State of the unit:"
     echo "    • code: $CROSS_TARGET, the crossing's target, not moved (there is no"
     echo "      earlier commit in this layout to return to)"
-    echo "    • dtk service: $svc_line; $flag_line"
+    echo "    • captua service: $svc_line; $flag_line"
     echo "    • crossing record: $CROSS_RECORD, at step ${disk_step:-$step}"
     case "$step" in
         crossed|installing)
@@ -2356,21 +2367,21 @@ on_exit() {
             echo "  ⚠ The checkout is back on the previous version ($RESTORE_SHA), but"
             echo "    the service is not answering /health. It was not stopped by this"
             echo "    update; it may already have been down. Check:"
-            echo "      systemctl status dtk;  journalctl -u dtk -n 50"
+            echo "      systemctl status captua;  journalctl -u captua -n 50"
         fi
         echo ""
     fi
     end_trap "$rc"
 }
-# The kiosk's Chromium runs in the tty1 login session, which restarting dtk
+# The kiosk's Chromium runs in the tty1 login session, which restarting captua
 # does not reach, and keeps the address start-kiosk.sh gave it at launch.
 # Ending cage makes getty log in again and relaunch it from the start-kiosk.sh
 # now on disk: from 0.1.0 that opens http://localhost through nginx, since
-# the frontend container on :3000 has no /api. Only DTK_USER's cage: on a
+# the frontend container on :3000 has no /api. Only CAPTUA_USER's cage: on a
 # unit as shipped that is pi, the user the tty1 autologin runs the kiosk as
 # (install-kiosk-service.sh). A unit with no kiosk has no cage to end.
 relaunch_kiosk() {  # relaunch_kiosk <which address, for the message>
-    if pkill -u "$DTK_USER" -x cage 2>/dev/null; then
+    if pkill -u "$CAPTUA_USER" -x cage 2>/dev/null; then
         echo "→ Relaunched the kiosk on $1."
     fi
 }
@@ -2405,7 +2416,7 @@ resolve_forward() {
         return 1
     fi
     if ! backend_fully_stopped; then
-        echo "✗ dtk or a backend process is running. Stop it first: sudo systemctl stop dtk"
+        echo "✗ captua or a backend process is running. Stop it first: sudo systemctl stop captua"
         return 1
     fi
     heads="$(cd "$PROJECT_ROOT/backend" && run_as_user "$PIXI_BIN" run alembic heads 2>/dev/null \
@@ -2436,7 +2447,7 @@ resolve_forward() {
     fi
     clear_unresolved_marker
     if [ -e "$UNRESOLVED_FLAG" ]; then
-        echo "✗ $UNRESOLVED_FLAG could not be removed; dtk cannot start while it exists."
+        echo "✗ $UNRESOLVED_FLAG could not be removed; captua cannot start while it exists."
         return 1
     fi
     echo "  ✓ Recorded $want as the deployed version; $UNRESOLVED_FILE removed."
@@ -2452,7 +2463,7 @@ resolve_forward() {
     fi
     echo "→ Starting the service..."
     end_update_page
-    systemctl start dtk 2>/dev/null || true
+    systemctl start captua 2>/dev/null || true
     echo "  Waiting up to ${HEALTH_TIMEOUT}s for the backend to answer /health..."
     local healthy=0 img
     wait_for_health "$HEALTH_TIMEOUT" && healthy=1
@@ -2475,7 +2486,7 @@ resolve_forward() {
     fi
     echo "  ✗ The service did not answer /health within ${HEALTH_TIMEOUT}s. The code"
     echo "    and the database agree and are recorded as deployed, so update.sh"
-    echo "    can be run again once the cause is found: journalctl -u dtk -n 50"
+    echo "    can be run again once the cause is found: journalctl -u captua -n 50"
     return 1
 }
 if [ "$RESOLVE_FORWARD" -eq 1 ] && [ "$HANDOVER_IN" -ne 1 ]; then
@@ -2638,7 +2649,7 @@ if [ "$HANDOVER_IN" -eq 1 ]; then
 fi
 
 if [ -n "$FAIL_AT" ] && [ "$HANDOVER_IN" -ne 1 ]; then
-    echo "⚠ DTK_UPDATE_FAIL_AT=$FAIL_AT is set: this run will fail on purpose (test only)."
+    echo "⚠ CAPTUA_UPDATE_FAIL_AT=$FAIL_AT is set: this run will fail on purpose (test only)."
     echo ""
 fi
 
@@ -2850,7 +2861,7 @@ fi
 #
 #     Local modifications are COPIED ASIDE, never discarded unseen: every
 #     modified tracked file is saved under
-#     /var/lib/dtk/local-mods-<timestamp>/checkout/ with a patch that
+#     /var/lib/captua/local-mods-<timestamp>/checkout/ with a patch that
 #     reproduces the whole set. Untracked files are left where they are.
 #     On an appliance an unknown file may be the only copy of something, so
 #     this script never deletes one — a pull that an untracked file would
@@ -2870,7 +2881,7 @@ if [ "$DO_PULL" -eq 1 ] && [ "$HANDOVER_IN" -ne 1 ]; then
     if [ -z "$PULL_BRANCH" ]; then
         echo "✗ This repository is not on a branch, so there is nothing to pull into."
         echo "  A rollback on an older unit leaves it this way. To recover:"
-        echo "      sudo -u $DTK_USER git -C $PROJECT_ROOT checkout dev"
+        echo "      sudo -u $CAPTUA_USER git -C $PROJECT_ROOT checkout dev"
         echo "  then run this script again."
         exit 1
     fi
@@ -2878,7 +2889,7 @@ if [ "$DO_PULL" -eq 1 ] && [ "$HANDOVER_IN" -ne 1 ]; then
     if [ -z "$PULL_UPSTREAM" ]; then
         echo "✗ Branch '$PULL_BRANCH' is not tracking a remote branch, so there is"
         echo "  nothing to pull from. Set one, e.g.:"
-        echo "      sudo -u $DTK_USER git -C $PROJECT_ROOT branch --set-upstream-to=origin/$PULL_BRANCH"
+        echo "      sudo -u $CAPTUA_USER git -C $PROJECT_ROOT branch --set-upstream-to=origin/$PULL_BRANCH"
         echo "  or run with --no-pull to update to what is already checked out."
         exit 1
     fi
@@ -2912,7 +2923,7 @@ if [ "$DO_PULL" -eq 1 ] && [ "$HANDOVER_IN" -ne 1 ]; then
     LOCAL_DIRTY="$(run_as_repo_owner git -C "$PROJECT_ROOT" diff HEAD --name-only)"
 
     if [ -n "$LOCAL_DIRTY" ]; then
-        MODS_DIR="/var/lib/dtk/local-mods-$(date +%Y%m%d-%H%M%S)"
+        MODS_DIR="/var/lib/captua/local-mods-$(date +%Y%m%d-%H%M%S)"
         echo ""
         echo "  ⚠ This unit has locally modified files. Saving them to:"
         echo "      $MODS_DIR"
@@ -3082,7 +3093,7 @@ if {
     echo "  Pre-update state recorded: $STATE_FILE"
 else
     echo "  ⚠ Could not write the pre-update state file ($STATE_FILE) —"
-    echo "    check free space on /var/lib/dtk. Continuing; the file is"
+    echo "    check free space on /var/lib/captua. Continuing; the file is"
     echo "    informational only."
     rm -f "$STATE_FILE"
 fi
@@ -3285,7 +3296,7 @@ fail_point pixi
 # ---------------------------------------------------------------------------
 # 4d. Unit name, first half: what renaming digitool to captua needs, installed
 #     while the unit still serves (avahi-utils from apt, the digitool.local
-#     alias service, its NetworkManager hook, and the dtk.service drop-in that
+#     alias service, its NetworkManager hook, and the captua.service drop-in that
 #     finishes an interrupted rename). Renames nothing; the switch is in 6b.
 #     apt is tried under --no-pull too: the 0.1.0 install runs --no-pull on
 #     units that are online. Only --offline skips it, and a unit without
@@ -3318,7 +3329,7 @@ echo "→ Configuring Wi-Fi permissions..."
 echo ""
 
 # ---------------------------------------------------------------------------
-# 4f. Privileged helper: /usr/local/bin/dtk-system-helper and its sudoers
+# 4f. Privileged helper: /usr/local/bin/captua-system-helper and its sudoers
 #     entry. setup.sh installs them once, at first provisioning, so a unit
 #     already in the field receives a helper with new verbs from update.sh.
 #     Without it such a unit keeps the helper it was installed with: pairing
@@ -3461,8 +3472,8 @@ echo ""
 echo "→ Stopping service to apply migrations..."
 SERVICE_STOPPED=1
 mark_update_page
-systemctl stop dtk 2>/dev/null || true
-# systemd runs ExecStop (stop.sh) only for an ACTIVE unit. If dtk was already
+systemctl stop captua 2>/dev/null || true
+# systemd runs ExecStop (stop.sh) only for an ACTIVE unit. If captua was already
 # failed or inactive, the containers can still be up under their
 # restart: unless-stopped policy — so tear down explicitly here.
 # --remove-orphans also clears containers whose service no longer exists in
@@ -3476,8 +3487,8 @@ assert_stack_gone
 # to be confirmed (unit inactive or failed, no main PID, no uvicorn) before
 # any backup or migration; otherwise abort here, with the database untouched.
 if ! wait_backend_stopped; then
-    echo "✗ The backend did not stop: dtk is still active, or a"
-    echo "  'uvicorn app.main:app' process survives (systemctl status dtk; pgrep -af uvicorn)."
+    echo "✗ The backend did not stop: captua is still active, or a"
+    echo "  'uvicorn app.main:app' process survives (systemctl status captua; pgrep -af uvicorn)."
     echo "  Aborting before the backup and the migration; the database is untouched."
     exit 1   # EXIT trap: no migration ran, so it restores code and image and starts the previous version
 fi
@@ -3626,7 +3637,7 @@ fi
 echo "→ Starting service..."
 NEW_STARTED_AT="$(date +%s)"
 end_update_page
-systemctl start dtk
+systemctl start captua
 fail_point started
 echo "  Waiting up to ${HEALTH_TIMEOUT}s for the backend to answer /health..."
 if wait_for_health "$HEALTH_TIMEOUT"; then
@@ -3725,5 +3736,5 @@ fi
 echo ""
 echo "  Frontend: http://localhost (nginx), or http://$(hostname 2>/dev/null || echo captua).local from the network"
 echo "  Backend:  http://localhost:8000/health"
-echo "  Logs:     journalctl -u dtk -f"
+echo "  Logs:     journalctl -u captua -f"
 echo ""

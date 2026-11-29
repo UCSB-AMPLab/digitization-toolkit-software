@@ -36,9 +36,6 @@ export type StringMessageKey = {
 
 export const DEFAULT_LOCALE: Locale = 'es';
 export const LOCALE_COOKIE = 'captua_locale';
-// Written by releases before 0.1.0; read as a fallback so that a language
-// chosen then still applies, and never written.
-export const LEGACY_LOCALE_COOKIE = 'dtk_locale';
 
 const catalogs: Record<Locale, Messages> = { es, en };
 
@@ -46,15 +43,13 @@ export function isLocale(value: unknown): value is Locale {
 	return value === 'es' || value === 'en';
 }
 
-/** Language from the cookies: the current name first, then the old one; null with neither. */
+/** Language from the cookie; null without one that names a language. */
 export function cookieLocale(get: (name: string) => string | undefined): Locale | null {
 	const current = get(LOCALE_COOKIE);
-	if (isLocale(current)) return current;
-	const legacy = get(LEGACY_LOCALE_COOKIE);
-	return isLocale(legacy) ? legacy : null;
+	return isLocale(current) ? current : null;
 }
 
-/** Language from the cookies, or DEFAULT_LOCALE with neither. */
+/** Language from the cookie, or DEFAULT_LOCALE without one. */
 export function localeFromCookies(get: (name: string) => string | undefined): Locale {
 	return cookieLocale(get) ?? DEFAULT_LOCALE;
 }
@@ -88,15 +83,9 @@ export const roleLabel = derived(m, ($m) => (role: string | null | undefined): s
 	return labels[role] ?? role;
 });
 
-/**
- * Cookie strings for a language. The old name is written too, with the same
- * value and attributes, so that a rollback to a build that reads only
- * `dtk_locale` shows the language last chosen.
- */
+/** Cookie strings for a language. */
 export function localeCookies(next: Locale): string[] {
-	return [LOCALE_COOKIE, LEGACY_LOCALE_COOKIE].map(
-		(name) => `${name}=${next}; path=/; max-age=31536000; samesite=lax`
-	);
+	return [`${LOCALE_COOKIE}=${next}; path=/; max-age=31536000; samesite=lax`];
 }
 
 /**

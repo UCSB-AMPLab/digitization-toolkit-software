@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tests for scripts/update.sh and scripts/rollback-update.sh in the merged
 # layout, where frontend/ and backend/ are folders of one repository: the
-# install that follows a crossing (the record /etc/dtk/crossing, from step
+# install that follows a crossing (the record /etc/captua/crossing, from step
 # crossed through the install's phases installing, migrating, starting and
 # checkpointed), the refusals before and after it, an ordinary update with
 # no record, and the binding of each dump to its restore commit.
@@ -14,7 +14,7 @@
 # the remote). For a crossed case the checkout root is at C, a checkout at O
 # stands at <root>.pre-merge, the unresolved-deployment flag and its drop-in
 # are set, and the record names both directories by identity. The script
-# under test is committed into that fixture with /var/lib/dtk, /etc/dtk and
+# under test is committed into that fixture with /var/lib/captua, /etc/captua and
 # /etc/systemd/system pointed at the case's state directory (the same
 # substitution update-restore.test.sh makes), and its inode generations
 # read from the fake reader (CROSS_GEN_READER=fake: generation 1 for every
@@ -98,7 +98,7 @@ printf '#!/bin/sh\n[ "$1" = -D ] && shift\nmkdir -p "$(dirname "$2")" && cp "$1"
 cat > "$FAKEBIN/systemctl" <<'EOF'
 #!/bin/bash
 echo "systemctl $*" >> "$CASE_DIR/log"
-[ ! -e "$DTK_TEST_STATE/dtk-update-page.wanted" ] || echo "page-marker present" >> "$CASE_DIR/log"
+[ ! -e "$CAPTUA_TEST_STATE/captua-update-page.wanted" ] || echo "page-marker present" >> "$CASE_DIR/log"
 S="$CASE_DIR/sys"
 case "$1" in
     is-active) [ -f "$S/active" ] ;;
@@ -121,15 +121,15 @@ case "$1" in
         rm -f "$S/active"; exit 0 ;;
     start)
         # The drop-in's ConditionPathExists=!<flag>: systemd skips the start.
-        if [ -f "$DTK_TEST_STATE/systemd/dtk.service.d/unresolved.conf" ] \
-           && [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then
+        if [ -f "$CAPTUA_TEST_STATE/systemd/captua.service.d/unresolved.conf" ] \
+           && [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then
             echo "condition failed: start skipped" >> "$CASE_DIR/log"
             exit 0
         fi
-        echo "$(date +%s) Started dtk.service - Digitization Toolkit." >> "$CASE_DIR/journal"
+        echo "$(date +%s) Started captua.service - Digitization Toolkit." >> "$CASE_DIR/journal"
         cat "$PROJECT_ROOT/VERSION" >> "$S/started"
         touch "$S/active" "$CASE_DIR/docker/db_running"
-        cp "$CASE_DIR/docker/tag_dtk-frontend_latest" "$CASE_DIR/docker/frontend_container"
+        cp "$CASE_DIR/docker/tag_captua-frontend_latest" "$CASE_DIR/docker/frontend_container"
         exit 0 ;;
     *) exit 0 ;;
 esac
@@ -140,12 +140,12 @@ cat > "$FAKEBIN/curl" <<'EOF'
 echo "curl $*" >> "$CASE_DIR/log"
 # FAKE_KILL_ON_HEALTH: a power cut while update.sh waits for C's /health.
 if [ -n "${FAKE_KILL_ON_HEALTH:-}" ] && grep -qx C "$CASE_DIR/sys/started" 2>/dev/null; then
-    kill -KILL "$(head -n 1 "$DTK_TEST_STATE/dtk-update.lock")"; exit 7
+    kill -KILL "$(head -n 1 "$CAPTUA_TEST_STATE/captua-update.lock")"; exit 7
 fi
 S="$CASE_DIR/sys"
 [ -f "$S/active" ] || exit 7
 last="$(tail -n 1 "$S/started" 2>/dev/null)"
-UPD="$(head -n 1 "$DTK_TEST_STATE/dtk-update.lock" 2>/dev/null)"
+UPD="$(head -n 1 "$CAPTUA_TEST_STATE/captua-update.lock" 2>/dev/null)"
 # Hooks on the new version's first health check (C, the crossing's target):
 #   FAKE_TERM_ON_HEALTH    SIGTERM to update.sh
 #   FAKE_BLOCK_FLAG        a directory at the flag's temporary name, so the
@@ -154,8 +154,8 @@ UPD="$(head -n 1 "$DTK_TEST_STATE/dtk-update.lock" 2>/dev/null)"
 #                          checkpointed phase cannot be written
 if [ "$last" = C ] && [ ! -f "$CASE_DIR/health_hooked" ]; then
     touch "$CASE_DIR/health_hooked"
-    [ -z "${FAKE_BLOCK_FLAG:-}" ] || mkdir -p "$DTK_TEST_STATE/etc-dtk/unresolved-deployment.tmp"
-    [ -z "${FAKE_BLOCK_RECORD:-}" ] || mkdir -p "$DTK_TEST_STATE/etc-dtk/crossing.tmp"
+    [ -z "${FAKE_BLOCK_FLAG:-}" ] || mkdir -p "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment.tmp"
+    [ -z "${FAKE_BLOCK_RECORD:-}" ] || mkdir -p "$CAPTUA_TEST_STATE/etc-captua/crossing.tmp"
     [ -z "${FAKE_TERM_ON_HEALTH:-}" ] || { kill -TERM "$UPD"; exit 7; }
 fi
 case " ${FAKE_HEALTHY_VERSIONS:-A B} " in
@@ -178,9 +178,9 @@ case "$1" in
         echo "$lock" > "$CASE_DIR/pixi_env"
         # FAKE_DAMAGE_RECORD_ON_INSTALL: the crossing record loses its target
         # line while the install runs; the damaged record is kept aside.
-        if [ -n "${FAKE_DAMAGE_RECORD_ON_INSTALL:-}" ] && [ -f "$DTK_TEST_STATE/etc-dtk/crossing" ]; then
-            grep -v '^target ' "$DTK_TEST_STATE/etc-dtk/crossing" > "$CASE_DIR/damaged"
-            cat "$CASE_DIR/damaged" > "$DTK_TEST_STATE/etc-dtk/crossing"
+        if [ -n "${FAKE_DAMAGE_RECORD_ON_INSTALL:-}" ] && [ -f "$CAPTUA_TEST_STATE/etc-captua/crossing" ]; then
+            grep -v '^target ' "$CAPTUA_TEST_STATE/etc-captua/crossing" > "$CASE_DIR/damaged"
+            cat "$CASE_DIR/damaged" > "$CAPTUA_TEST_STATE/etc-captua/crossing"
         fi
         if [ -n "${FAKE_DIRTY_ON_PIXI_INSTALL:-}" ] && [ ! -f "$CASE_DIR/dirtied" ]; then
             echo "hand edit" >> "$PROJECT_ROOT/README"; touch "$CASE_DIR/dirtied"
@@ -191,14 +191,14 @@ case "$1" in
         fi
         if [ "$2" = db-upgrade ]; then
             # The crossing record as the migration starts, for the suite.
-            cp "$DTK_TEST_STATE/etc-dtk/crossing" "$CASE_DIR/record_at_migrate" 2>/dev/null
+            cp "$CAPTUA_TEST_STATE/etc-captua/crossing" "$CASE_DIR/record_at_migrate" 2>/dev/null
             [ -z "${FAKE_KILL_ON_MIGRATE:-}" ] || { kill-update KILL "$PPID"; sleep 1; }
             echo migrated > "$CASE_DIR/db_state"
             [ -z "${FAKE_HUP_ON_MIGRATE:-}" ] || kill-update HUP "$PPID"
             if [ -n "${FAKE_BLOCK_GUARD_ON_MIGRATE:-}" ]; then
                 # A file where the drop-in's directory goes: from here the
                 # start guard cannot be installed.
-                rm -rf "$DTK_TEST_STATE/systemd/dtk.service.d"; : > "$DTK_TEST_STATE/systemd/dtk.service.d"
+                rm -rf "$CAPTUA_TEST_STATE/systemd/captua.service.d"; : > "$CAPTUA_TEST_STATE/systemd/captua.service.d"
             fi
             if [ -n "${FAKE_DIRTY_ON_MIGRATE:-}" ]; then
                 echo "hand edit" >> "$PROJECT_ROOT/README"
@@ -234,12 +234,12 @@ if [ "$1" = compose ]; then
             # FAKE_TERM_ON_CONFIG: a signal while step 0a asks for the
             # frontend image's name, before anything is written.
             if [ -n "${FAKE_TERM_ON_CONFIG:-}" ] && [ ! -f "$CASE_DIR/termed" ]; then
-                touch "$CASE_DIR/termed"; kill -TERM "$(head -n 1 "$DTK_TEST_STATE/dtk-update.lock")"; sleep 1
+                touch "$CASE_DIR/termed"; kill -TERM "$(head -n 1 "$CAPTUA_TEST_STATE/captua-update.lock")"; sleep 1
             fi
             if [ "${1:-}" = "--images" ]; then
-                [ -n "${FAKE_NO_CONFIG_IMAGES:-}" ] || echo "dtk-frontend"
+                [ -n "${FAKE_NO_CONFIG_IMAGES:-}" ] || echo "captua-frontend"
             else
-                [ -n "${FAKE_NO_PROJECT_NAME:-}" ] || echo "name: dtk"
+                [ -n "${FAKE_NO_PROJECT_NAME:-}" ] || echo "name: captua"
             fi ;;
         ps)
             case "$*" in
@@ -253,17 +253,17 @@ if [ "$1" = compose ]; then
                     # FAKE_FRONTEND_PS_FAIL_AT_CHECKPOINT=<mark>: the same,
                     # only while the crossing record is at checkpointed.
                     if [ -n "${FAKE_FRONTEND_PS_FAIL_AT_CHECKPOINT:-}" ] && [ ! -e "$FAKE_FRONTEND_PS_FAIL_AT_CHECKPOINT" ] \
-                            && grep -qx 'step checkpointed' "$DTK_TEST_STATE/etc-dtk/crossing" 2>/dev/null; then
+                            && grep -qx 'step checkpointed' "$CAPTUA_TEST_STATE/etc-captua/crossing" 2>/dev/null; then
                         touch "$FAKE_FRONTEND_PS_FAIL_AT_CHECKPOINT"; echo "compose: error" >&2; exit 1
                     fi
                     [ -f "$D/frontend_container" ] && echo cid-frontend ;;
             esac
             exit 0 ;;
         build)
-            [ -z "${FAKE_TERM_ON_BUILD:-}" ] || { kill -TERM "$(head -n 1 "$DTK_TEST_STATE/dtk-update.lock")"; sleep 1; }
+            [ -z "${FAKE_TERM_ON_BUILD:-}" ] || { kill -TERM "$(head -n 1 "$CAPTUA_TEST_STATE/captua-update.lock")"; sleep 1; }
             [ -z "${FAKE_BUILD_FAIL:-}" ] || { echo "npm ERR! network" >&2; exit 1; }
             # FAKE_BUILD_IMG: the image id this build produces (NEW_IMG).
-            echo "${FAKE_BUILD_IMG:-$NEW_IMG}" > "$D/tag_dtk-frontend_latest"; touch "$D/known_${FAKE_BUILD_IMG:-$NEW_IMG}" ;;
+            echo "${FAKE_BUILD_IMG:-$NEW_IMG}" > "$D/tag_captua-frontend_latest"; touch "$D/known_${FAKE_BUILD_IMG:-$NEW_IMG}" ;;
         up) touch "$D/db_running" ;;
         down) rm -f "$D/db_running" "$D/frontend_container" ;;
         stop) rm -f "$D/db_running" ;;
@@ -281,7 +281,7 @@ if [ "$1" = compose ]; then
                     cat "$CASE_DIR/db_rows" 2>/dev/null
                     # The tables the stem guard reads, in pg_dump's order. Rows
                     # may name @STATE@ for the case's state directory.
-                    rows() { [ -z "$1" ] || printf '%b\n' "$1" | sed "s#@STATE@#$DTK_TEST_STATE#g"; }
+                    rows() { [ -z "$1" ] || printf '%b\n' "$1" | sed "s#@STATE@#$CAPTUA_TEST_STATE#g"; }
                     printf 'COPY public.collections (id, name, description, filename_stem, created_at) FROM stdin;\n'
                     rows "${FAKE_DUMP_COLLECTIONS:-}"
                     printf '\\.\n'
@@ -346,27 +346,27 @@ if [ "$1" = compose ]; then
 fi
 case "$1" in
     tag)
-        if [ -n "${FAKE_RETAG_FAIL:-}" ] && [ "$3" = dtk-frontend ]; then exit 1; fi
+        if [ -n "${FAKE_RETAG_FAIL:-}" ] && [ "$3" = captua-frontend ]; then exit 1; fi
         id="$(resolve "$2")"; [ -n "$id" ] || exit 1
         echo "$id" > "$D/$(norm "$3")" ;;
     image)
         case "$2" in
             inspect) id="$(resolve "${!#}")"; [ -n "$id" ] && echo "$id" || exit 1 ;;
-            ls) for f in "$D"/tag_dtk-frontend_*; do [ -e "$f" ] && echo "${f##*/tag_dtk-frontend_}"; done ;;
+            ls) for f in "$D"/tag_captua-frontend_*; do [ -e "$f" ] && echo "${f##*/tag_captua-frontend_}"; done ;;
             rm) rm -f "$D/$(norm "$3")" ;;
         esac ;;
     container)
         # FAKE_TERM_AFTER_CHECKPOINT=<sha>: once last-deployed-SHA names it,
         # SIGTERM the running update.sh (its pid is in the update lock file).
         if [ -n "${FAKE_TERM_AFTER_CHECKPOINT:-}" ] \
-                && [ "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA" 2>/dev/null)" = "$FAKE_TERM_AFTER_CHECKPOINT" ] \
+                && [ "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA" 2>/dev/null)" = "$FAKE_TERM_AFTER_CHECKPOINT" ] \
                 && [ ! -f "$CASE_DIR/termed" ]; then
             touch "$CASE_DIR/termed"
-            kill -TERM "$(head -n 1 "$DTK_TEST_STATE/dtk-update.lock")"
+            kill -TERM "$(head -n 1 "$CAPTUA_TEST_STATE/captua-update.lock")"
         fi
         [ -f "$D/frontend_container" ] || exit 1
         case "$*" in
-            *Config.Image*) [ -z "${FAKE_NO_CONTAINER_NAME:-}" ] || exit 1; echo "dtk-frontend" ;;
+            *Config.Image*) [ -z "${FAKE_NO_CONTAINER_NAME:-}" ] || exit 1; echo "captua-frontend" ;;
             *) cat "$D/frontend_container" ;;
         esac ;;
     ps) exit 0 ;;
@@ -426,7 +426,7 @@ REAL_SED="$(command -v sed)"; export REAL_SED
 cat > "$FAKEBIN/sed" <<'EOF2'
 #!/bin/bash
 if [ -n "${FAKE_SED_FAIL_ON_RECORD:-}" ]; then
-    case " $* " in *"/d"*"etc-dtk/crossing"*) echo "sed: read error" >&2; exit 4 ;; esac
+    case " $* " in *"/d"*"etc-captua/crossing"*) echo "sed: read error" >&2; exit 4 ;; esac
 fi
 exec "$REAL_SED" "$@"
 EOF2
@@ -447,11 +447,11 @@ export FAKE_HEALTHY_VERSIONS="O C D"
 UP="$WORK/up"
 mkdir -p "$UP/super/scripts" "$UP/super/backend" "$UP/super/frontend"
 git init -q "$UP/super"
-TESTPATHS='s#/var/lib/dtk#$DTK_TEST_STATE#g; s#/etc/dtk#$DTK_TEST_STATE/etc-dtk#g; s#/etc/systemd/system#$DTK_TEST_STATE/systemd#g; s#/run/dtk-update.lock#$DTK_TEST_STATE/dtk-update.lock#g; s#/run/dtk-update-page.wanted#$DTK_TEST_STATE/dtk-update-page.wanted#g'
-TESTPATHS="$TESTPATHS; s#/usr/local/bin/dtk-system-helper#$FAKEBIN/dtk-system-helper#g"
+TESTPATHS='s#/var/lib/captua#$CAPTUA_TEST_STATE#g; s#/etc/captua#$CAPTUA_TEST_STATE/etc-captua#g; s#/etc/systemd/system#$CAPTUA_TEST_STATE/systemd#g; s#/run/captua-update.lock#$CAPTUA_TEST_STATE/captua-update.lock#g; s#/run/captua-update-page.wanted#$CAPTUA_TEST_STATE/captua-update-page.wanted#g'
+TESTPATHS="$TESTPATHS; s#/usr/local/bin/captua-system-helper#$FAKEBIN/captua-system-helper#g"
 TESTPATHS="$TESTPATHS; s#^CROSS_GEN_READER=\"ioctl\"#CROSS_GEN_READER=\"fake\"#"
-printf '#!/bin/sh\necho "helper $*" >> "$CASE_DIR/log"\nexit 0\n' > "$FAKEBIN/dtk-system-helper"
-chmod +x "$FAKEBIN/dtk-system-helper"
+printf '#!/bin/sh\necho "helper $*" >> "$CASE_DIR/log"\nexit 0\n' > "$FAKEBIN/captua-system-helper"
+chmod +x "$FAKEBIN/captua-system-helper"
 sed "$TESTPATHS" "$SCRIPTS/update.sh" > "$UP/super/scripts/update.sh"
 sed "$TESTPATHS" "$SCRIPTS/rollback-update.sh" > "$UP/super/scripts/rollback-update.sh"
 cp "$SCRIPTS/captua-env.sh" "$UP/super/scripts/captua-env.sh"
@@ -481,9 +481,9 @@ if [ "$(git -C "$TEMPLATE" rev-parse HEAD)" != "$SHA_C" ] || [ "$(git -C "$PRE_T
 fi
 
 id_of() { python3 -c 'import os, sys; print("test-uuid:%d:1" % os.lstat(sys.argv[1]).st_ino)' "$1"; }
-REC_REL="etc-dtk/crossing"
-FLAG_REL="etc-dtk/unresolved-deployment"
-DROPIN_REL="systemd/dtk.service.d/unresolved.conf"
+REC_REL="etc-captua/crossing"
+FLAG_REL="etc-captua/unresolved-deployment"
+DROPIN_REL="systemd/captua.service.d/unresolved.conf"
 
 # write_record <step>: the record a crossing leaves, at <step>, written by
 # the bridge's own crossing_record (bridge-crossing-record.sh, copied
@@ -498,7 +498,7 @@ write_record() {
     (
         # shellcheck source=bridge-crossing-record.sh
         . "$HERE/bridge-crossing-record.sh"
-        CROSS_RECORD="$DTK_TEST_STATE/$REC_REL"
+        CROSS_RECORD="$CAPTUA_TEST_STATE/$REC_REL"
         CROSS_ROOT="$root"
         CROSS_ROOT_ID="${REC_ROOTID:-$(id_of "$PROJECT_ROOT.pre-merge")}"
         CROSS_NEW="$root.new"
@@ -511,10 +511,10 @@ write_record() {
         crossing_record "$1"
     ) || { echo "fixture: the bridge's crossing_record failed"; exit 1; }
     if [ -n "${REC_HEADER:-}" ]; then
-        python3 -c 'import sys; p, h = sys.argv[1:]; t = open(p).read().split("\n", 1); open(p, "w").write(h + "\n" + t[1])' "$DTK_TEST_STATE/$REC_REL" "$REC_HEADER"
+        python3 -c 'import sys; p, h = sys.argv[1:]; t = open(p).read().split("\n", 1); open(p, "w").write(h + "\n" + t[1])' "$CAPTUA_TEST_STATE/$REC_REL" "$REC_HEADER"
     fi
     if [ -n "${REC_DUMP:-}" ]; then
-        printf '\ndump %s\n' "$REC_DUMP" >> "$DTK_TEST_STATE/$REC_REL"
+        printf '\ndump %s\n' "$REC_DUMP" >> "$CAPTUA_TEST_STATE/$REC_REL"
     fi
 }
 
@@ -527,31 +527,31 @@ setup_unit() {
     CASE_DIR="$WORK/cases/$(echo "$CASE" | tr ' /' '__')"
     mkdir -p "$CASE_DIR/sys" "$CASE_DIR/docker"
     export CASE_DIR
-    PROJECT_ROOT="$CASE_DIR/dtk"
+    PROJECT_ROOT="$CASE_DIR/captua"
     export PROJECT_ROOT
     cp -R "$TEMPLATE" "$PROJECT_ROOT"
     echo "CAPTUA_UNIT=bench" > "$PROJECT_ROOT/.env"
-    export DTK_TEST_STATE="$CASE_DIR/state"
-    mkdir -p "$DTK_TEST_STATE/backups"
+    export CAPTUA_TEST_STATE="$CASE_DIR/state"
+    mkdir -p "$CAPTUA_TEST_STATE/backups"
     touch "$CASE_DIR/docker/known_$OLD_IMG"
-    echo "$OLD_IMG" > "$CASE_DIR/docker/tag_dtk-frontend_latest"
+    echo "$OLD_IMG" > "$CASE_DIR/docker/tag_captua-frontend_latest"
     echo "schema-O" > "$CASE_DIR/db_state"
     if [ "$2" = crossed ]; then
         cp -R "$PRE_TEMPLATE" "$PROJECT_ROOT.pre-merge"
-        echo "$SHA_O" > "$DTK_TEST_STATE/backups/last-deployed-SHA"
-        echo "$SHA_O" > "$DTK_TEST_STATE/backups/pre-update-SHA"
+        echo "$SHA_O" > "$CAPTUA_TEST_STATE/backups/last-deployed-SHA"
+        echo "$SHA_O" > "$CAPTUA_TEST_STATE/backups/pre-update-SHA"
         # The bridge release's last update left its dump.
-        { echo "-- dump taken by the bridge release"; seq 1 300; } | gzip > "$DTK_TEST_STATE/backups/pre-update-20260101-000000.sql.gz"
+        { echo "-- dump taken by the bridge release"; seq 1 300; } | gzip > "$CAPTUA_TEST_STATE/backups/pre-update-20260101-000000.sql.gz"
         echo "O" > "$CASE_DIR/sys/started"
         echo "lock-O" > "$CASE_DIR/pixi_env"
-        mkdir -p "$DTK_TEST_STATE/etc-dtk" "$(dirname "$DTK_TEST_STATE/$DROPIN_REL")"
-        chmod 0700 "$DTK_TEST_STATE/etc-dtk"
-        : > "$DTK_TEST_STATE/$FLAG_REL"
-        printf '[Unit]\nConditionPathExists=!%s\n' "$DTK_TEST_STATE/$FLAG_REL" > "$DTK_TEST_STATE/$DROPIN_REL"
+        mkdir -p "$CAPTUA_TEST_STATE/etc-captua" "$(dirname "$CAPTUA_TEST_STATE/$DROPIN_REL")"
+        chmod 0700 "$CAPTUA_TEST_STATE/etc-captua"
+        : > "$CAPTUA_TEST_STATE/$FLAG_REL"
+        printf '[Unit]\nConditionPathExists=!%s\n' "$CAPTUA_TEST_STATE/$FLAG_REL" > "$CAPTUA_TEST_STATE/$DROPIN_REL"
         write_record crossed
     else
-        echo "$SHA_C" > "$DTK_TEST_STATE/backups/last-deployed-SHA"
-        printf 'sha: %s\nimage: %s\n' "$SHA_C" "$OLD_IMG" > "$DTK_TEST_STATE/backups/last-deployed-frontend"
+        echo "$SHA_C" > "$CAPTUA_TEST_STATE/backups/last-deployed-SHA"
+        printf 'sha: %s\nimage: %s\n' "$SHA_C" "$OLD_IMG" > "$CAPTUA_TEST_STATE/backups/last-deployed-frontend"
         touch "$CASE_DIR/sys/active" "$CASE_DIR/docker/db_running"
         echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
         echo "C" > "$CASE_DIR/sys/started"
@@ -562,17 +562,17 @@ setup_unit() {
 # run_update [args...]: run update.sh in the current case's unit; leaves OUT
 # and RC.
 run_update() {
-    OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" DTK_UPDATE_HEALTH_TIMEOUT=0 DTK_TEST_DURABLE_LOG="$CASE_DIR/log" \
+    OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" CAPTUA_UPDATE_HEALTH_TIMEOUT=0 CAPTUA_TEST_DURABLE_LOG="$CASE_DIR/log" \
         bash "$PROJECT_ROOT/scripts/update.sh" "$@" 2>&1 </dev/null)"
     RC=$?
     echo "$OUT" >> "$CASE_DIR/out"
 }
 snapshot() {
-    { cat "$DTK_TEST_STATE/$REC_REL" 2>&1
-      ls -la "$DTK_TEST_STATE/etc-dtk" "$DTK_TEST_STATE/backups" 2>&1 | awk '{print $1, $NF}'
+    { cat "$CAPTUA_TEST_STATE/$REC_REL" 2>&1
+      ls -la "$CAPTUA_TEST_STATE/etc-captua" "$CAPTUA_TEST_STATE/backups" 2>&1 | awk '{print $1, $NF}'
       git -C "$PROJECT_ROOT" rev-parse HEAD 2>&1
       git --git-dir="$PROJECT_ROOT.pre-merge/.git" rev-parse HEAD 2>&1
-      cat "$CASE_DIR/db_state" "$CASE_DIR/pixi_env" "$CASE_DIR/docker/tag_dtk-frontend_latest" 2>&1
+      cat "$CASE_DIR/db_state" "$CASE_DIR/pixi_env" "$CASE_DIR/docker/tag_captua-frontend_latest" 2>&1
     } > "$CASE_DIR/$1"
 }
 
@@ -584,11 +584,11 @@ unlogged(){ if grep -qF -- "$1" "$CASE_DIR/log" 2>/dev/null; then fail "ran: $1"
 head_is() { eq "$(git -C "$PROJECT_ROOT" rev-parse HEAD)" "$1" "checkout is on $2"; }
 db_is()   { eq "$(cat "$CASE_DIR/db_state")" "$1" "database is $1"; }
 started() { eq "$(tr '\n' ' ' < "$CASE_DIR/sys/started")" "$1" "versions started: $1"; }
-active()  { if [ -f "$CASE_DIR/sys/active" ]; then ok "dtk is active"; else fail "dtk is not active"; fi; }
-inactive(){ if [ -f "$CASE_DIR/sys/active" ]; then fail "dtk is active"; else ok "dtk is not active"; fi; }
-exists()  { if [ -e "$DTK_TEST_STATE/$1" ] || [ -e "$1" ]; then ok "$2 exists"; else fail "$2 is missing"; fi; }
-absent()  { if [ -e "$DTK_TEST_STATE/$1" ] || [ -e "$1" ]; then fail "$2 exists"; else ok "$2 is gone"; fi; }
-rec_step(){ sed -n 's/^step //p' "$DTK_TEST_STATE/$REC_REL" 2>/dev/null; }
+active()  { if [ -f "$CASE_DIR/sys/active" ]; then ok "captua is active"; else fail "captua is not active"; fi; }
+inactive(){ if [ -f "$CASE_DIR/sys/active" ]; then fail "captua is active"; else ok "captua is not active"; fi; }
+exists()  { if [ -e "$CAPTUA_TEST_STATE/$1" ] || [ -e "$1" ]; then ok "$2 exists"; else fail "$2 is missing"; fi; }
+absent()  { if [ -e "$CAPTUA_TEST_STATE/$1" ] || [ -e "$1" ]; then fail "$2 exists"; else ok "$2 is gone"; fi; }
+rec_step(){ sed -n 's/^step //p' "$CAPTUA_TEST_STATE/$REC_REL" 2>/dev/null; }
 # line_of <text>: the first log line holding it; last_of: the last.
 line_of() { grep -n -F -- "$1" "$CASE_DIR/log" | head -n 1 | cut -d: -f1; }
 last_of() { grep -n -F -- "$1" "$CASE_DIR/log" | tail -n 1 | cut -d: -f1; }
@@ -600,22 +600,22 @@ after_last() {  # after_last <a> <b>: the last a is before the first b
     local a b; a="$(last_of "$1")"; b="$(line_of "$2")"
     if [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; then ok "last '$1' before '$2'"; else fail "last '$1' (line ${a:-none}) not before '$2' (line ${b:-none})"; fi
 }
-newest_dump() { ls -1t "$DTK_TEST_STATE/backups"/pre-update-*.sql.gz 2>/dev/null | head -n 1; }
+newest_dump() { ls -1t "$CAPTUA_TEST_STATE/backups"/pre-update-*.sql.gz 2>/dev/null | head -n 1; }
 # run_rollback [args...]: rollback-update.sh in the current case's unit.
 run_rollback() {
-    OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" DTK_UPDATE_HEALTH_TIMEOUT=0 DTK_TEST_DURABLE_LOG="$CASE_DIR/log" \
+    OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" CAPTUA_UPDATE_HEALTH_TIMEOUT=0 CAPTUA_TEST_DURABLE_LOG="$CASE_DIR/log" \
         bash "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "$@" 2>&1 </dev/null)"
     RC=$?
     echo "$OUT" >> "$CASE_DIR/out"
 }
-bk() { printf '%s' "$DTK_TEST_STATE/$1"; }
+bk() { printf '%s' "$CAPTUA_TEST_STATE/$1"; }
 unchanged() {
     snapshot after
     if cmp -s "$CASE_DIR/before" "$CASE_DIR/after"; then ok "nothing changed"; else fail "state changed (diff $CASE_DIR/before $CASE_DIR/after)"; fi
     for c in "systemctl stop" "systemctl start" "docker" "pixi"; do unlogged "$c"; done
 }
-rec_dump() { sed -n 's/^dump //p' "$DTK_TEST_STATE/$REC_REL" 2>/dev/null; }
-crossed_dump() { ls -1t "$DTK_TEST_STATE/backups"/pre-update-*.for-crossed-merge.sql.gz 2>/dev/null | head -n 1; }
+rec_dump() { sed -n 's/^dump //p' "$CAPTUA_TEST_STATE/$REC_REL" 2>/dev/null; }
+crossed_dump() { ls -1t "$CAPTUA_TEST_STATE/backups"/pre-update-*.for-crossed-merge.sql.gz 2>/dev/null | head -n 1; }
 # stopped_guarded <phase>: after a failed crossed install, the record is at
 # <phase>, the flag is set, the code was not moved, the service is stopped,
 # and the output names <root>.pre-merge.
@@ -628,11 +628,11 @@ stopped_guarded() {
     absent "backups/unresolved-deployment" "an unresolved-deployment record"
     has "$(cd "$PROJECT_ROOT" && pwd -P).pre-merge"
 }
-# kept_running: the last stop of dtk came before its last start.
+# kept_running: the last stop of captua came before its last start.
 kept_running() {
     local st sp
-    st="$(last_of "systemctl start dtk")"; sp="$(last_of "systemctl stop dtk")"
-    if [ -n "$st" ] && { [ -z "$sp" ] || [ "$sp" -lt "$st" ]; }; then ok "dtk was not stopped after its start"; else fail "dtk stopped (line ${sp:-none}) after its start (line ${st:-none})"; fi
+    st="$(last_of "systemctl start captua")"; sp="$(last_of "systemctl stop captua")"
+    if [ -n "$st" ] && { [ -z "$sp" ] || [ "$sp" -lt "$st" ]; }; then ok "captua was not stopped after its start"; else fail "captua stopped (line ${sp:-none}) after its start (line ${st:-none})"; fi
 }
 D_IMG="sha256:$(printf 'c%.0s' $(seq 1 64))"
 # frontend_completed_then_rollback: after a run that finished a crossed
@@ -641,20 +641,20 @@ D_IMG="sha256:$(printf 'c%.0s' $(seq 1 64))"
 # default rollback, put that image back with C.
 frontend_completed_then_rollback() {
     local base="$CASE"
-    eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-frontend" 2>/dev/null | tr '\n' ' ')" "sha: $SHA_C image: $NEW_IMG " "last-deployed-frontend names C and its image"
+    eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-frontend" 2>/dev/null | tr '\n' ' ')" "sha: $SHA_C image: $NEW_IMG " "last-deployed-frontend names C and its image"
     CASE="$base: an ordinary update to D"
     : > "$CASE_DIR/log"
     FAKE_BUILD_IMG="$D_IMG" run_update --yes
     eq "$RC" 0 "exit status"
     head_is "$SHA_D" D
-    eq "$(cat "$CASE_DIR/docker/tag_dtk-frontend_latest")" "$D_IMG" "D's image serves"
+    eq "$(cat "$CASE_DIR/docker/tag_captua-frontend_latest")" "$D_IMG" "D's image serves"
     CASE="$base: then the default rollback"
     : > "$CASE_DIR/log"
     run_rollback
     eq "$RC" 0 "exit status"
     head_is "$SHA_C" C
     has "Frontend image put back"
-    eq "$(cat "$CASE_DIR/docker/tag_dtk-frontend_latest")" "$NEW_IMG" "C's image is put back"
+    eq "$(cat "$CASE_DIR/docker/tag_captua-frontend_latest")" "$NEW_IMG" "C's image is put back"
 }
 # next_run_installs: the next run, with the fault gone, installs from the
 # start, with a new verified dump.
@@ -669,7 +669,7 @@ next_run_installs() {
     active
     absent "$REC_REL" "the crossing record"
     absent "$FLAG_REL" "the start flag"
-    eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_C" "last-deployed-SHA is C"
+    eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_C" "last-deployed-SHA is C"
     if [ "$(cat "$CASE_DIR/dumps")" -gt "$dumps_before" ]; then ok "new dumps were taken"; else fail "no new dump was taken"; fi
     logged "pixi run db-upgrade"
 }
@@ -701,7 +701,7 @@ rollback_refused_crossing() {
     { echo "-- an external dump"; seq 1 300; } | gzip > "$CASE_DIR/external.sql.gz"
     for how in newest external no-sha; do
         CASE="$base: rollback-update.sh ($how)"
-        [ "$how" != no-sha ] || rm -f "$DTK_TEST_STATE/backups/pre-update-SHA"
+        [ "$how" != no-sha ] || rm -f "$CAPTUA_TEST_STATE/backups/pre-update-SHA"
         : > "$CASE_DIR/log"
         snapshot before
         was_active=0; [ -f "$CASE_DIR/sys/active" ] && was_active=1
@@ -728,13 +728,13 @@ run_update --yes
 eq "$RC" 0 "exit status"
 head_is "$SHA_D" D
 started "C D "
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_D" "last-deployed-SHA is D"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_D" "last-deployed-SHA is D"
 has "Update complete!"
 hasnt "crossing"
 has "Handing over to the new version's update.sh"
-eq "$(cat "$DTK_TEST_STATE/backups/pre-update-SHA")" "$SHA_C" "pre-update-SHA is C"
-eq "$(ls "$DTK_TEST_STATE/backups" | grep -c "^pre-update-[0-9]\{8\}-[0-9]\{6\}\(-stopped\)\{0,1\}\.for-$SHA_C\.sql\.gz\$")" 1 "the kept dump is bound to C by its name"
-eq "$(ls "$DTK_TEST_STATE/backups"/pre-update-*.sql.gz | wc -l | tr -d ' ')" 1 "only the stopped-backend dump is kept"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/pre-update-SHA")" "$SHA_C" "pre-update-SHA is C"
+eq "$(ls "$CAPTUA_TEST_STATE/backups" | grep -c "^pre-update-[0-9]\{8\}-[0-9]\{6\}\(-stopped\)\{0,1\}\.for-$SHA_C\.sql\.gz\$")" 1 "the kept dump is bound to C by its name"
+eq "$(ls "$CAPTUA_TEST_STATE/backups"/pre-update-*.sql.gz | wc -l | tr -d ' ')" 1 "only the stopped-backend dump is kept"
 before "durable publish $(newest_dump)" "pixi run db-upgrade"
 
 setup_unit "no record: ordinary update, migration fails" ordinary
@@ -789,10 +789,10 @@ for st in crossed installing; do
     crossed_refused "pre-merge is a symlink" 'mv "$PROJECT_ROOT.pre-merge" "$CASE_DIR/aside"; ln -s "$CASE_DIR/aside" "$PROJECT_ROOT.pre-merge"' "pre-merge is not the previous checkout" "$st"
     crossed_refused "pre-merge HEAD differs" "REC_OLD=\$SHA_D write_record $st" "pre-merge is not at the previous commit" "$st"
     crossed_refused "a .new exists" 'mkdir "$PROJECT_ROOT.new"' ".new exists" "$st"
-    crossed_refused "flag missing" 'rm -f "$DTK_TEST_STATE/$FLAG_REL"' "the start flag" "$st"
+    crossed_refused "flag missing" 'rm -f "$CAPTUA_TEST_STATE/$FLAG_REL"' "the start flag" "$st"
 done
 crossed_refused "an unresolved record present" \
-    'printf "kind: restore-failed\ndump-to-restore: /x/pre-update-1.sql.gz\nrollback-command: sudo rollback-update.sh\n" > "$DTK_TEST_STATE/backups/unresolved-deployment"' \
+    'printf "kind: restore-failed\ndump-to-restore: /x/pre-update-1.sql.gz\nrollback-command: sudo rollback-update.sh\n" > "$CAPTUA_TEST_STATE/backups/unresolved-deployment"' \
     "/x/pre-update-1.sql.gz"
 
 setup_unit "crossed, --resolve-forward" crossed
@@ -812,15 +812,15 @@ active
 logged "pixi install --locked lock=lock-C"
 logged "pixi run db-upgrade"
 db_is migrated
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_C" "last-deployed-SHA is C"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_C" "last-deployed-SHA is C"
 absent "$FLAG_REL" "the start flag"
 exists "$DROPIN_REL" "the drop-in (kept, as the ordinary paths keep it)"
 absent "$REC_REL" "the crossing record"
 absent "backups/unresolved-deployment" "the unresolved-deployment record"
 unlogged "durable write $(bk backups/unresolved-deployment)"
-eq "$(cat "$DTK_TEST_STATE/backups/pre-update-SHA" 2>&1)" crossed-merge "pre-update-SHA is the sentinel crossed-merge"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/pre-update-SHA" 2>&1)" crossed-merge "pre-update-SHA is the sentinel crossed-merge"
 eq "$(git --git-dir="$PROJECT_ROOT.pre-merge/.git" rev-parse HEAD)" "$SHA_O" ".pre-merge is still O"
-eq "$(ls "$DTK_TEST_STATE/backups"/pre-update-*.for-crossed-merge.sql.gz 2>/dev/null | wc -l | tr -d ' ')" 1 "this run's dump, bound to crossed-merge"
+eq "$(ls "$CAPTUA_TEST_STATE/backups"/pre-update-*.for-crossed-merge.sql.gz 2>/dev/null | wc -l | tr -d ' ')" 1 "this run's dump, bound to crossed-merge"
 exists "backups/pre-update-20260101-000000.sql.gz" "the bridge's dump"
 unlogged "git fetch"
 has "Update complete!"
@@ -831,17 +831,17 @@ has "The previous checkout, before the merge, is kept at:"
 has "a problem with this version is fixed with a later update"
 # A crossed install does not pull, so it does not hand over (NEH-337).
 hasnt "Handing over"
-# The phases and barriers, in order (DTK_TEST_DURABLE_LOG).
+# The phases and barriers, in order (CAPTUA_TEST_DURABLE_LOG).
 before "durable write $(bk backups/pre-update-SHA)" "phase installing"
 before "phase installing" "build frontend"
 before "durable publish $(crossed_dump)" "phase migrating"
 before "phase migrating" "pixi run db-upgrade"
 before "pixi run db-upgrade" "phase starting"
-before "phase starting" "durable remove $(bk etc-dtk/unresolved-deployment)"
-before "durable remove $(bk etc-dtk/unresolved-deployment)" "systemctl start dtk"
-before "systemctl start dtk" "durable write $(bk backups/last-deployed-SHA)"
+before "phase starting" "durable remove $(bk etc-captua/unresolved-deployment)"
+before "durable remove $(bk etc-captua/unresolved-deployment)" "systemctl start captua"
+before "systemctl start captua" "durable write $(bk backups/last-deployed-SHA)"
 before "durable write $(bk backups/last-deployed-SHA)" "phase checkpointed"
-before "phase checkpointed" "durable remove $(bk etc-dtk/crossing)"
+before "phase checkpointed" "durable remove $(bk etc-captua/crossing)"
 # The record named the verified dump and the target when the migration ran.
 CASE="crossed install: the record at migrating"
 grep -q "^phase migrating dump $(crossed_dump)\$" "$CASE_DIR/log" && ok "migrating named the dump $(crossed_dump)" || fail "migrating did not name the dump (log in $CASE_DIR/log)"
@@ -870,7 +870,7 @@ CASE="crossed install, then an ordinary update"
 run_update --yes
 eq "$RC" 0 "exit status"
 head_is "$SHA_D" D
-eq "$(cat "$DTK_TEST_STATE/backups/pre-update-SHA" 2>&1)" "$SHA_C" "pre-update-SHA names C"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/pre-update-SHA" 2>&1)" "$SHA_C" "pre-update-SHA names C"
 CASE="crossed install, then an ordinary update, then rollback-update.sh"
 : > "$CASE_DIR/log"; rm -f "$CASE_DIR/restored.sql"
 run_rollback
@@ -881,14 +881,14 @@ active
 
 # ── Phase crossed: a failure and a signal before installing is written ──────
 setup_unit "crossed: the installing phase cannot be written" crossed
-mkdir -p "$DTK_TEST_STATE/etc-dtk/crossing.tmp"
+mkdir -p "$CAPTUA_TEST_STATE/etc-captua/crossing.tmp"
 run_update --yes
 eq "$RC" 1 "exit status"
 stopped_guarded crossed
 unlogged "build frontend"
 unlogged "pg_dump"
 db_is schema-O
-rmdir "$DTK_TEST_STATE/etc-dtk/crossing.tmp"
+rmdir "$CAPTUA_TEST_STATE/etc-captua/crossing.tmp"
 next_run_installs
 
 setup_unit "crossed: a signal before the install begins" crossed
@@ -938,7 +938,7 @@ for what in fails hup kill; do
     exists "$FLAG_REL" "the start flag"
     inactive
     unlogged "psql DROP"
-    unlogged "systemctl start dtk"
+    unlogged "systemctl start captua"
     started "O "
     absent "backups/unresolved-deployment" "an unresolved-deployment record"
     [ "$what" = kill ] || has "The next run refuses"
@@ -957,9 +957,9 @@ for what in unhealthy term; do
     stopped_guarded starting
     db_is migrated
     unlogged "psql DROP"
-    eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_O" "last-deployed-SHA still names O"
-    st="$(last_of "systemctl start dtk")"; sp="$(last_of "systemctl stop dtk")"
-    if [ -n "$st" ] && [ -n "$sp" ] && [ "$st" -lt "$sp" ]; then ok "dtk was stopped after its start"; else fail "dtk was not stopped (line ${sp:-none}) after its start (line ${st:-none})"; fi
+    eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_O" "last-deployed-SHA still names O"
+    st="$(last_of "systemctl start captua")"; sp="$(last_of "systemctl stop captua")"
+    if [ -n "$st" ] && [ -n "$sp" ] && [ "$st" -lt "$sp" ]; then ok "captua was stopped after its start"; else fail "captua was not stopped (line ${sp:-none}) after its start (line ${st:-none})"; fi
     has "The next run refuses"
     next_run_refuses starting
     rollback_refused_crossing
@@ -970,7 +970,7 @@ eq "$RC" 1 "exit status"
 eq "$(rec_step)" starting "the record is at starting"
 inactive
 has "Could not set the start flag"
-eq "$(grep -c "durable write $(bk etc-dtk/unresolved-deployment)" "$CASE_DIR/log")" 0 "the flag write was not retried into success"
+eq "$(grep -c "durable write $(bk etc-captua/unresolved-deployment)" "$CASE_DIR/log")" 0 "the flag write was not retried into success"
 setup_unit "starting: a power cut while waiting for /health" crossed
 FAKE_KILL_ON_HEALTH=1 run_update --yes
 eq "$RC" 137 "exit status"
@@ -985,13 +985,13 @@ setup_unit "starting: the checkpointed phase cannot be written" crossed
 FAKE_BLOCK_RECORD=1 run_update --yes
 eq "$RC" 1 "exit status"
 stopped_guarded starting
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_C" "last-deployed-SHA names C"
-rmdir "$DTK_TEST_STATE/etc-dtk/crossing.tmp"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_C" "last-deployed-SHA names C"
+rmdir "$CAPTUA_TEST_STATE/etc-captua/crossing.tmp"
 next_run_refuses starting
 
 # ── Phase checkpointed: never stopped; the next run finishes ────────────────
 setup_unit "checkpointed: the frontend record cannot be written" crossed
-mkdir -p "$DTK_TEST_STATE/backups/last-deployed-frontend.tmp"
+mkdir -p "$CAPTUA_TEST_STATE/backups/last-deployed-frontend.tmp"
 run_update --yes
 eq "$RC" 1 "exit status"
 eq "$(rec_step)" checkpointed "the record is at checkpointed"
@@ -1000,7 +1000,7 @@ kept_running
 absent "$FLAG_REL" "the start flag"
 has "left running"
 hasnt "Update complete!"
-rmdir "$DTK_TEST_STATE/backups/last-deployed-frontend.tmp"
+rmdir "$CAPTUA_TEST_STATE/backups/last-deployed-frontend.tmp"
 CASE="$CASE: next run"
 : > "$CASE_DIR/log"
 run_update --yes
@@ -1009,20 +1009,20 @@ absent "$REC_REL" "the crossing record"
 unlogged "pixi"
 unlogged "systemctl stop"
 active
-before "durable write $(bk backups/last-deployed-frontend)" "durable remove $(bk etc-dtk/crossing)"
+before "durable write $(bk backups/last-deployed-frontend)" "durable remove $(bk etc-captua/crossing)"
 frontend_completed_then_rollback
 
 # The signal arrives right after the durable checkpointed write, before the
-# next shell statement (DTK_UPDATE_KILL_AT=term:checkpointed, sent by the
+# next shell statement (CAPTUA_UPDATE_KILL_AT=term:checkpointed, sent by the
 # phase writer itself).
 setup_unit "checkpointed: TERM right after the durable write" crossed
-DTK_UPDATE_KILL_AT=term:checkpointed run_update --yes
+CAPTUA_UPDATE_KILL_AT=term:checkpointed run_update --yes
 eq "$RC" 143 "exit status"
 eq "$(rec_step)" checkpointed "the record is at checkpointed"
 active
 kept_running
 absent "$FLAG_REL" "the start flag"
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_C" "last-deployed-SHA names C"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_C" "last-deployed-SHA names C"
 has "left running"
 cp -R "$CASE_DIR" "$WORK/after-checkpoint"
 CASE="$CASE: next run"
@@ -1034,7 +1034,7 @@ absent "$REC_REL" "the crossing record"
 unlogged "pixi"
 unlogged "systemctl stop"
 active
-before "durable write $(bk backups/last-deployed-frontend)" "durable remove $(bk etc-dtk/crossing)"
+before "durable write $(bk backups/last-deployed-frontend)" "durable remove $(bk etc-captua/crossing)"
 frontend_completed_then_rollback
 
 after_checkpoint_refused() {  # after_checkpoint_refused <name> <key>
@@ -1042,15 +1042,15 @@ after_checkpoint_refused() {  # after_checkpoint_refused <name> <key>
     rm -rf "$WORK/cases/after-checkpoint-$2"
     CASE_DIR="$WORK/cases/after-checkpoint-$2"; cp -R "$WORK/after-checkpoint" "$CASE_DIR"
     export CASE_DIR
-    PROJECT_ROOT="$CASE_DIR/dtk"; export PROJECT_ROOT
-    export DTK_TEST_STATE="$CASE_DIR/state"
+    PROJECT_ROOT="$CASE_DIR/captua"; export PROJECT_ROOT
+    export CAPTUA_TEST_STATE="$CASE_DIR/state"
     REC_DUMP="$(rec_dump)" write_record checkpointed
     : > "$CASE_DIR/log"
     case "$2" in
-        other-commit) echo "$SHA_O" > "$DTK_TEST_STATE/backups/last-deployed-SHA" ;;
+        other-commit) echo "$SHA_O" > "$CAPTUA_TEST_STATE/backups/last-deployed-SHA" ;;
         unhealthy)    rm -f "$CASE_DIR/sys/active" ;;
-        flag)         : > "$DTK_TEST_STATE/$FLAG_REL" ;;
-        sentinel)     echo "$SHA_O" > "$DTK_TEST_STATE/backups/pre-update-SHA" ;;
+        flag)         : > "$CAPTUA_TEST_STATE/$FLAG_REL" ;;
+        sentinel)     echo "$SHA_O" > "$CAPTUA_TEST_STATE/backups/pre-update-SHA" ;;
     esac
     snapshot before
     run_update --yes
@@ -1076,20 +1076,20 @@ for n in 1 2; do
     FAKE_DUMP_WRITE_THEN_FAIL_AT=$n run_update --yes
     eq "$RC" 1 "exit status"
     unlogged "pixi run db-upgrade"
-    for f in "$DTK_TEST_STATE/backups"/pre-update-*.sql.gz; do
+    for f in "$CAPTUA_TEST_STATE/backups"/pre-update-*.sql.gz; do
         [ -e "$f" ] || continue
         if gunzip -c "$f" | grep -q "^-- dump $n "; then fail "the failed dump is selectable: $f"; else ok "$(basename "$f") is not the failed dump"; fi
     done
 done
 setup_unit "a stale partial dump" ordinary
-STALE="$DTK_TEST_STATE/backups/pre-update-20260101-000001.sql.gz.partial"
+STALE="$CAPTUA_TEST_STATE/backups/pre-update-20260101-000001.sql.gz.partial"
 echo "half a dump" > "$STALE"
 run_update --yes
 eq "$RC" 0 "exit status"
 absent "$STALE" "the stale partial dump"
 before "durable remove $STALE" "pg_dump"
 setup_unit "a stale partial dump that cannot be removed" ordinary
-STALE="$DTK_TEST_STATE/backups/pre-update-20260101-000001.sql.gz.partial"
+STALE="$CAPTUA_TEST_STATE/backups/pre-update-20260101-000001.sql.gz.partial"
 mkdir -p "$STALE"; : > "$STALE/inside"
 run_update --yes
 eq "$RC" 1 "exit status"
@@ -1103,7 +1103,7 @@ setup_unit "rollback, a partial dump" ordinary
 run_update --yes
 eq "$RC" 0 "exit status of the update"
 { echo "-- a partial dump"; seq 1 300; } | gzip > "$CASE_DIR/elsewhere.sql.gz.partial"
-STALE="$DTK_TEST_STATE/backups/pre-update-20260101-000001.sql.gz.partial"
+STALE="$CAPTUA_TEST_STATE/backups/pre-update-20260101-000001.sql.gz.partial"
 { echo "-- a stale partial dump"; seq 1 300; } | gzip > "$STALE"
 for named in "$CASE_DIR/elsewhere.sql.gz.partial" "$STALE"; do
     CASE="rollback, a partial dump named $(basename "$named")"
@@ -1140,12 +1140,12 @@ run_update --yes
 eq "$RC" 0 "exit status of C to D"
 C_DUMP="$(newest_dump)"
 add_commit_e
-chmod 0444 "$DTK_TEST_STATE/backups/pre-update-SHA"
+chmod 0444 "$CAPTUA_TEST_STATE/backups/pre-update-SHA"
 CASE="$CASE: toward E"
 run_update --yes
 eq "$RC" 1 "exit status toward E"
-eq "$(cat "$DTK_TEST_STATE/backups/pre-update-SHA")" "$SHA_C" "pre-update-SHA still names C"
-eq "$(ls "$DTK_TEST_STATE/backups"/pre-update-*.for-"$SHA_D".sql.gz 2>/dev/null | wc -l | tr -d ' ')" 1 "D's trial dump was published, bound to D"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/pre-update-SHA")" "$SHA_C" "pre-update-SHA still names C"
+eq "$(ls "$CAPTUA_TEST_STATE/backups"/pre-update-*.for-"$SHA_D".sql.gz 2>/dev/null | wc -l | tr -d ' ')" 1 "D's trial dump was published, bound to D"
 head_is "$SHA_D" D
 CASE="binding: the default rollback"
 : > "$CASE_DIR/log"; rm -f "$CASE_DIR/restored.sql"
@@ -1159,14 +1159,14 @@ has "$(basename "$C_DUMP")"
 # with pre-update-SHA beside it. The default keeps today's selection among
 # old dumps and ignores the dump bound to another commit.
 setup_unit "binding: an old release's pair, then a new dump" ordinary
-echo "$SHA_O" > "$DTK_TEST_STATE/backups/pre-update-SHA"
-OLD_DUMP="$DTK_TEST_STATE/backups/pre-update-20260101-000000.sql.gz"
+echo "$SHA_O" > "$CAPTUA_TEST_STATE/backups/pre-update-SHA"
+OLD_DUMP="$CAPTUA_TEST_STATE/backups/pre-update-20260101-000000.sql.gz"
 { echo "-- dump taken by the old release"; seq 1 300; } | gzip > "$OLD_DUMP"; chmod 0600 "$OLD_DUMP"
 touch -t 202601010000 "$OLD_DUMP"
-chmod 0444 "$DTK_TEST_STATE/backups/pre-update-SHA"
+chmod 0444 "$CAPTUA_TEST_STATE/backups/pre-update-SHA"
 run_update --yes
 eq "$RC" 1 "exit status toward D"
-eq "$(ls "$DTK_TEST_STATE/backups"/pre-update-*.for-"$SHA_C".sql.gz 2>/dev/null | wc -l | tr -d ' ')" 1 "C's trial dump was published, bound to C"
+eq "$(ls "$CAPTUA_TEST_STATE/backups"/pre-update-*.for-"$SHA_C".sql.gz 2>/dev/null | wc -l | tr -d ' ')" 1 "C's trial dump was published, bound to C"
 CASE="$CASE: the default rollback"
 : > "$CASE_DIR/log"; rm -f "$CASE_DIR/restored.sql"
 run_rollback
@@ -1177,7 +1177,7 @@ eq "$(head -n 1 "$CASE_DIR/restored.sql" 2>/dev/null)" "-- dump taken by the old
 # Without pre-update-SHA, bound dumps are not selected by default.
 setup_unit "binding: no pre-update-SHA" ordinary
 run_update --yes
-rm -f "$DTK_TEST_STATE/backups/pre-update-SHA"
+rm -f "$CAPTUA_TEST_STATE/backups/pre-update-SHA"
 CASE="$CASE: the default rollback"
 : > "$CASE_DIR/log"
 snapshot before
@@ -1190,7 +1190,7 @@ unlogged "psql"
 setup_unit "binding: a named dump bound to another commit" ordinary
 run_update --yes
 BOUND="$(newest_dump)"
-OTHER="$DTK_TEST_STATE/backups/pre-update-20260102-000000.for-$SHA_O.sql.gz"
+OTHER="$CAPTUA_TEST_STATE/backups/pre-update-20260102-000000.for-$SHA_O.sql.gz"
 cp "$BOUND" "$OTHER"; touch -t 202601020000 "$OTHER"
 CASE="$CASE: rollback"
 : > "$CASE_DIR/log"
@@ -1201,7 +1201,7 @@ has "was taken for $SHA_O"
 # A malformed binding is ignored by the default selection.
 setup_unit "binding: a malformed binding" ordinary
 run_update --yes
-BAD="$DTK_TEST_STATE/backups/pre-update-20991231-000000.for-nonsense.sql.gz"
+BAD="$CAPTUA_TEST_STATE/backups/pre-update-20991231-000000.for-nonsense.sql.gz"
 cp "$(newest_dump)" "$BAD"; touch -t 209912310000 "$BAD"
 CASE="$CASE: the default rollback"
 : > "$CASE_DIR/log"
@@ -1215,14 +1215,14 @@ hasnt "for-nonsense"
 # kept. The run then stops after the service stop, before the stopped dump.
 setup_unit "pruning keeps the dump bound to pre-update-SHA" ordinary
 for i in 1 2 3 4 5 6; do
-    f="$DTK_TEST_STATE/backups/pre-update-2099010${i}-000000.for-$SHA_O.sql.gz"
+    f="$CAPTUA_TEST_STATE/backups/pre-update-2099010${i}-000000.for-$SHA_O.sql.gz"
     { echo "-- a later dump $i"; seq 1 300; } | gzip > "$f"; chmod 0600 "$f"; touch -t "2099010${i}0000" "$f"
 done
-DTK_UPDATE_FAIL_AT=stopped run_update --yes
+CAPTUA_UPDATE_FAIL_AT=stopped run_update --yes
 eq "$RC" 1 "exit status"
-eq "$(cat "$DTK_TEST_STATE/backups/pre-update-SHA")" "$SHA_C" "pre-update-SHA names C"
-eq "$(ls "$DTK_TEST_STATE/backups"/pre-update-*.for-"$SHA_C".sql.gz 2>/dev/null | wc -l | tr -d ' ')" 1 "the dump bound to C is kept"
-eq "$(ls "$DTK_TEST_STATE/backups"/pre-update-*.sql.gz | wc -l | tr -d ' ')" 6 "five newest kept, and the bound one"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/pre-update-SHA")" "$SHA_C" "pre-update-SHA names C"
+eq "$(ls "$CAPTUA_TEST_STATE/backups"/pre-update-*.for-"$SHA_C".sql.gz 2>/dev/null | wc -l | tr -d ' ')" 1 "the dump bound to C is kept"
+eq "$(ls "$CAPTUA_TEST_STATE/backups"/pre-update-*.sql.gz | wc -l | tr -d ' ')" 6 "five newest kept, and the bound one"
 
 # ── Round 2, rule 1: the record is rewritten only from validated fields ────
 # A sed that reads the record fails: whatever the run does, it never leaves
@@ -1237,15 +1237,15 @@ if [ -f "$CASE_DIR/record_at_migrate" ]; then
     eq "$(sed -n 's/^rootid //p' "$CASE_DIR/record_at_migrate")" "$(id_of "$PROJECT_ROOT.pre-merge")" "the record the migration ran under has its identities"
 else
     ok "no migration ran"
-    eq "$(head -n 1 "$DTK_TEST_STATE/$REC_REL")" "captua-crossing 6" "the record keeps its header"
-    eq "$(sed -n 's/^target //p' "$DTK_TEST_STATE/$REC_REL")" "$SHA_C" "the record keeps its target"
+    eq "$(head -n 1 "$CAPTUA_TEST_STATE/$REC_REL")" "captua-crossing 6" "the record keeps its header"
+    eq "$(sed -n 's/^target //p' "$CAPTUA_TEST_STATE/$REC_REL")" "$SHA_C" "the record keeps its target"
 fi
 # The record loses its target while the install runs: the migrating write
 # refuses, writes nothing, and the migration does not run.
 setup_unit "rewrite: the record damaged during the install" crossed
 FAKE_DAMAGE_RECORD_ON_INSTALL=1 run_update --yes
 eq "$RC" 1 "exit status"
-if cmp -s "$CASE_DIR/damaged" "$DTK_TEST_STATE/$REC_REL"; then ok "the record was not rewritten"; else fail "the record was rewritten (diff $CASE_DIR/damaged $DTK_TEST_STATE/$REC_REL)"; fi
+if cmp -s "$CASE_DIR/damaged" "$CAPTUA_TEST_STATE/$REC_REL"; then ok "the record was not rewritten"; else fail "the record was rewritten (diff $CASE_DIR/damaged $CAPTUA_TEST_STATE/$REC_REL)"; fi
 unlogged "pixi run db-upgrade"
 unlogged "phase migrating"
 db_is schema-O
@@ -1254,15 +1254,15 @@ inactive
 
 # ── Round 2, rule 2: a checkpoint counts only when it is durable ───────────
 # The checkpointed write renames the record and then fails its directory
-# fsync (DTK_TEST_FSYNC_FAIL), and so does the trap's state_sync: the run is
+# fsync (CAPTUA_TEST_FSYNC_FAIL), and so does the trap's state_sync: the run is
 # treated as starting.
 setup_unit "checkpoint: the write and the sync fail" crossed
-DTK_TEST_FSYNC_FAIL="step checkpointed" run_update --yes
+CAPTUA_TEST_FSYNC_FAIL="step checkpointed" run_update --yes
 eq "$RC" 1 "exit status"
 inactive
 exists "$FLAG_REL" "the start flag"
-st="$(last_of "systemctl start dtk")"; sp="$(last_of "systemctl stop dtk")"
-if [ -n "$st" ] && [ -n "$sp" ] && [ "$st" -lt "$sp" ]; then ok "dtk was stopped after its start"; else fail "dtk was not stopped after its start"; fi
+st="$(last_of "systemctl start captua")"; sp="$(last_of "systemctl stop captua")"
+if [ -n "$st" ] && [ -n "$sp" ] && [ "$st" -lt "$sp" ]; then ok "captua was stopped after its start"; else fail "captua was not stopped after its start"; fi
 hasnt "It is left running"
 CASE="$CASE: next run"
 : > "$CASE_DIR/log"
@@ -1273,24 +1273,24 @@ unchanged
 # The write fails once, and the trap's state_sync succeeds: past the
 # checkpoint, the version left running.
 setup_unit "checkpoint: the write fails, the sync succeeds" crossed
-DTK_TEST_FSYNC_FAIL="step checkpointed" DTK_TEST_FSYNC_FAIL_MARK="$CASE_DIR/fsync-failed" run_update --yes
+CAPTUA_TEST_FSYNC_FAIL="step checkpointed" CAPTUA_TEST_FSYNC_FAIL_MARK="$CASE_DIR/fsync-failed" run_update --yes
 eq "$RC" 1 "exit status"
 if [ -f "$CASE_DIR/fsync-failed" ]; then ok "the checkpointed write's fsync failed"; else fail "the fsync did not fail"; fi
 eq "$(rec_step)" checkpointed "the record is at checkpointed"
 active
 kept_running
 has "left running"
-logged "durable sync $(bk etc-dtk/crossing)"
+logged "durable sync $(bk etc-captua/crossing)"
 # A later run reading checkpointed syncs first, and refuses when it cannot.
 CASE="checkpoint: a later run cannot sync the record"
 rm -rf "$WORK/cases/checkpoint-nosync"
 CASE_DIR="$WORK/cases/checkpoint-nosync"; cp -R "$WORK/after-checkpoint" "$CASE_DIR"; export CASE_DIR
-PROJECT_ROOT="$CASE_DIR/dtk"; export PROJECT_ROOT
-export DTK_TEST_STATE="$CASE_DIR/state"
+PROJECT_ROOT="$CASE_DIR/captua"; export PROJECT_ROOT
+export CAPTUA_TEST_STATE="$CASE_DIR/state"
 REC_DUMP="$(rec_dump)" write_record checkpointed
 : > "$CASE_DIR/log"
 snapshot before
-DTK_TEST_FSYNC_FAIL="step checkpointed" run_update --yes
+CAPTUA_TEST_FSYNC_FAIL="step checkpointed" run_update --yes
 eq "$RC" 1 "exit status"
 has "step: checkpointed"
 has "could not be made durable"
@@ -1301,10 +1301,10 @@ exists "$REC_REL" "the crossing record"
 CASE="checkpoint: the finishing run cannot write the frontend record"
 rm -rf "$WORK/cases/checkpoint-nofrontend"
 CASE_DIR="$WORK/cases/checkpoint-nofrontend"; cp -R "$WORK/after-checkpoint" "$CASE_DIR"; export CASE_DIR
-PROJECT_ROOT="$CASE_DIR/dtk"; export PROJECT_ROOT
-export DTK_TEST_STATE="$CASE_DIR/state"
+PROJECT_ROOT="$CASE_DIR/captua"; export PROJECT_ROOT
+export CAPTUA_TEST_STATE="$CASE_DIR/state"
 REC_DUMP="$(rec_dump)" write_record checkpointed
-mkdir -p "$DTK_TEST_STATE/backups/last-deployed-frontend.tmp"
+mkdir -p "$CAPTUA_TEST_STATE/backups/last-deployed-frontend.tmp"
 : > "$CASE_DIR/log"
 run_update --yes
 eq "$RC" 1 "exit status"
@@ -1318,9 +1318,9 @@ for older in no yes; do
     setup_unit "binding: an abbreviated pre-update-SHA ($older older unbound dump)" ordinary
     run_update --yes
     C_DUMP="$(newest_dump)"
-    printf '%s\n' "$(printf '%s' "$SHA_C" | cut -c1-12)" > "$DTK_TEST_STATE/backups/pre-update-SHA"
+    printf '%s\n' "$(printf '%s' "$SHA_C" | cut -c1-12)" > "$CAPTUA_TEST_STATE/backups/pre-update-SHA"
     if [ "$older" = yes ]; then
-        OLD_DUMP="$DTK_TEST_STATE/backups/pre-update-20260101-000000.sql.gz"
+        OLD_DUMP="$CAPTUA_TEST_STATE/backups/pre-update-20260101-000000.sql.gz"
         { echo "-- dump taken by the old release"; seq 1 300; } | gzip > "$OLD_DUMP"; chmod 0600 "$OLD_DUMP"
         touch -t 202601010000 "$OLD_DUMP"
     fi
@@ -1333,7 +1333,7 @@ for older in no yes; do
 done
 setup_unit "binding: a pre-update-SHA that is not a commit here" ordinary
 run_update --yes
-echo "abcdef1234567890abcdef1234567890abcdef12" > "$DTK_TEST_STATE/backups/pre-update-SHA"
+echo "abcdef1234567890abcdef1234567890abcdef12" > "$CAPTUA_TEST_STATE/backups/pre-update-SHA"
 CASE="$CASE: the default rollback"
 : > "$CASE_DIR/log"
 run_rollback
@@ -1344,7 +1344,7 @@ unlogged "psql"
 # ── Round 3: the bridge's bytes ─────────────────────────────────────────────
 CASE="fixture"
 setup_unit "the bridge's bytes" crossed
-if [ "$(tail -c 1 "$DTK_TEST_STATE/$REC_REL" | od -An -c | tr -d ' ')" = '\n' ]; then
+if [ "$(tail -c 1 "$CAPTUA_TEST_STATE/$REC_REL" | od -An -c | tr -d ' ')" = '\n' ]; then
     fail "the bridge's record ends with a newline (the fixture is not the bridge's bytes)"
 else
     ok "the bridge's record has no final newline, as the bridge writes it"
@@ -1356,15 +1356,15 @@ absent "$REC_REL" "the crossing record"
 # What crossing_set_phase writes, byte for byte, is the bridge's record with
 # the new step, a final newline and the dump line: the form REC_DUMP adds.
 setup_unit "the bridge's bytes, then this release's" crossed
-DTK_UPDATE_KILL_AT=term:checkpointed run_update --yes
+CAPTUA_UPDATE_KILL_AT=term:checkpointed run_update --yes
 eq "$RC" 143 "exit status"
-cp "$DTK_TEST_STATE/$REC_REL" "$CASE_DIR/written"
+cp "$CAPTUA_TEST_STATE/$REC_REL" "$CASE_DIR/written"
 REC_DUMP="$(rec_dump)" write_record checkpointed
-if cmp -s "$CASE_DIR/written" "$DTK_TEST_STATE/$REC_REL"; then ok "crossing_set_phase's bytes are the fixture's"; else fail "crossing_set_phase wrote other bytes (cmp $CASE_DIR/written $DTK_TEST_STATE/$REC_REL)"; fi
+if cmp -s "$CASE_DIR/written" "$CAPTUA_TEST_STATE/$REC_REL"; then ok "crossing_set_phase's bytes are the fixture's"; else fail "crossing_set_phase wrote other bytes (cmp $CASE_DIR/written $CAPTUA_TEST_STATE/$REC_REL)"; fi
 # A bridge record with a blank line after it is still refused: only the
 # final newline is optional.
 setup_unit "the bridge's record with a blank line added" crossed
-printf '\n\n' >> "$DTK_TEST_STATE/$REC_REL"
+printf '\n\n' >> "$CAPTUA_TEST_STATE/$REC_REL"
 run_update --yes
 eq "$RC" 1 "exit status"
 eq "$(rec_step)" crossed "the record is at crossed"
@@ -1374,8 +1374,8 @@ unlogged "build frontend"
 CASE="checkpoint: the finishing run cannot read the frontend image"
 rm -rf "$WORK/cases/checkpoint-noimage"
 CASE_DIR="$WORK/cases/checkpoint-noimage"; cp -R "$WORK/after-checkpoint" "$CASE_DIR"; export CASE_DIR
-PROJECT_ROOT="$CASE_DIR/dtk"; export PROJECT_ROOT
-export DTK_TEST_STATE="$CASE_DIR/state"
+PROJECT_ROOT="$CASE_DIR/captua"; export PROJECT_ROOT
+export CAPTUA_TEST_STATE="$CASE_DIR/state"
 REC_DUMP="$(rec_dump)" write_record checkpointed
 : > "$CASE_DIR/log"
 FAKE_FRONTEND_PS_FAIL_ONCE="$CASE_DIR/ps-failed" run_update --yes
@@ -1391,7 +1391,7 @@ CASE="$CASE: next run"
 FAKE_FRONTEND_PS_FAIL_ONCE="$CASE_DIR/ps-failed" run_update --yes
 eq "$RC" 0 "exit status"
 absent "$REC_REL" "the crossing record"
-before "durable write $(bk backups/last-deployed-frontend)" "durable remove $(bk etc-dtk/crossing)"
+before "durable write $(bk backups/last-deployed-frontend)" "durable remove $(bk etc-captua/crossing)"
 frontend_completed_then_rollback
 
 # ── Round 4: the crossed success path records the running image or keeps
@@ -1412,7 +1412,7 @@ run_update --yes
 eq "$RC" 0 "exit status"
 absent "$REC_REL" "the crossing record"
 unlogged "systemctl stop"
-before "durable write $(bk backups/last-deployed-frontend)" "durable remove $(bk etc-dtk/crossing)"
+before "durable write $(bk backups/last-deployed-frontend)" "durable remove $(bk etc-captua/crossing)"
 frontend_completed_then_rollback
 
 echo ""

@@ -3,7 +3,7 @@
 A readable override file whose path does not exist, or whose path sits on the
 root filesystem, is kept as the projects root (falling back to the internal
 card would split projects across two disks). Nothing may then create the
-projects tree there: with no drive mounted, `/var/lib/dtk/mounts/<x>/` is an
+projects tree there: with no drive mounted, `/var/lib/captua/mounts/<x>/` is an
 ordinary directory on the SD card, and `mkdir(parents=True)` under it would put
 the project on the card while the operator believes it is on the drive.
 
@@ -362,7 +362,7 @@ def test_activate_refuses_a_target_on_the_root_filesystem(client, db_session, on
     resp = _admin_client(client).post("/system/storage/activate", json={"path": str(target)})
     assert resp.status_code == 400, resp.text
     assert "not on a mounted drive" in resp.json()["detail"]
-    assert not (target / "dtk-projects").exists()
+    assert not (target / "captua-projects").exists()
     assert stored == []
 
 
@@ -375,15 +375,15 @@ def test_activate_accepts_a_target_on_another_filesystem(client, db_session, on_
     target.mkdir()
     resp = _admin_client(client).post("/system/storage/activate", json={"path": str(target)})
     assert resp.status_code == 200, resp.text
-    assert stored == [str(target / "dtk-projects")]
+    assert stored == [str(target / "captua-projects")]
 
 
 # ---------------------------------------------------------------------------
 # The projects folder's name on a drive
 # ---------------------------------------------------------------------------
 #
-# A drive's projects folder is dtk-projects or captua-projects. Activation
-# stores the one that exists, creates dtk-projects where neither does, and
+# A drive's projects folder is captua-projects or dtk-projects. Activation
+# stores the one that exists, creates captua-projects where neither does, and
 # refuses a drive with both, creating and storing nothing.
 
 @pytest.fixture
@@ -412,35 +412,24 @@ def _activate(client, target):
 @pytest.mark.unit
 def test_projects_dir_names_are_shared():
     from app.core.storage_override import PROJECTS_DIR_NAMES, NEW_PROJECTS_DIR_NAME
-    assert PROJECTS_DIR_NAMES == ("dtk-projects", "captua-projects")
-    assert NEW_PROJECTS_DIR_NAME == "dtk-projects"
+    assert PROJECTS_DIR_NAMES == ("captua-projects", "dtk-projects")
+    assert NEW_PROJECTS_DIR_NAME == "captua-projects"
 
 
 @pytest.mark.unit
-def test_activate_creates_dtk_projects_on_a_drive_with_neither(client, db_session, activation, tmp_path):
+def test_activate_creates_captua_projects_on_a_drive_with_neither(client, db_session, activation, tmp_path):
     target = tmp_path / "drive"
     target.mkdir()
     resp = _activate(client, target)
     assert resp.status_code == 200, resp.text
-    assert (target / "dtk-projects").is_dir()
-    assert not (target / "captua-projects").exists()
-    assert activation["stored"] == [str(target / "dtk-projects")]
-    assert [str(p) for p in activation["guarded"]] == [str(target / "dtk-projects")]
+    assert (target / "captua-projects").is_dir()
+    assert not (target / "dtk-projects").exists()
+    assert activation["stored"] == [str(target / "captua-projects")]
+    assert [str(p) for p in activation["guarded"]] == [str(target / "captua-projects")]
 
 
 @pytest.mark.unit
-def test_activate_keeps_an_existing_dtk_projects(client, db_session, activation, tmp_path):
-    target = tmp_path / "drive"
-    (target / "dtk-projects").mkdir(parents=True)
-    resp = _activate(client, target)
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["projects_path"] == str(target / "dtk-projects")
-    assert not (target / "captua-projects").exists()
-    assert activation["stored"] == [str(target / "dtk-projects")]
-
-
-@pytest.mark.unit
-def test_activate_stores_an_existing_captua_projects(client, db_session, activation, tmp_path):
+def test_activate_keeps_an_existing_captua_projects(client, db_session, activation, tmp_path):
     target = tmp_path / "drive"
     (target / "captua-projects").mkdir(parents=True)
     resp = _activate(client, target)
@@ -448,7 +437,18 @@ def test_activate_stores_an_existing_captua_projects(client, db_session, activat
     assert resp.json()["projects_path"] == str(target / "captua-projects")
     assert not (target / "dtk-projects").exists()
     assert activation["stored"] == [str(target / "captua-projects")]
-    assert [str(p) for p in activation["guarded"]] == [str(target / "captua-projects")]
+
+
+@pytest.mark.unit
+def test_activate_stores_an_existing_dtk_projects(client, db_session, activation, tmp_path):
+    target = tmp_path / "drive"
+    (target / "dtk-projects").mkdir(parents=True)
+    resp = _activate(client, target)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["projects_path"] == str(target / "dtk-projects")
+    assert not (target / "captua-projects").exists()
+    assert activation["stored"] == [str(target / "dtk-projects")]
+    assert [str(p) for p in activation["guarded"]] == [str(target / "dtk-projects")]
 
 
 @pytest.mark.unit
@@ -458,13 +458,13 @@ def test_activate_refuses_a_drive_with_both_folders_and_changes_nothing(
     calls = []
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append(a))
     target = tmp_path / "drive"
-    (target / "dtk-projects").mkdir(parents=True)
-    (target / "captua-projects").mkdir()
+    (target / "captua-projects").mkdir(parents=True)
+    (target / "dtk-projects").mkdir()
     before = _entries(target)
     resp = _activate(client, target)
     assert resp.status_code == 400, resp.text
     detail = resp.json()["detail"]
-    assert "dtk-projects" in detail and "captua-projects" in detail
+    assert "captua-projects" in detail and "dtk-projects" in detail
     assert activation["stored"] == []
     assert calls == []
     assert _entries(target) == before
@@ -473,15 +473,15 @@ def test_activate_refuses_a_drive_with_both_folders_and_changes_nothing(
 @pytest.mark.unit
 def test_activate_counts_a_dangling_symlink_as_present(client, db_session, activation, tmp_path):
     target = tmp_path / "drive"
-    (target / "dtk-projects").mkdir(parents=True)
-    (target / "captua-projects").symlink_to(tmp_path / "nowhere")
+    (target / "captua-projects").mkdir(parents=True)
+    (target / "dtk-projects").symlink_to(tmp_path / "nowhere")
     resp = _activate(client, target)
     assert resp.status_code == 400, resp.text
     assert activation["stored"] == []
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("name", ["dtk-projects", "captua-projects"])
+@pytest.mark.parametrize("name", ["captua-projects", "dtk-projects"])
 def test_activate_treats_a_symlinked_folder_the_same_under_either_name(
         client, db_session, activation, tmp_path, name):
     """A symlink of either name to a directory is chosen and stored as the
@@ -495,7 +495,7 @@ def test_activate_treats_a_symlinked_folder_the_same_under_either_name(
     resp = _activate(client, target)
     assert resp.status_code == 200, resp.text
     assert activation["stored"] == [str(target / name)]
-    other = "captua-projects" if name == "dtk-projects" else "dtk-projects"
+    other = "dtk-projects" if name == "captua-projects" else "captua-projects"
     assert not (target / other).exists()
 
 
@@ -517,32 +517,32 @@ def helper_calls(monkeypatch):
 
 
 @pytest.mark.unit
-def test_activate_never_recreates_a_captua_projects_renamed_after_the_choice(
+def test_activate_never_recreates_a_dtk_projects_renamed_after_the_choice(
         client, db_session, activation, helper_calls, tmp_path, monkeypatch):
-    """captua-projects is used only if it exists: renamed to dtk-projects
+    """dtk-projects is used only if it exists: renamed to captua-projects
     after activation chose it, it is not created again, and nothing is stored."""
     import app.core.storage_override as so
     target = tmp_path / "drive"
-    (target / "captua-projects").mkdir(parents=True)
+    (target / "dtk-projects").mkdir(parents=True)
     real_choose = so.projects_dir_on_drive
     renamed = []
 
     def choose_then_rename(mount):
         chosen = real_choose(mount)
         if not renamed:
-            (target / "captua-projects").rename(target / "dtk-projects")
+            (target / "dtk-projects").rename(target / "captua-projects")
             renamed.append(True)
         return chosen
     monkeypatch.setattr(so, "projects_dir_on_drive", choose_then_rename)
     resp = _activate(client, target)
     assert resp.status_code == 409, resp.text
-    assert not (target / "captua-projects").exists()
-    assert (target / "dtk-projects").is_dir()
+    assert not (target / "dtk-projects").exists()
+    assert (target / "captua-projects").is_dir()
     assert activation["stored"] == []
 
 
 @pytest.mark.unit
-def test_activate_removes_its_new_dtk_projects_when_captua_projects_appears_beside_it(
+def test_activate_removes_its_new_captua_projects_when_dtk_projects_appears_beside_it(
         client, db_session, activation, helper_calls, tmp_path, monkeypatch):
     target = tmp_path / "drive"
     target.mkdir()
@@ -550,19 +550,19 @@ def test_activate_removes_its_new_dtk_projects_when_captua_projects_appears_besi
 
     def mkdir_then_captua(path, *a, **k):
         real_mkdir(path, *a, **k)
-        if os.path.basename(os.fspath(path)) == "dtk-projects":
-            real_mkdir(target / "captua-projects")
+        if os.path.basename(os.fspath(path)) == "captua-projects":
+            real_mkdir(target / "dtk-projects")
     monkeypatch.setattr(os, "mkdir", mkdir_then_captua)
     resp = _activate(client, target)
     assert resp.status_code == 400, resp.text
-    assert "captua-projects" in resp.json()["detail"]
-    assert not (target / "dtk-projects").exists()
-    assert (target / "captua-projects").is_dir()
+    assert "dtk-projects" in resp.json()["detail"]
+    assert not (target / "captua-projects").exists()
+    assert (target / "dtk-projects").is_dir()
     assert activation["stored"] == []
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("name", ["dtk-projects", "captua-projects"])
+@pytest.mark.parametrize("name", ["captua-projects", "dtk-projects"])
 def test_activate_hands_a_folder_the_backend_cannot_write_to_the_helper(
         client, db_session, activation, helper_calls, tmp_path, monkeypatch, name):
     """The helper hands the folder over by changing its owner. The test user
@@ -581,7 +581,7 @@ def test_activate_hands_a_folder_the_backend_cannot_write_to_the_helper(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("name", ["dtk-projects", "captua-projects"])
+@pytest.mark.parametrize("name", ["captua-projects", "dtk-projects"])
 def test_activate_refuses_a_folder_still_unwritable_after_the_helper(
         client, db_session, activation, helper_calls, tmp_path, name):
     """A 0555 folder stays unwritable after the helper changes only its
@@ -642,14 +642,14 @@ def test_projects_dir_on_drive_chooses_by_what_exists(tmp_path):
     from app.core.storage_override import projects_dir_on_drive, ProjectsDirConflict
     d = tmp_path / "d"
     d.mkdir()
-    assert projects_dir_on_drive(d) == d / "dtk-projects"
-    (d / "captua-projects").mkdir()
     assert projects_dir_on_drive(d) == d / "captua-projects"
     (d / "dtk-projects").mkdir()
+    assert projects_dir_on_drive(d) == d / "dtk-projects"
+    (d / "captua-projects").mkdir()
     with pytest.raises(ProjectsDirConflict):
         projects_dir_on_drive(d)
-    (d / "captua-projects").rmdir()
-    assert projects_dir_on_drive(d) == d / "dtk-projects"
+    (d / "dtk-projects").rmdir()
+    assert projects_dir_on_drive(d) == d / "captua-projects"
 
 
 @pytest.fixture

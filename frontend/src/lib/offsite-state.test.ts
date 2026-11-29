@@ -229,7 +229,7 @@ describe('unitOffsiteView', () => {
 		// is_enabled() is false for an invalid tenant prefix, while
 		// unit_upload_summary() gives the reason (app/core/image_upload.py).
 		const view = unitOffsiteView(
-			unit({ enabled: false, misconfigured: 'DTK_OFFSITE_TENANT is invalid' }),
+			unit({ enabled: false, misconfigured: 'CAPTUA_OFFSITE_TENANT is invalid' }),
 			NOW,
 			'es',
 			es

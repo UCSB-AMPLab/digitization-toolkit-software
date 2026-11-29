@@ -10,10 +10,10 @@ backend runs from `backend/` inside the superproject (scripts/start.sh).
 
 **How it is run** (apply_payload):
 
-* as the backend's own user, never with sudo: `pi` owns /var/lib/dtk and
+* as the backend's own user, never with sudo: `pi` owns /var/lib/captua and
   the files the script writes there (setup.sh), and running `pi`'s own
   checkout as `pi` adds no privilege;
-* with only PATH, HOME, LANG=C.UTF-8 and DTK_OFFSITE_KEY_FILE in its
+* with only PATH, HOME, LANG=C.UTF-8 and CAPTUA_OFFSITE_KEY_FILE in its
   environment, so that no inherited DTK_B2_*, RCLONE_* or SHELLOPTS
   reaches it;
 * with only public values on its command line: `--tenant`,
@@ -153,7 +153,7 @@ def _script_env(key_file: Path) -> dict:
     return {"PATH": os.environ.get("PATH") or DEFAULT_PATH,
             "HOME": os.environ.get("HOME") or str(Path.home()),
             "LANG": "C.UTF-8",
-            "DTK_OFFSITE_KEY_FILE": str(key_file)}
+            "CAPTUA_OFFSITE_KEY_FILE": str(key_file)}
 
 
 def script_argv(script: Path, payload: dict, replace: bool, config_path: Path) -> list:

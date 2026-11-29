@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 
 # Importing capture.project_manager runs LOG_FILE.parent.mkdir(...) at module
-# import time, with settings.log_dir defaulting to /var/log/dtk - not writable
+# import time, with settings.log_dir defaulting to /var/log/captua - not writable
 # on dev machines. Point the already-instantiated settings at a writable temp
 # dir BEFORE the capture import so this test is hermetic.
 from app.core.config import settings
