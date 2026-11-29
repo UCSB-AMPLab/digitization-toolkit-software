@@ -80,6 +80,16 @@
 # start, default 300) and CAPTUA_UPDATE_HEALTH_POLL (seconds between tries,
 # default 5). Both also answer to their DTK_ names.
 #
+# The hand-over (NEH-337, see hand_over). Once the pull has fast-forwarded
+# the checkout, this script hands the rest of the run to the new checkout's
+# scripts/update.sh, by exec in the same process, so that a step a release
+# adds runs in the update that installs it. It hands over only when the new
+# file carries the line below for the marker version this script writes
+# (HANDOVER_VERSION); without it (a release from before the hand-over) this
+# script carries on to the end, as before. A release that understands more
+# than one marker version carries one line for each.
+# captua-update-handover: 1
+#
 # Version: 0.3.1
 
 set -e
@@ -104,6 +114,15 @@ for arg in "$@"; do
         *) echo "Unknown argument: $arg"; echo "Usage: sudo ./scripts/update.sh [--yes] [--no-pull [--offline]] | --resolve-forward"; exit 2 ;;
     esac
 done
+# The operator's arguments, passed on unchanged at the hand-over.
+ORIG_ARGS=("$@")
+# A run handed over by the previous version's update.sh carries the marker
+# CAPTUA_UPDATE_HANDOVER and its fields in the environment (hand_over). Such
+# a run starts after the pull: everything this script does before the pull
+# was done by the previous one, and is skipped here.
+HANDOVER_VERSION=1
+HANDOVER_IN=0
+[ -z "${CAPTUA_UPDATE_HANDOVER+x}" ] || HANDOVER_IN=1
 
 if [ "$RESOLVE_NO_START" -eq 1 ] && [ "$RESOLVE_FORWARD" -ne 1 ]; then
     echo "✗ --no-start goes with --resolve-forward only."
@@ -138,6 +157,8 @@ HEALTH_POLL="$(captua_env UPDATE_HEALTH_POLL 5)"
 # The file is opened without truncating it, so a refused run can read the
 # holder's pid; the holder writes its own once it has the lock.
 DTK_LOCK_FILE="/run/dtk-update.lock"
+# held, or none when flock is not installed; passed on at the hand-over.
+UPDATE_LOCK=none
 take_update_lock() {
     local holder
     if ! command -v flock >/dev/null 2>&1; then
@@ -155,8 +176,53 @@ take_update_lock() {
         exit 1
     fi
     printf '%s\n' "$$" > "$DTK_LOCK_FILE" 2>/dev/null || true
+    UPDATE_LOCK=held
 }
-take_update_lock
+# handover_lock_check: in a handed-over run the lock is still the one the
+# previous update.sh took, in this same process. exec keeps the pid, so the
+# pid in the lock file stays right, and keeps descriptor 9 open, so the lock
+# stays held with no moment between the two scripts when it is free. The
+# descriptor is never opened again here: opening the file anew onto 9 would
+# close the old descriptor and release the lock. Checked: the marker's pid is
+# this process, descriptor 9 is open on the lock file, and flock on it
+# succeeds (it does on the descriptor that holds the lock, and fails while
+# another descriptor holds it). A run that does not pass is refused before
+# anything else and restores nothing: another update or rollback may hold
+# the lock.
+handover_lock_check() {
+    local why=""
+    if [ "${CAPTUA_UPDATE_HANDOVER_PID:-}" != "$$" ]; then
+        why="the marker names process ${CAPTUA_UPDATE_HANDOVER_PID:-(none)}, and this is $$"
+    elif [ "${CAPTUA_UPDATE_HANDOVER_LOCK:-}" = held ]; then
+        if ! python3 -c 'import os, sys
+a = os.fstat(9)
+b = os.stat(sys.argv[1])
+sys.exit(0 if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino) else 1)' "$DTK_LOCK_FILE" 2>/dev/null; then
+            why="descriptor 9 is not open on $DTK_LOCK_FILE"
+        elif ! flock -n 9; then
+            why="the lock on $DTK_LOCK_FILE is held, and not through descriptor 9"
+        fi
+    elif [ "${CAPTUA_UPDATE_HANDOVER_LOCK:-}" = none ]; then
+        if command -v flock >/dev/null 2>&1; then
+            why="the marker says no lock was taken, and flock is installed"
+        fi
+    else
+        why="the marker does not say whether the update lock is held"
+    fi
+    if [ -n "$why" ]; then
+        echo "✗ This run is marked as a hand-over (CAPTUA_UPDATE_HANDOVER), but it is not a"
+        echo "  hand-over from update.sh in this process: $why."
+        echo "  Nothing has been changed or put back: another update or rollback may"
+        echo "  hold the lock. Run update.sh without the marker."
+        exit 1
+    fi
+    UPDATE_LOCK="$CAPTUA_UPDATE_HANDOVER_LOCK"
+}
+if [ "$HANDOVER_IN" -eq 1 ]; then
+    handover_lock_check
+else
+    take_update_lock
+fi
 
 # Load DB credentials the same way docker compose does: from the project .env.
 # The bare ${VAR:-default} fallbacks below only apply if .env is absent, so the
@@ -513,7 +579,10 @@ prune_partial_dumps() {
         echo "  Removed a partial backup left by an earlier update: $f"
     done
 }
-prune_partial_dumps || exit 1
+# A handed-over run: the previous update.sh did this before the pull.
+if [ "$HANDOVER_IN" -ne 1 ]; then
+    prune_partial_dumps || exit 1
+fi
 
 cd "$PROJECT_ROOT"
 
@@ -1163,8 +1232,12 @@ across_done_settle() {
     fi
     echo "→ A rollback across the merge to $old had finished; what its done phase left is removed."
 }
-across_done_settle || true
-if [ -e "$ACROSS_RECORD" ] || [ -L "$ACROSS_RECORD" ]; then
+# A handed-over run skips the checks below, up to the banner: the previous
+# update.sh made them before it pulled, and found no record that stops an
+# update, and no crossing (a crossed install does not pull, so it never hands
+# over).
+[ "$HANDOVER_IN" -eq 1 ] || across_done_settle || true
+if [ "$HANDOVER_IN" -ne 1 ] && { [ -e "$ACROSS_RECORD" ] || [ -L "$ACROSS_RECORD" ]; }; then
     across="$SCRIPT_DIR/rollback-across-merge.sh"
     [ ! -f "$(crossing_physical "$PROJECT_ROOT").post-merge/scripts/rollback-across-merge.sh" ] \
         || across="$(crossing_physical "$PROJECT_ROOT").post-merge/scripts/rollback-across-merge.sh"
@@ -1177,7 +1250,7 @@ if [ -e "$ACROSS_RECORD" ] || [ -L "$ACROSS_RECORD" ]; then
     echo "  Nothing has been changed."
     exit 1
 fi
-crossing_check
+[ "$HANDOVER_IN" -eq 1 ] || crossing_check
 
 # An earlier update was left unresolved (see UNRESOLVED_FILE). Refuse before
 # anything is fetched, built, stopped or written. The record's kinds:
@@ -1197,7 +1270,7 @@ record_field() {
 UNRESOLVED_KIND=""
 # A crossed install (crossing_check, above) owns the flag: the crossing set
 # it, and no record goes with it.
-if [ "$CROSSED" -ne 1 ] && ! { [ -e "$UNRESOLVED_FILE" ] || [ -L "$UNRESOLVED_FILE" ]; } && [ -e "$UNRESOLVED_FLAG" ]; then
+if [ "$HANDOVER_IN" -ne 1 ] && [ "$CROSSED" -ne 1 ] && ! { [ -e "$UNRESOLVED_FILE" ] || [ -L "$UNRESOLVED_FILE" ]; } && [ -e "$UNRESOLVED_FLAG" ]; then
     echo "✗ $UNRESOLVED_FLAG exists without its record, so this update will not run."
     echo "  An earlier update or rollback could not write $UNRESOLVED_FILE, or it"
     echo "  was removed by hand. While the flag exists systemd does not start dtk."
@@ -1207,7 +1280,7 @@ if [ "$CROSSED" -ne 1 ] && ! { [ -e "$UNRESOLVED_FILE" ] || [ -L "$UNRESOLVED_FI
     echo "      sudo rm $UNRESOLVED_FLAG"
     exit 1
 fi
-if [ -e "$UNRESOLVED_FILE" ] || [ -L "$UNRESOLVED_FILE" ]; then
+if [ "$HANDOVER_IN" -ne 1 ] && { [ -e "$UNRESOLVED_FILE" ] || [ -L "$UNRESOLVED_FILE" ]; }; then
     UNRESOLVED_KIND="$(record_field kind)"
     [ -n "$UNRESOLVED_KIND" ] || UNRESOLVED_KIND=started-failed
 fi
@@ -1287,7 +1360,7 @@ if [ -n "$UNRESOLVED_KIND" ] && [ "$RESOLVE_FORWARD" -ne 1 ]; then
     fi
     exit 1
 fi
-if [ "$RESOLVE_FORWARD" -eq 1 ] && [ -z "$UNRESOLVED_KIND" ]; then
+if [ "$HANDOVER_IN" -ne 1 ] && [ "$RESOLVE_FORWARD" -eq 1 ] && [ -z "$UNRESOLVED_KIND" ]; then
     echo "✗ --resolve-forward: there is no unresolved update to resolve"
     echo "  ($UNRESOLVED_FILE does not exist)."
     exit 2
@@ -1300,10 +1373,12 @@ if [ "$RESOLVE_FORWARD" -eq 1 ] && { [ "$UNRESOLVED_KIND" = restore-failed ] || 
     exit 1
 fi
 
-echo "=========================================="
-echo " Digitization Toolkit — Update"
-echo "=========================================="
-echo ""
+if [ "$HANDOVER_IN" -ne 1 ]; then
+    echo "=========================================="
+    echo " Digitization Toolkit — Update"
+    echo "=========================================="
+    echo ""
+fi
 
 # ---------------------------------------------------------------------------
 # 0. Safety net. A failure after the code has moved puts the previous
@@ -2403,9 +2478,148 @@ resolve_forward() {
     echo "    can be run again once the cause is found: journalctl -u dtk -n 50"
     return 1
 }
-if [ "$RESOLVE_FORWARD" -eq 1 ]; then
+if [ "$RESOLVE_FORWARD" -eq 1 ] && [ "$HANDOVER_IN" -ne 1 ]; then
     if resolve_forward; then exit 0; else exit 1; fi
 fi
+
+# ---------------------------------------------------------------------------
+# The hand-over (NEH-337). Right after the fast-forward (step 0b), before any
+# build, backup or migration, hand_over replaces this process with the new
+# checkout's scripts/update.sh (exec), given the operator's arguments and,
+# in the environment, the marker CAPTUA_UPDATE_HANDOVER=<HANDOVER_VERSION>
+# with the fields below: what only this run knows.
+#   _PID       this process; exec keeps it
+#   _ROOT      the checkout
+#   _FROM      the commit checked out before the pull
+#   _TO        the commit the pull fast-forwarded to
+#   _RESTORE_SHA, _RESTORE_SOURCE
+#              the version a failure puts back, and where it came from (0a)
+#   _PREV_STATE, _PREV_SHA
+#              the last-deployed-SHA record as 0a read it
+#   _LOCK      held, or none when flock is not installed
+#   _FRONTEND_IMAGE, _FRONTEND_SAVED, _FRONTEND_TAG
+#              the frontend image's name, the image running, and the
+#              pre-update tag 0a kept it under
+#   _TREE_TOUCHED, _MODS_DIR
+#              whether 0b set local modifications aside, and where
+# The update lock is held through descriptor 9, which exec keeps open (see
+# handover_lock_check). The EXIT trap does not run on exec: this script's
+# trap is responsible up to the exec, and the new script's from its own
+# `trap on_exit EXIT`, after which handover_accept arms the restore before
+# it checks anything. A failure in the new script then restores as a failure
+# after the pull does here. An exec that fails returns (execfail), and the
+# run ends through this script's trap.
+# Between the exec and the new script's `trap on_exit EXIT` no trap is set.
+# That window holds only the new script's argument parse, the lock check
+# (handover_lock_check), the .env read, function definitions and the skipped
+# checks; nothing in it changes the unit. A signal there, or a new file bash
+# cannot read, ends the run with no restore and leaves: the checkout on the
+# new commit, the previous version serving what it loaded at its last start,
+# nothing built, installed, stopped or migrated, and last-deployed-SHA,
+# pre-update-SHA and the dumps as they were before the run. The lock goes
+# with the process. The next run's checks are the recovery: an ordinary
+# update takes its restore target from last-deployed-SHA (0a), not from
+# HEAD, so it records the previous version as the one to put back,
+# fast-forwards from where the checkout is, hands over again and installs
+# the new commit as any update does; a failure in it restores the previous
+# version.
+# The new script is handed the run only when it carries this script's
+# support line (see the header); otherwise this script carries on.
+# ---------------------------------------------------------------------------
+hand_over() {
+    local new="$SCRIPT_DIR/update.sh" to
+    if [ ! -f "$new" ] || [ ! -r "$new" ] \
+            || ! grep -qxF "# captua-update-handover: $HANDOVER_VERSION" "$new" 2>/dev/null; then
+        echo "  The new version's update.sh does not take over a run (it is from before"
+        echo "  the hand-over), so this one carries on."
+        echo ""
+        return 0
+    fi
+    to="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || true)"
+    export CAPTUA_UPDATE_HANDOVER="$HANDOVER_VERSION" \
+        CAPTUA_UPDATE_HANDOVER_PID="$$" \
+        CAPTUA_UPDATE_HANDOVER_ROOT="$PROJECT_ROOT" \
+        CAPTUA_UPDATE_HANDOVER_FROM="$PRE_HEAD" \
+        CAPTUA_UPDATE_HANDOVER_TO="$to" \
+        CAPTUA_UPDATE_HANDOVER_RESTORE_SHA="$RESTORE_SHA" \
+        CAPTUA_UPDATE_HANDOVER_RESTORE_SOURCE="$RESTORE_SHA_SOURCE" \
+        CAPTUA_UPDATE_HANDOVER_PREV_STATE="$PREV_RECORD_STATE" \
+        CAPTUA_UPDATE_HANDOVER_PREV_SHA="$PREV_DEPLOYED_SHA" \
+        CAPTUA_UPDATE_HANDOVER_LOCK="$UPDATE_LOCK" \
+        CAPTUA_UPDATE_HANDOVER_FRONTEND_IMAGE="$FRONTEND_IMAGE" \
+        CAPTUA_UPDATE_HANDOVER_FRONTEND_SAVED="$SAVED_FRONTEND_IMAGE" \
+        CAPTUA_UPDATE_HANDOVER_FRONTEND_TAG="$SAVED_FRONTEND_TAG" \
+        CAPTUA_UPDATE_HANDOVER_TREE_TOUCHED="$TREE_TOUCHED" \
+        CAPTUA_UPDATE_HANDOVER_MODS_DIR="$MODS_DIR"
+    echo "→ Handing over to the new version's update.sh, which runs the rest of this"
+    echo "  update. The checkout is now at ${to:-(unknown)}."
+    echo ""
+    shopt -s execfail
+    exec "$BASH" "$new" "${ORIG_ARGS[@]}"
+    echo "✗ Could not start the new version's update.sh ($new)."
+    exit 1   # EXIT trap: puts the code back
+}
+
+# full_sha <value>: <value> is a full commit id.
+full_sha() {
+    printf '%s\n' "$1" | grep -Eqx '[0-9a-f]{40}|[0-9a-f]{64}'
+}
+
+# handover_accept: in a handed-over run, take over what the previous
+# update.sh knew (hand_over), or refuse a hand-over this script does not
+# understand. The restore is armed first, from the restore target alone, so
+# that a refusal puts the code back as a failure after the pull does: the
+# code has moved, and nothing has been built yet.
+handover_accept() {
+    local why="" head
+    RESTORE_ARMED=1
+    RESTORE_SHA=""
+    if full_sha "${CAPTUA_UPDATE_HANDOVER_RESTORE_SHA:-}"; then
+        RESTORE_SHA="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse --verify --quiet "$CAPTUA_UPDATE_HANDOVER_RESTORE_SHA^{commit}" 2>/dev/null || true)"
+    fi
+    RESTORE_SHA_SOURCE="${CAPTUA_UPDATE_HANDOVER_RESTORE_SOURCE:-}"
+    PRE_HEAD="${CAPTUA_UPDATE_HANDOVER_FROM:-}"
+    PREV_RECORD_STATE="${CAPTUA_UPDATE_HANDOVER_PREV_STATE:-}"
+    PREV_DEPLOYED_SHA="${CAPTUA_UPDATE_HANDOVER_PREV_SHA:-}"
+    FRONTEND_IMAGE="${CAPTUA_UPDATE_HANDOVER_FRONTEND_IMAGE:-}"
+    SAVED_FRONTEND_IMAGE="${CAPTUA_UPDATE_HANDOVER_FRONTEND_SAVED:-}"
+    SAVED_FRONTEND_TAG="${CAPTUA_UPDATE_HANDOVER_FRONTEND_TAG:-}"
+    MODS_DIR="${CAPTUA_UPDATE_HANDOVER_MODS_DIR:-}"
+    case "${CAPTUA_UPDATE_HANDOVER_TREE_TOUCHED:-}" in
+        0) TREE_TOUCHED=0 ;;
+        *) TREE_TOUCHED=1 ;;
+    esac
+    head="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || true)"
+    if [ "$CAPTUA_UPDATE_HANDOVER" != "$HANDOVER_VERSION" ]; then
+        why="its marker version is '$CAPTUA_UPDATE_HANDOVER', and this one understands $HANDOVER_VERSION"
+    elif [ "${CAPTUA_UPDATE_HANDOVER_ROOT:-}" != "$PROJECT_ROOT" ]; then
+        why="it was for ${CAPTUA_UPDATE_HANDOVER_ROOT:-(no checkout)}, and this checkout is $PROJECT_ROOT"
+    elif [ -z "$RESTORE_SHA" ]; then
+        why="its restore target '${CAPTUA_UPDATE_HANDOVER_RESTORE_SHA:-}' is not a commit in this checkout"
+    elif ! full_sha "$PRE_HEAD" || ! full_sha "${CAPTUA_UPDATE_HANDOVER_TO:-}"; then
+        why="the commits before and after the pull ('$PRE_HEAD', '${CAPTUA_UPDATE_HANDOVER_TO:-}') are not commit ids"
+    elif [ "$head" != "$CAPTUA_UPDATE_HANDOVER_TO" ]; then
+        why="the checkout is at ${head:-(unreadable)}, and the pull left it at $CAPTUA_UPDATE_HANDOVER_TO"
+    elif [ "$DO_PULL" -ne 1 ] || [ "$RESOLVE_FORWARD" -eq 1 ]; then
+        why="its arguments (${ORIG_ARGS[*]}) are not those of an update that pulls"
+    else
+        case "$PREV_RECORD_STATE" in
+            absent|unreadable|empty|present) ;;
+            *) why="it does not say what the last-deployed-SHA record held" ;;
+        esac
+    fi
+    # Not passed on to what this script runs.
+    unset "${!CAPTUA_UPDATE_HANDOVER@}"
+    if [ -n "$why" ]; then
+        echo "✗ The hand-over from the previous version's update.sh is not one this"
+        echo "  update.sh understands: $why."
+        echo "  Putting the code back..."
+        exit 1   # EXIT trap: restores, as after the pull
+    fi
+    echo "→ The new version's update.sh has taken over this update. The previous"
+    echo "  version, $RESTORE_SHA, is still running."
+    echo ""
+}
 
 trap on_exit EXIT
 # A signal must end the run as a failure, never as a success: the EXIT trap
@@ -2419,7 +2633,11 @@ trap 'exit 143' TERM
 # restores, logging to a file.
 trap '' PIPE
 
-if [ -n "$FAIL_AT" ]; then
+if [ "$HANDOVER_IN" -eq 1 ]; then
+    handover_accept
+fi
+
+if [ -n "$FAIL_AT" ] && [ "$HANDOVER_IN" -ne 1 ]; then
     echo "⚠ DTK_UPDATE_FAIL_AT=$FAIL_AT is set: this run will fail on purpose (test only)."
     echo ""
 fi
@@ -2438,182 +2656,186 @@ fi
 #     container runs, kept under a pre-update-<timestamp> tag so that the
 #     rebuild in step 3 cannot leave it untagged and prunable.
 # ---------------------------------------------------------------------------
-RUN_TS="$(date +%Y%m%d-%H%M%S)"
-PRE_HEAD="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || true)"
+# A handed-over run took all of this over from the previous update.sh
+# (handover_accept), which recorded it before the pull.
+if [ "$HANDOVER_IN" -ne 1 ]; then
+    RUN_TS="$(date +%Y%m%d-%H%M%S)"
+    PRE_HEAD="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || true)"
 
-# A file that cannot be read is not a file that is not there.
-# PREV_RECORD_STATE carries which it was, so that the messages here and in
-# step 2 can say which.
-PREV_DEPLOYED_SHA=""
-if [ ! -e "$LAST_DEPLOYED_SHA_FILE" ]; then
-    PREV_RECORD_STATE=absent
-elif ! PREV_DEPLOYED_SHA="$(cat "$LAST_DEPLOYED_SHA_FILE" 2>/dev/null)"; then
-    PREV_RECORD_STATE=unreadable
+    # A file that cannot be read is not a file that is not there.
+    # PREV_RECORD_STATE carries which it was, so that the messages here and in
+    # step 2 can say which.
     PREV_DEPLOYED_SHA=""
-elif [ -z "$PREV_DEPLOYED_SHA" ]; then
-    PREV_RECORD_STATE=empty
-else
-    PREV_RECORD_STATE=present
-fi
-
-if [ "$PREV_RECORD_STATE" = present ] \
-        && RESOLVED="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse --verify --quiet "$PREV_DEPLOYED_SHA^{commit}" 2>/dev/null)" \
-        && [ -n "$RESOLVED" ]; then
-    RESTORE_SHA="$RESOLVED"
-    RESTORE_SHA_SOURCE="the last deployed version"
-elif [ -n "$PRE_HEAD" ] && [ "$DO_PULL" -eq 1 ]; then
-    # On the pull path HEAD is still what was checked out before this run. On
-    # --no-pull it is already the new code, so it is never a restore target:
-    # with no usable record there is none, and a failure leaves the checkout.
-    RESTORE_SHA="$PRE_HEAD"
-    RESTORE_SHA_SOURCE="the commit checked out before this update; there was no usable record of the last deployed version"
-fi
-
-# A crossed install has no version to return to in this layout: a failure
-# leaves the code where the crossing put it (see crossed_on_exit), and there
-# is no pull.
-if [ "$CROSSED" -eq 1 ]; then
-    RESTORE_SHA=""
-    RESTORE_SHA_SOURCE=""
-    DO_PULL=0
-fi
-
-# Without a version to return to, a failure after the stop could be put back
-# by nothing, and the unit would be left in a state no script can resolve.
-# Refused here, before anything has changed.
-if [ -z "$RESTORE_SHA" ] && [ "$CROSSED" -ne 1 ]; then
-    echo "✗ There is no record of which version this unit is running, so a failed"
-    echo "  update could not be undone. Nothing has been changed."
-    case "$PREV_RECORD_STATE" in
-        present) echo "  $LAST_DEPLOYED_SHA_FILE names '$PREV_DEPLOYED_SHA', which is not a commit in this checkout." ;;
-        *) echo "  $LAST_DEPLOYED_SHA_FILE is $PREV_RECORD_STATE." ;;
-    esac
-    if [ "$DO_PULL" -eq 0 ]; then
-        echo "  With --no-pull the checkout is already the new code, so it cannot stand"
-        echo "  in for that record. Write the commit this unit runs (the one checked"
-        echo "  out before the new code was put in place) into the record, then run"
-        echo "  this again:"
-        echo "      echo <commit> | sudo tee $LAST_DEPLOYED_SHA_FILE"
-    fi
-    exit 1
-fi
-
-# --no-pull installs whatever is checked out, which this script did not put
-# there: the pull path fast-forwards to the remote and sets local changes
-# aside (0b), but here nothing vouches for the checkout. So it is checked as
-# it is, before anything changes, and refused if it is not exactly a commit
-# that descends from the deployed one:
-#   • no tracked file is modified or staged (tracked_files_modified), and
-#     none is marked assume-unchanged or skip-worktree
-#     (flagged_index_entries), so the commit installed is the commit that
-#     will be recorded as deployed;
-#   • last-deployed-SHA is HEAD or an ancestor of it. Going back to an older
-#     version is a rollback: rollback-update.sh restores the database the
-#     older code expects, which an update cannot. Nothing here consults the
-#     remote: --no-pull is for units without a network.
-# An unresolved record (a failed update, kept or resolved by --resolve-forward)
-# is refused earlier, before this point; a commit kept as a failed-update/
-# branch can be checked out and installed again, since it descends from the
-# deployed one.
-if [ "$DO_PULL" -eq 0 ]; then
-    NOPULL_RC=0
-    NOPULL_FLAGGED="$(flagged_index_entries)" || NOPULL_RC=$?
-    if [ "$NOPULL_RC" -ne 0 ] || [ -n "$NOPULL_FLAGGED" ]; then
-        echo "✗ --no-pull: tracked files are marked assume-unchanged or skip-worktree"
-        echo "  (or the index could not be read), so git does not report changes to"
-        echo "  them, and installing the checkout could deploy modified code as the"
-        echo "  commit recorded as deployed. Nothing has been changed."
-        if [ -n "$NOPULL_FLAGGED" ]; then
-            echo "  The files (a lowercase tag is assume-unchanged, S is skip-worktree):"
-            printf '%s\n' "$NOPULL_FLAGGED" | sed 's/^/      /'
-        fi
-        echo "  Clear the flag on each file, look at what git then reports, and run"
-        echo "  this again:"
-        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT update-index --no-assume-unchanged --no-skip-worktree <file>"
-        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT status --short"
-        exit 1
-    fi
-    NOPULL_RC=0
-    tracked_files_modified || NOPULL_RC=$?
-    if [ "$NOPULL_RC" -ne 0 ]; then
-        echo "✗ --no-pull: the checkout has modified tracked files (changed or staged),"
-        echo "  or this could not be read."
-        echo "  Installing them would deploy code that is not the commit recorded as"
-        echo "  deployed. Nothing has been changed. To see them:"
-        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT status --short"
-        echo "  Copy aside anything worth keeping, commit it, or discard it, then run"
-        echo "  this again. To discard every local change to tracked files:"
-        echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT reset --hard HEAD"
-        exit 1
-    fi
-    # RESTORE_SHA is the deployed commit here: --no-pull takes no other target.
-    # A crossed install has none; the crossing checked its HEAD.
-    NOPULL_RC=0
-    [ "$CROSSED" -eq 1 ] || run_as_repo_owner git -C "$PROJECT_ROOT" merge-base --is-ancestor "$RESTORE_SHA" "$PRE_HEAD" 2>/dev/null || NOPULL_RC=$?
-    if [ "$NOPULL_RC" -ne 0 ]; then
-        if [ "$NOPULL_RC" -eq 1 ]; then
-            echo "✗ --no-pull: the code checked out ($PRE_HEAD) does not descend from the version"
-            echo "  this unit last deployed ($RESTORE_SHA)."
-        else
-            echo "✗ --no-pull: could not check whether the code checked out ($PRE_HEAD)"
-            echo "  descends from the version this unit last deployed ($RESTORE_SHA)."
-        fi
-        echo "  It would be an older or an unrelated version, installed over a database"
-        echo "  migrated for $RESTORE_SHA. Nothing has been changed."
-        echo "  Going back to an earlier version is rollback-update.sh's job: it returns"
-        echo "  the code and restores the database that version expects:"
-        echo "      sudo $SCRIPT_DIR/rollback-update.sh"
-        echo "  To install a newer version instead, check out a commit that contains"
-        echo "  $RESTORE_SHA and run this again."
-        exit 1
-    fi
-fi
-
-FRONTEND_IMAGE="$(frontend_image_name || true)"
-SAVED_FRONTEND_IMAGE="$(frontend_image_id || true)"
-if [ -z "$SAVED_FRONTEND_IMAGE" ] && [ -n "$FRONTEND_IMAGE" ]; then
-    SAVED_FRONTEND_IMAGE="$(docker image inspect --format '{{.Id}}' "$FRONTEND_IMAGE" 2>/dev/null || true)"
-fi
-if [ -n "$SAVED_FRONTEND_IMAGE" ] && [ -n "$FRONTEND_IMAGE" ]; then
-    # The repository part of the name: no digest, and no tag after the last
-    # slash (a registry host may carry a port).
-    FRONTEND_REPO="${FRONTEND_IMAGE%%@*}"
-    case "${FRONTEND_REPO##*/}" in
-        *:*) FRONTEND_REPO="${FRONTEND_REPO%:*}" ;;
-    esac
-    SAVED_FRONTEND_TAG="$FRONTEND_REPO:pre-update-$RUN_TS"
-    if docker tag "$SAVED_FRONTEND_IMAGE" "$SAVED_FRONTEND_TAG" >/dev/null 2>&1; then
-        # The newest few, as with the dumps.
-        docker image ls "$FRONTEND_REPO" --format '{{.Tag}}' 2>/dev/null \
-            | grep '^pre-update-' | sort -r | tail -n +$((KEEP_DUMPS + 1)) \
-            | while read -r old_tag; do
-                docker image rm "$FRONTEND_REPO:$old_tag" >/dev/null 2>&1 || true
-            done
+    if [ ! -e "$LAST_DEPLOYED_SHA_FILE" ]; then
+        PREV_RECORD_STATE=absent
+    elif ! PREV_DEPLOYED_SHA="$(cat "$LAST_DEPLOYED_SHA_FILE" 2>/dev/null)"; then
+        PREV_RECORD_STATE=unreadable
+        PREV_DEPLOYED_SHA=""
+    elif [ -z "$PREV_DEPLOYED_SHA" ]; then
+        PREV_RECORD_STATE=empty
     else
-        SAVED_FRONTEND_TAG=""
+        PREV_RECORD_STATE=present
     fi
-fi
 
-echo "→ Recorded what is running, to put back if the update fails:"
-if [ "$CROSSED" -eq 1 ]; then
-    echo "    code:     (a crossed install: a failure leaves the checkout on $PRE_HEAD)"
-else
-    echo "    code:     ${RESTORE_SHA:-(unknown — a failure will leave the checkout where it is)}"
-fi
-if [ -n "$SAVED_FRONTEND_TAG" ]; then
-    echo "    frontend: $SAVED_FRONTEND_IMAGE (kept as $SAVED_FRONTEND_TAG)"
-elif [ -n "$SAVED_FRONTEND_IMAGE" ]; then
-    echo "    frontend: $SAVED_FRONTEND_IMAGE (could not be tagged; it may be pruned)"
-else
-    echo "    frontend: (unknown)"
-fi
-if [ -z "$SAVED_FRONTEND_TAG" ]; then
+    if [ "$PREV_RECORD_STATE" = present ] \
+            && RESOLVED="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse --verify --quiet "$PREV_DEPLOYED_SHA^{commit}" 2>/dev/null)" \
+            && [ -n "$RESOLVED" ]; then
+        RESTORE_SHA="$RESOLVED"
+        RESTORE_SHA_SOURCE="the last deployed version"
+    elif [ -n "$PRE_HEAD" ] && [ "$DO_PULL" -eq 1 ]; then
+        # On the pull path HEAD is still what was checked out before this run. On
+        # --no-pull it is already the new code, so it is never a restore target:
+        # with no usable record there is none, and a failure leaves the checkout.
+        RESTORE_SHA="$PRE_HEAD"
+        RESTORE_SHA_SOURCE="the commit checked out before this update; there was no usable record of the last deployed version"
+    fi
+
+    # A crossed install has no version to return to in this layout: a failure
+    # leaves the code where the crossing put it (see crossed_on_exit), and there
+    # is no pull.
+    if [ "$CROSSED" -eq 1 ]; then
+        RESTORE_SHA=""
+        RESTORE_SHA_SOURCE=""
+        DO_PULL=0
+    fi
+
+    # Without a version to return to, a failure after the stop could be put back
+    # by nothing, and the unit would be left in a state no script can resolve.
+    # Refused here, before anything has changed.
+    if [ -z "$RESTORE_SHA" ] && [ "$CROSSED" -ne 1 ]; then
+        echo "✗ There is no record of which version this unit is running, so a failed"
+        echo "  update could not be undone. Nothing has been changed."
+        case "$PREV_RECORD_STATE" in
+            present) echo "  $LAST_DEPLOYED_SHA_FILE names '$PREV_DEPLOYED_SHA', which is not a commit in this checkout." ;;
+            *) echo "  $LAST_DEPLOYED_SHA_FILE is $PREV_RECORD_STATE." ;;
+        esac
+        if [ "$DO_PULL" -eq 0 ]; then
+            echo "  With --no-pull the checkout is already the new code, so it cannot stand"
+            echo "  in for that record. Write the commit this unit runs (the one checked"
+            echo "  out before the new code was put in place) into the record, then run"
+            echo "  this again:"
+            echo "      echo <commit> | sudo tee $LAST_DEPLOYED_SHA_FILE"
+        fi
+        exit 1
+    fi
+
+    # --no-pull installs whatever is checked out, which this script did not put
+    # there: the pull path fast-forwards to the remote and sets local changes
+    # aside (0b), but here nothing vouches for the checkout. So it is checked as
+    # it is, before anything changes, and refused if it is not exactly a commit
+    # that descends from the deployed one:
+    #   • no tracked file is modified or staged (tracked_files_modified), and
+    #     none is marked assume-unchanged or skip-worktree
+    #     (flagged_index_entries), so the commit installed is the commit that
+    #     will be recorded as deployed;
+    #   • last-deployed-SHA is HEAD or an ancestor of it. Going back to an older
+    #     version is a rollback: rollback-update.sh restores the database the
+    #     older code expects, which an update cannot. Nothing here consults the
+    #     remote: --no-pull is for units without a network.
+    # An unresolved record (a failed update, kept or resolved by --resolve-forward)
+    # is refused earlier, before this point; a commit kept as a failed-update/
+    # branch can be checked out and installed again, since it descends from the
+    # deployed one.
+    if [ "$DO_PULL" -eq 0 ]; then
+        NOPULL_RC=0
+        NOPULL_FLAGGED="$(flagged_index_entries)" || NOPULL_RC=$?
+        if [ "$NOPULL_RC" -ne 0 ] || [ -n "$NOPULL_FLAGGED" ]; then
+            echo "✗ --no-pull: tracked files are marked assume-unchanged or skip-worktree"
+            echo "  (or the index could not be read), so git does not report changes to"
+            echo "  them, and installing the checkout could deploy modified code as the"
+            echo "  commit recorded as deployed. Nothing has been changed."
+            if [ -n "$NOPULL_FLAGGED" ]; then
+                echo "  The files (a lowercase tag is assume-unchanged, S is skip-worktree):"
+                printf '%s\n' "$NOPULL_FLAGGED" | sed 's/^/      /'
+            fi
+            echo "  Clear the flag on each file, look at what git then reports, and run"
+            echo "  this again:"
+            echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT update-index --no-assume-unchanged --no-skip-worktree <file>"
+            echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT status --short"
+            exit 1
+        fi
+        NOPULL_RC=0
+        tracked_files_modified || NOPULL_RC=$?
+        if [ "$NOPULL_RC" -ne 0 ]; then
+            echo "✗ --no-pull: the checkout has modified tracked files (changed or staged),"
+            echo "  or this could not be read."
+            echo "  Installing them would deploy code that is not the commit recorded as"
+            echo "  deployed. Nothing has been changed. To see them:"
+            echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT status --short"
+            echo "  Copy aside anything worth keeping, commit it, or discard it, then run"
+            echo "  this again. To discard every local change to tracked files:"
+            echo "      sudo -u $REPO_USER git -C $PROJECT_ROOT reset --hard HEAD"
+            exit 1
+        fi
+        # RESTORE_SHA is the deployed commit here: --no-pull takes no other target.
+        # A crossed install has none; the crossing checked its HEAD.
+        NOPULL_RC=0
+        [ "$CROSSED" -eq 1 ] || run_as_repo_owner git -C "$PROJECT_ROOT" merge-base --is-ancestor "$RESTORE_SHA" "$PRE_HEAD" 2>/dev/null || NOPULL_RC=$?
+        if [ "$NOPULL_RC" -ne 0 ]; then
+            if [ "$NOPULL_RC" -eq 1 ]; then
+                echo "✗ --no-pull: the code checked out ($PRE_HEAD) does not descend from the version"
+                echo "  this unit last deployed ($RESTORE_SHA)."
+            else
+                echo "✗ --no-pull: could not check whether the code checked out ($PRE_HEAD)"
+                echo "  descends from the version this unit last deployed ($RESTORE_SHA)."
+            fi
+            echo "  It would be an older or an unrelated version, installed over a database"
+            echo "  migrated for $RESTORE_SHA. Nothing has been changed."
+            echo "  Going back to an earlier version is rollback-update.sh's job: it returns"
+            echo "  the code and restores the database that version expects:"
+            echo "      sudo $SCRIPT_DIR/rollback-update.sh"
+            echo "  To install a newer version instead, check out a commit that contains"
+            echo "  $RESTORE_SHA and run this again."
+            exit 1
+        fi
+    fi
+
+    FRONTEND_IMAGE="$(frontend_image_name || true)"
+    SAVED_FRONTEND_IMAGE="$(frontend_image_id || true)"
+    if [ -z "$SAVED_FRONTEND_IMAGE" ] && [ -n "$FRONTEND_IMAGE" ]; then
+        SAVED_FRONTEND_IMAGE="$(docker image inspect --format '{{.Id}}' "$FRONTEND_IMAGE" 2>/dev/null || true)"
+    fi
+    if [ -n "$SAVED_FRONTEND_IMAGE" ] && [ -n "$FRONTEND_IMAGE" ]; then
+        # The repository part of the name: no digest, and no tag after the last
+        # slash (a registry host may carry a port).
+        FRONTEND_REPO="${FRONTEND_IMAGE%%@*}"
+        case "${FRONTEND_REPO##*/}" in
+            *:*) FRONTEND_REPO="${FRONTEND_REPO%:*}" ;;
+        esac
+        SAVED_FRONTEND_TAG="$FRONTEND_REPO:pre-update-$RUN_TS"
+        if docker tag "$SAVED_FRONTEND_IMAGE" "$SAVED_FRONTEND_TAG" >/dev/null 2>&1; then
+            # The newest few, as with the dumps.
+            docker image ls "$FRONTEND_REPO" --format '{{.Tag}}' 2>/dev/null \
+                | grep '^pre-update-' | sort -r | tail -n +$((KEEP_DUMPS + 1)) \
+                | while read -r old_tag; do
+                    docker image rm "$FRONTEND_REPO:$old_tag" >/dev/null 2>&1 || true
+                done
+        else
+            SAVED_FRONTEND_TAG=""
+        fi
+    fi
+
+    echo "→ Recorded what is running, to put back if the update fails:"
+    if [ "$CROSSED" -eq 1 ]; then
+        echo "    code:     (a crossed install: a failure leaves the checkout on $PRE_HEAD)"
+    else
+        echo "    code:     ${RESTORE_SHA:-(unknown — a failure will leave the checkout where it is)}"
+    fi
+    if [ -n "$SAVED_FRONTEND_TAG" ]; then
+        echo "    frontend: $SAVED_FRONTEND_IMAGE (kept as $SAVED_FRONTEND_TAG)"
+    elif [ -n "$SAVED_FRONTEND_IMAGE" ]; then
+        echo "    frontend: $SAVED_FRONTEND_IMAGE (could not be tagged; it may be pruned)"
+    else
+        echo "    frontend: (unknown)"
+    fi
+    if [ -z "$SAVED_FRONTEND_TAG" ]; then
+        echo ""
+        echo "  ⚠⚠ THE FRONTEND IMAGE COULD NOT BE KEPT: $( [ -z "$FRONTEND_IMAGE" ] && echo "Compose did not give its name" || echo "no image for $FRONTEND_IMAGE could be found or tagged")."
+        echo "     If this update fails after the rebuild, the frontend will NOT be put"
+        echo "     back, and the restored version will run with the new build's frontend."
+    fi
     echo ""
-    echo "  ⚠⚠ THE FRONTEND IMAGE COULD NOT BE KEPT: $( [ -z "$FRONTEND_IMAGE" ] && echo "Compose did not give its name" || echo "no image for $FRONTEND_IMAGE could be found or tagged")."
-    echo "     If this update fails after the rebuild, the frontend will NOT be put"
-    echo "     back, and the restored version will run with the new build's frontend."
 fi
-echo ""
 
 # ---------------------------------------------------------------------------
 # 0b. Fetch the new code (NEH-270).
@@ -2638,7 +2860,8 @@ echo ""
 #     the unit serving the current version (the EXIT trap's "nothing
 #     changed" branch).
 # ---------------------------------------------------------------------------
-if [ "$DO_PULL" -eq 1 ]; then
+# A handed-over run does not fetch or pull: the previous update.sh did.
+if [ "$DO_PULL" -eq 1 ] && [ "$HANDOVER_IN" -ne 1 ]; then
     echo "→ Fetching the new code..."
 
     # A detached HEAD has no branch to pull into. A rollback-update.sh older
@@ -2771,6 +2994,7 @@ if [ "$DO_PULL" -eq 1 ]; then
     fi
     echo ""
     fail_point fetched
+    hand_over
 fi
 
 # ---------------------------------------------------------------------------
@@ -3079,11 +3303,10 @@ fi
 #     setup.sh runs once, at first provisioning, so an appliance already in
 #     the field receives the rule from update.sh. Without the rule, joining a
 #     network from Captua's settings is refused on such a unit.
-#     update.sh keeps running its old copy after it pulls (NEH-337), so a unit
-#     updated from a version without this section receives the rule on the
-#     next update, or from one run of
-#     `sudo scripts/install-network-permissions.sh`. New units receive it
-#     from setup.sh.
+#     A unit updated by an update.sh that does not hand over after its pull
+#     (0.3.1 and earlier, NEH-337) receives the rule on the next update, or
+#     from one run of `sudo scripts/install-network-permissions.sh`. New
+#     units receive it from setup.sh.
 #     Idempotent, needs no network, and restarts nothing. Not advisory: the
 #     script exits non-zero on a bad argument, when mktemp or the write of the
 #     temporary file fails, when the write into /etc fails, and when a
@@ -3100,9 +3323,9 @@ echo ""
 #     already in the field receives a helper with new verbs from update.sh.
 #     Without it such a unit keeps the helper it was installed with: pairing
 #     with Fisqua needs the restart-backend verb and is refused there.
-#     update.sh keeps running its old copy after it pulls (NEH-337), so a unit
-#     updated from a version without this section receives the helper on the
-#     next update, or from one run of `sudo scripts/install-system-helper.sh`.
+#     A unit updated by an update.sh that does not hand over after its pull
+#     (0.3.1 and earlier, NEH-337) receives the helper on the next update, or
+#     from one run of `sudo scripts/install-system-helper.sh`.
 #     Runs while the old backend still serves. The helper only gains verbs
 #     between versions, so the old backend works with the new helper, and a
 #     restored update keeps it.
@@ -3493,8 +3716,8 @@ echo "    $DUMP_FILE"
 if [ "$CROSSED" -eq 1 ]; then
     echo "  The previous checkout, before the merge, is kept at:"
     echo "    $CROSS_PRE_DIR"
-    echo "  To go back to it, across the merge:"
-    echo "      sudo $SCRIPT_DIR/rollback-across-merge.sh"
+    echo "  Once a crossing is complete there is no rollback across the merge:"
+    echo "  a problem with this version is fixed with a later update."
 else
     echo "  If something looks wrong, you can roll back with:"
     echo "    sudo $SCRIPT_DIR/rollback-update.sh"
