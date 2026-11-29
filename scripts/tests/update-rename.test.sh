@@ -91,7 +91,12 @@ cat > "$FAKEBIN/sudo" <<'EOF'
 vars=()
 if [ "$1" = "env" ]; then
     shift
-    while [[ "$1" == *=* ]]; do vars+=("$1"); shift; done
+    while [[ "$1" == *=* ]]; do
+        # The fakes stay first on any PATH: a unit's own ~/.pixi/bin (the
+        # bench has the real pixi there) must never be reached.
+        case "$1" in PATH=*) vars+=("PATH=$FAKEBIN:${1#PATH=}") ;; *) vars+=("$1") ;; esac
+        shift
+    done
 fi
 cmd="$1"; shift
 [ "$(basename "$cmd")" = pixi ] && cmd="$FAKEBIN/pixi"
@@ -181,7 +186,12 @@ case "$cmd" in
         fi
         data="$CAPTUA_TEST_ROOT/var/lib/$u/db/postgres"
         [ -f "$data/PG_VERSION" ] || { echo "empty cluster in $data" >> "$CASE_DIR/log"; mkdir -p "$data"; echo empty > "$data/PG_VERSION"; }
-        cat "$PROJECT_ROOT/VERSION" >> "$S/started"
+        wd="$(sed -n 's/^WorkingDirectory=//p' "$U/$u.service")"
+        cat "$wd/VERSION" >> "$S/started"
+        # The backend runs from the environment in the checkout it starts from.
+        if [ "$(cat "$wd/backend/.pixi/envs/default/prefix" 2>/dev/null)" != "$(cd "$wd/backend" 2>/dev/null && pwd -P)" ]; then
+            echo "backend started on a stale environment" >> "$CASE_DIR/log"
+        fi
         echo "$u $(sed -n 's/^WorkingDirectory=//p' "$U/$u.service")" >> "$S/started_units"
         touch "$S/active_$u"
         mkdir -p "$D/$u"; touch "$D/$u/ctr" "$D/$u/db"
@@ -202,7 +212,25 @@ cat > "$FAKEBIN/pixi" <<'EOF'
 echo "pixi $* old-lock=$(lockstate "$CAPTUA_TEST_ROOT/run/dtk-update.lock") new-lock=$(lockstate "$CAPTUA_TEST_ROOT/run/captua-update.lock")" >> "$CASE_DIR/log"
 case "$1" in
     --version) echo "pixi 0.0.0" ;;
+    install)
+        [ -z "${FAKE_PIXI_FAIL:-}" ] || exit 1
+        mkdir -p .pixi/envs/default && pwd -P > .pixi/envs/default/prefix
+        sp=.pixi/envs/default/lib/python3.11/site-packages
+        if [ ! -e "$sp/gphoto2-2.6.4.dist-info/WHEEL" ]; then
+            mkdir -p "$sp/gphoto2-2.6.4.dist-info"
+            echo "Tag: cp311-cp311-manylinux_2_28_aarch64" > "$sp/gphoto2-2.6.4.dist-info/WHEEL"
+        fi ;;
     run)
+        sp=.pixi/envs/default/lib/python3.11/site-packages
+        if [ "$2" = setup-camera-link ]; then
+            [ "${FAKE_PROVISION_FAIL:-}" != camera ] || exit 1
+            mkdir -p "$sp" && echo /usr/lib/python3/dist-packages > "$sp/system-packages.pth"
+        fi
+        if [ "$2" = python ] && [ "$4" = pip ] && [ "$5" = install ]; then
+            [ "${FAKE_PROVISION_FAIL:-}" != gphoto2 ] || exit 1
+            mkdir -p "$sp/gphoto2-2.6.4.dist-info"
+            echo "Tag: cp311-cp311-linux_aarch64" > "$sp/gphoto2-2.6.4.dist-info/WHEEL"
+        fi
         if [ "$2" = alembic ] && [ "$3" = heads ]; then echo "rev-B (head)"; fi
         if [ "$2" = db-upgrade ]; then echo migrated > "$CASE_DIR/db_state"; fi ;;
 esac
@@ -336,7 +364,7 @@ export FAKEBIN OLD_IMG NEW_IMG
 # Every system path into the case's fake root. captua-names.sh quotes its
 # names in single quotes, which would keep the root's variable from
 # expanding: they become double quotes.
-TESTPATHS='s#/var/lib/#$CAPTUA_TEST_ROOT/var/lib/#g; s#/var/log/#$CAPTUA_TEST_ROOT/var/log/#g; s#/etc/#$CAPTUA_TEST_ROOT/etc/#g; s#/run/#$CAPTUA_TEST_ROOT/run/#g; s#/usr/local/#$CAPTUA_TEST_ROOT/usr/local/#g; s#/boot/firmware#$CAPTUA_TEST_ROOT/boot/firmware#g; s#^RENAME_PROFILE=.*#RENAME_PROFILE="$CAPTUA_TEST_ROOT/home/.bash_profile"#'
+TESTPATHS='s#/home/pi/#$CAPTUA_TEST_ROOT/home/pi/#g; s#^RENAME_TEMPLATE_CHECKOUT=.*#RENAME_TEMPLATE_CHECKOUT="/home/pi/captua"#; s#/var/lib/#$CAPTUA_TEST_ROOT/var/lib/#g; s#/var/log/#$CAPTUA_TEST_ROOT/var/log/#g; s#/etc/#$CAPTUA_TEST_ROOT/etc/#g; s#/run/#$CAPTUA_TEST_ROOT/run/#g; s#/usr/local/#$CAPTUA_TEST_ROOT/usr/local/#g; s#/boot/firmware#$CAPTUA_TEST_ROOT/boot/firmware#g; s#^RENAME_PROFILE=.*#RENAME_PROFILE="$CAPTUA_TEST_ROOT/home/.bash_profile"#'
 stub() { printf '#!/bin/sh\necho "%s $*" >> "$CASE_DIR/log"\nexit 0\n' "$(basename "$1")" > "$1"; chmod +x "$1"; }
 
 mkdir -p "$UP/super/scripts" "$UP/super/backend" "$UP/super/frontend"
@@ -409,9 +437,12 @@ SHA_A="$(git -C "$UP/super" rev-parse HEAD)"
 sed "$TESTPATHS" "$SCRIPTS/update.sh" > "$UP/super/scripts/update.sh"
 sed "s/'/\"/g; $TESTPATHS" "$SCRIPTS/captua-names.sh" > "$UP/super/scripts/captua-names.sh"
 cp "$SCRIPTS/captua-env.sh" "$UP/super/scripts/captua-env.sh"
+# The templates keep /home/pi/captua: the install puts the checkout's path in.
+TEMPLATEPATHS="${TESTPATHS#*; }"
 for s in captua.service captua-secrets.service captua-mdns-alias.service captua-unresolved.conf captua-update-page.conf; do
-    sed "$TESTPATHS" "$SCRIPTS/$s" > "$UP/super/scripts/$s"
+    sed "$TEMPLATEPATHS" "$SCRIPTS/$s" > "$UP/super/scripts/$s"
 done
+[ ! -f "$SCRIPTS/provision-backend-env.sh" ] || cp "$SCRIPTS/provision-backend-env.sh" "$UP/super/scripts/provision-backend-env.sh"
 # install-system-helper.sh: installs what the real one does, into the root.
 cat > "$UP/super/scripts/install-system-helper.sh" <<'EOF'
 #!/bin/sh
@@ -503,7 +534,7 @@ if [ -f "\$HOME/.bashrc" ]; then
     . "\$HOME/.bashrc"
 fi
 if [[ "\$(tty)" == "/dev/tty1" ]] && [[ ! -f $R/boot/firmware/dtk-no-kiosk ]]; then
-    exec /home/pi/dtk/scripts/start-kiosk.sh
+    exec $R/home/pi/dtk/scripts/start-kiosk.sh
 fi
 PROFILE
     : > "$R/boot/firmware/dtk-no-kiosk"
@@ -526,10 +557,29 @@ run_case() {
     CASE_DIR="$WORK/cases/$(echo "$CASE" | tr ' /:' '___')"
     mkdir -p "$CASE_DIR"
     export CASE_DIR
-    PROJECT_ROOT="$CASE_DIR/checkout"
-    export PROJECT_ROOT
     export CAPTUA_TEST_ROOT="$CASE_DIR/root"
+    OLD_CO="$CAPTUA_TEST_ROOT/home/pi/dtk"; NEW_CO="$CAPTUA_TEST_ROOT/home/pi/captua"
+    PROJECT_ROOT="$OLD_CO"
+    export PROJECT_ROOT
+    mkdir -p "$CAPTUA_TEST_ROOT/home/pi"
     cp -R "$TEMPLATE" "$PROJECT_ROOT"
+    cp "$WORK/gitconfig" "$CASE_DIR/gitconfig"
+    printf '[safe]\n    directory = %s\n' "$OLD_CO" >> "$CASE_DIR/gitconfig"
+    export GIT_CONFIG_GLOBAL="$CASE_DIR/gitconfig"
+    # The pixi environment as 0.3.2 installs it, naming /home/pi/dtk.
+    mkdir -p "$PROJECT_ROOT/backend/.pixi/envs/default"
+    echo "$OLD_CO/backend" > "$PROJECT_ROOT/backend/.pixi/envs/default/prefix"
+    # As on the bench: the camera link, and gphoto2 from the lock's wheel.
+    # FAKE_ENV_PTH=0 drops the link; FAKE_ENV_GPHOTO2=source has the binding
+    # built from source.
+    sp="$PROJECT_ROOT/backend/.pixi/envs/default/lib/python3.11/site-packages"
+    mkdir -p "$sp/gphoto2-2.6.4.dist-info"
+    [ "${FAKE_ENV_PTH:-1}" = 0 ] || echo /usr/lib/python3/dist-packages > "$sp/system-packages.pth"
+    if [ "${FAKE_ENV_GPHOTO2:-wheel}" = source ]; then
+        echo "Tag: cp311-cp311-linux_aarch64" > "$sp/gphoto2-2.6.4.dist-info/WHEEL"
+    else
+        echo "Tag: cp311-cp311-manylinux_2_28_aarch64" > "$sp/gphoto2-2.6.4.dist-info/WHEEL"
+    fi
     [ -z "${FAKE_UNIT_AT:-}" ] || g -C "$PROJECT_ROOT" reset --hard "$FAKE_UNIT_AT"
     [ -z "${FAKE_UPSTREAM:-}" ] || g -C "$PROJECT_ROOT" branch --set-upstream-to="origin/$FAKE_UPSTREAM"
     old_unit
@@ -560,6 +610,11 @@ run_again() {
         bash "$script" "$@" 2>&1 </dev/null)"
     RC=$?
     echo "$OUT" >> "$CASE_DIR/out"
+    follow_checkout
+}
+# follow_checkout: PROJECT_ROOT is the checkout where it is now.
+follow_checkout() {
+    if [ -d "$NEW_CO" ]; then PROJECT_ROOT="$NEW_CO"; fi
 }
 
 # run_tty <answer> <script> [args...]: run the script on a terminal, answering
@@ -592,6 +647,7 @@ sys.exit(os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcod
 ' "$answer" "$script" "$@" 2>&1)"
     RC=$?
     echo "$OUT" >> "$CASE_DIR/out"
+    follow_checkout
 }
 R_() { printf '%s' "$CAPTUA_TEST_ROOT$1"; }
 has()     { case "$OUT" in *"$1"*) ok "says: $1" ;; *) fail "does not say: $1 (output in $CASE_DIR/out)" ;; esac; }
@@ -639,8 +695,16 @@ renamed() {
     exists /etc/systemd/system/captua.service.d/unresolved.conf
     exists /etc/systemd/system/captua.service.d/update-page.conf
     eq "$(cat "$R/etc/systemd/system/captua.service.d/hostname.conf" 2>/dev/null)" "$(printf '[Service]\nExecStartPre=-%s/usr/local/sbin/captua-mdns-alias --finish' "$R")" "a drop-in of its own is copied under captua.service.d, its names rewritten"
-    eq "$(sed -n 's/^WorkingDirectory=//p' "$R/etc/systemd/system/captua.service")" "$PROJECT_ROOT" "captua.service runs from the checkout where it is"
-    eq "$(sed -n 's/^ExecStart=//p' "$R/etc/systemd/system/captua-secrets.service")" "$PROJECT_ROOT/scripts/generate-secrets.sh" "captua-secrets.service runs the checkout's script"
+    eq "$(sed -n 's/^WorkingDirectory=//p' "$R/etc/systemd/system/captua.service")" "$R/home/pi/captua" "captua.service runs from /home/pi/captua"
+    eq "$(sed -n 's/^ExecStart=//p' "$R/etc/systemd/system/captua-secrets.service")" "$R/home/pi/captua/scripts/generate-secrets.sh" "captua-secrets.service runs the script in /home/pi/captua"
+    absent /home/pi/dtk
+    if [ -L "$R/home/pi/dtk" ]; then fail "a link is left at /home/pi/dtk"; else ok "no link at /home/pi/dtk"; fi
+    eq "$(git -C "$R/home/pi/captua" config --global --get-all safe.directory)" "$R/home/pi/captua" "safe.directory names the new path"
+    if grep -rlF "$R/home/pi/dtk" "$R/etc" "$R/usr/local" "$R/home/.bash_profile" 2>/dev/null | grep . >/dev/null; then
+        fail "an installed file still names the old checkout: $(grep -rlF "$R/home/pi/dtk" "$R/etc" "$R/usr/local" "$R/home/.bash_profile" | tr '\n' ' ')"
+    else
+        ok "no installed file names the old checkout"
+    fi
     enabled captua; enabled captua-secrets; enabled captua-mdns-alias
     not_enabled dtk; not_enabled dtk-secrets; not_enabled dtk-mdns-alias
     exists /usr/local/bin/captua-system-helper; absent /usr/local/bin/dtk-system-helper
@@ -657,12 +721,12 @@ renamed() {
     exists /etc/chromium/policies/managed/captua-no-password-manager.json
     exists /etc/systemd/journald.conf.d/captua.conf; absent /etc/systemd/journald.conf.d/dtk.conf
     if grep -qF "! -f $R/boot/firmware/captua-no-kiosk ]]" "$R/home/.bash_profile"; then ok "the kiosk's login block checks captua-no-kiosk"; else fail "the kiosk's login block: $(cat "$R/home/.bash_profile")"; fi
-    if grep -qxF "    exec /home/pi/dtk/scripts/start-kiosk.sh" "$R/home/.bash_profile"; then ok "the kiosk still starts from the checkout where it is"; else fail "the kiosk's start line changed"; fi
+    if grep -qxF "    exec $R/home/pi/captua/scripts/start-kiosk.sh" "$R/home/.bash_profile"; then ok "the kiosk starts from /home/pi/captua"; else fail "the kiosk's start line: $(grep exec "$R/home/.bash_profile")"; fi
     if grep -qF "$R/usr/local/sbin/captua-thd-sync" "$R/etc/systemd/system/triggerhappy.service.d/run-as-root.conf"; then ok "triggerhappy's drop-in names captua-thd-sync"; else fail "triggerhappy's drop-in still names the old file"; fi
     exists /boot/firmware/captua-no-kiosk; absent /boot/firmware/dtk-no-kiosk
     [ -n "${RENAME_KEEP_ORIGIN:-}" ] || eq "$(git -C "$PROJECT_ROOT" config --get remote.origin.url)" https://github.com/UCSB-AMPLab/captua.git "origin is the captua repository"
     absent /run/dtk-update-page.wanted
-    for r in service docker state volatile settings database systemd files kiosk boot origin finish; do row_is "$r" done; done
+    for r in service docker checkout environment state volatile settings database systemd files kiosk boot origin finish; do row_is "$r" done; done
     eq "$(record | sed -n 's/^from //p')" "$SHA_A" "the record names the version before"
     eq "$(record | sed -n 's/^role //p')" dtkadmin "the record names the old role"
     [ -n "${RENAME_KEEP_ORIGIN:-}" ] || eq "$(record | sed -n 's/^origin //p')" https://github.com/UCSB-AMPLab/digitization-toolkit-software.git "the record names the old origin"
@@ -676,7 +740,8 @@ installed() {
     has "Update complete!"
     head_is "$SHA_B" B
     eq "$(tail -n 1 "$CASE_DIR/sys/started")" B "B was started"
-    eq "$(tail -n 1 "$CASE_DIR/sys/started_units")" "captua $PROJECT_ROOT" "as captua.service, from the checkout"
+    eq "$(tail -n 1 "$CASE_DIR/sys/started_units")" "captua $CAPTUA_TEST_ROOT/home/pi/captua" "as captua.service, from /home/pi/captua"
+    unlogged "backend started on a stale environment"
     if [ -f "$CASE_DIR/sys/active_captua" ]; then ok "captua is active"; else fail "captua is not active"; fi
     eq "$(cat "$CAPTUA_TEST_ROOT/var/lib/captua/backups/last-deployed-SHA")" "$SHA_B" "last-deployed-SHA (under /var/lib/captua) names B"
     eq "$(sed -n 's/^image: //p' "$CAPTUA_TEST_ROOT/var/lib/captua/backups/last-deployed-frontend")" "$NEW_IMG" "last-deployed-frontend names the new image"
@@ -719,7 +784,7 @@ has "you can roll back with"
 eq "$(record | sed -n 's/^install //p')" done "the record is left as it was"
 
 echo "── A resume after a kill at each row ──"
-for row in service docker state volatile settings database systemd files kiosk boot origin finish; do
+for row in service docker checkout environment state volatile settings database systemd files kiosk boot origin finish; do
     CAPTUA_RENAME_KILL_AT="rename:$row" run_case "killed at $row" --yes
     eq "$RC" 137 "killed at $row (SIGKILL)"
     row_is "$row" started
@@ -812,14 +877,26 @@ eq "$RC" 1 "refused"
 has "CAPTUA_OFFSITE_REMOTE (in $CASE_DIR/root/var/lib/dtk/offsite.env"
 exists /var/lib/dtk
 
-echo "── Offline: no row needs the network ──"
-FAKE_UNIT_AT="$SHA_B" FAKE_SETUP='g -C "$PROJECT_ROOT" remote set-url origin "$WORK/nonexistent"' \
-    run_case "offline" --no-pull --offline --yes
+echo "── Offline: the rebuild of the environment needs the network ──"
+for how in --offline unreachable; do
+    if [ "$how" = --offline ]; then
+        FAKE_UNIT_AT="$SHA_B" run_case "offline, $how" --no-pull --offline --yes
+    else
+        FAKE_UNIT_AT="$SHA_B" FAKE_SETUP='g -C "$PROJECT_ROOT" remote set-url origin "$WORK/nonexistent"' \
+            run_case "offline, $how" --no-pull --yes
+    fi
+    eq "$RC" 1 "refused"
+    has "needs the internet"
+    absent /var/lib/captua-rename
+    exists /home/pi/dtk
+    exists /var/lib/dtk
+    if [ -f "$CASE_DIR/sys/active_dtk" ]; then ok "dtk is still active"; else fail "dtk is not active"; fi
+done
+echo "── An origin that is not the old GitHub URL is left as it is ──"
+FAKE_UNIT_AT="$SHA_B" FAKE_SETUP='g -C "$PROJECT_ROOT" remote set-url origin "$UP/super"' run_case "another origin" --no-pull --yes
 installed
 RENAME_KEEP_ORIGIN=1 renamed
-unlogged "git fetch"
-unlogged "docker pull"
-eq "$(git -C "$PROJECT_ROOT" config --get remote.origin.url)" "$WORK/nonexistent" "an origin that is not the old GitHub URL is left as it is"
+eq "$(git -C "$PROJECT_ROOT" config --get remote.origin.url)" "$UP/super" "the origin is left as it is"
 has "origin left as it is"
 
 echo "── Refused before the phase: a crossing record, a rollback across the merge ──"
@@ -907,7 +984,7 @@ has "THE MOVE TO THE CAPTUA NAMES STOPPED (row: state)"
 echo "── Round 1: a row is durable before it is recorded done ──"
 CAPTUA_TEST_DURABLE_LOG="$WORK/durable-sync" run_case "sync before done" --yes
 eq "$RC" 0 "the update succeeds"
-eq "$(awk -v r="durable write $CAPTUA_TEST_ROOT/var/lib/captua-rename" 'prev == "sync" && $0 == r { n++ } { prev = $0 } END { print n + 0 }' "$WORK/durable-sync")" 12 "each of the 12 rows is synced before the record says done"
+eq "$(awk -v r="durable write $CAPTUA_TEST_ROOT/var/lib/captua-rename" 'prev == "sync" && $0 == r { n++ } { prev = $0 } END { print n + 0 }' "$WORK/durable-sync")" 14 "each of the 14 rows is synced before the record says done"
 
 echo "── Round 1: the exit text says what was verified ──"
 FAKE_STOP_FAILS=dtk run_case "the stop fails" --yes
@@ -946,7 +1023,8 @@ t = open(p).read().replace("DATABASE_USER=dtkadmin\n", line + "\n")
 open(p, "w").write(t)' "$PROJECT_ROOT/.env" "$1"
 }
 for FORM in 'DATABASE_USER="dtkadmin"' "export DATABASE_USER='dtkadmin'"; do
-    FAKE_SETUP='set_dbuser "$FORM"' run_case "DATABASE_USER as $FORM" --yes
+    # (No "=" in a case's name: the fake sudo reads a word with one as a setting.)
+    FAKE_SETUP='set_dbuser "$FORM"' run_case "DATABASE_USER as ${FORM//=/ set to }" --yes
     installed
 done
 FAKE_SETUP='set_dbuser DATABASE_USER=someone' run_case "DATABASE_USER names another role" --yes
@@ -980,7 +1058,7 @@ fi
 FAKE_UNIT_AT="$SHA_B" FAKE_UPSTREAM=newscript run_case "direct pull, a new update.sh" --yes
 eq "$RC" 0 "the update succeeds"
 head_is "$SHA_D" D
-eq "$(grep -c "the phase runs in D's update.sh" "$CASE_DIR/log")" 1 "the phase runs once, in the fetched update.sh"
+if grep -q "the phase runs in D's update.sh" "$CASE_DIR/log"; then ok "the phase runs in the fetched update.sh"; else fail "the phase did not run in D's update.sh"; fi
 eq "$(grep -c '^  • service$' "$CASE_DIR/out")" 1 "the service row runs once"
 
 echo "── Round 2: the finish row syncs before it enables captua ──"
@@ -1038,6 +1116,114 @@ has "is a symbolic link"
 absent /var/lib/captua-rename
 exists /var/lib/dtk
 if [ -f "$CASE_DIR/sys/active_dtk" ]; then ok "dtk is still active"; else fail "dtk is not active"; fi
+
+echo "── R2b: the checkout's move ──"
+CAPTUA_RENAME_KILL_AT=environment:removed run_case "killed with the environment removed" --yes
+eq "$RC" 137 "killed with the environment removed"
+exists /home/pi/captua; absent /home/pi/dtk
+if [ -e "$NEW_CO/backend/.pixi/envs" ]; then fail "the old environment is still there"; else ok "the old environment is removed"; fi
+if [ -f "$CASE_DIR/sys/enabled_captua" ] || [ -f "$CASE_DIR/sys/enabled_dtk" ]; then fail "a unit would start on a reboot"; else ok "nothing starts on a reboot"; fi
+: > "$CASE_DIR/log"
+run_again "$PROJECT_ROOT/scripts/update.sh" --yes
+installed
+renamed
+FAKE_SETUP='mkdir -p "$NEW_CO"' run_case "mixed checkout: both" --yes
+eq "$RC" 1 "refused"
+has "cannot go on at its checkout row"
+absent /var/lib/captua-rename
+exists /home/pi/dtk
+FAKE_UNIT_AT="$SHA_B" FAKE_SETUP='export CAPTUA_TEST_OTHER_FS="$OLD_CO"' run_case "checkout: a different filesystem" --no-pull --yes
+unset CAPTUA_TEST_OTHER_FS
+eq "$RC" 1 "refused"
+has "not on the filesystem of"
+absent /var/lib/captua-rename
+exists /home/pi/dtk
+CAPTUA_RENAME_KILL_AT=rename:checkout run_case "killed right after the move" --yes
+eq "$RC" 137 "killed after the move"
+exists /home/pi/captua; absent /home/pi/dtk
+: > "$CASE_DIR/log"
+run_again "$PROJECT_ROOT/scripts/update.sh" --yes
+installed
+renamed
+FAKE_PIXI_FAIL=1 run_case "the rebuild fails" --yes
+eq "$RC" 1 "failed"
+has "THE MOVE TO THE CAPTUA NAMES STOPPED (row: environment)"
+has "sudo $CAPTUA_TEST_ROOT/home/pi/captua/scripts/update.sh"
+hasnt "sudo $CAPTUA_TEST_ROOT/home/pi/dtk/scripts/update.sh"
+echo "── R2b: the re-exec's marker, refused for one reason at a time ──"
+# A moved checkout with the checkout row done: every other check passes.
+CAPTUA_RENAME_KILL_AT=environment:removed run_case "re-exec marker" --yes
+row_is checkout done
+absent /home/pi/dtk
+for which in forged stale path; do
+    CASE="re-exec marker, $which"
+    : > "$CASE_DIR/log"
+    case "$which" in
+        forged) OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" CAPTUA_UPDATE_HANDOVER=1 CAPTUA_RENAME_REEXEC="$NEW_CO" CAPTUA_RENAME_REEXEC_PID=1 bash "$NEW_CO/scripts/update.sh" --yes 2>&1 </dev/null)"; RC=$? ;;
+        stale)  OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" CAPTUA_UPDATE_HANDOVER=1 CAPTUA_RENAME_REEXEC="$NEW_CO" CAPTUA_RENAME_REEXEC_PID=999999 bash "$NEW_CO/scripts/update.sh" --yes 2>&1 </dev/null)"; RC=$? ;;
+        path)   OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" CAPTUA_UPDATE_HANDOVER=1 CAPTUA_RENAME_REEXEC="$CASE_DIR/elsewhere" bash -c 'export CAPTUA_RENAME_REEXEC_PID=$$; exec bash "$1" --yes' _ "$NEW_CO/scripts/update.sh" 2>&1 </dev/null)"; RC=$? ;;
+    esac
+    eq "$RC" 1 "refused"
+    has "not a re-exec of this update"
+    case "$which" in
+        forged|stale) has "the marker names process"; hasnt "the marker names the checkout" ;;
+        path) has "the marker names the checkout"; hasnt "the marker names process" ;;
+    esac
+    row_is environment started
+done
+
+echo "── R2b round 1: what the environment needs beyond its lockfile ──"
+# envfile <file>: the file in the rebuilt environment.
+envfile() { printf '%s' "$PROJECT_ROOT/backend/.pixi/envs/default/lib/python3.11/site-packages/$1"; }
+FAKE_ENV_GPHOTO2=source run_case "both provisioned" --yes
+installed
+if [ -f "$(envfile system-packages.pth)" ]; then ok "the camera link is in the rebuilt environment"; else fail "no camera link after the rebuild"; fi
+eq "$(cat "$(envfile gphoto2-2.6.4.dist-info/WHEEL)")" "Tag: cp311-cp311-linux_aarch64" "gphoto2 is built from source again"
+before "pixi run setup-camera-link" "systemctl start captua"
+before "pixi run python -m pip install" "systemctl start captua"
+run_case "the bench's environment" --yes
+installed
+if [ -f "$(envfile system-packages.pth)" ]; then ok "the camera link is restored"; else fail "no camera link after the rebuild"; fi
+eq "$(cat "$(envfile gphoto2-2.6.4.dist-info/WHEEL)")" "Tag: cp311-cp311-manylinux_2_28_aarch64" "gphoto2 stays the lock's wheel"
+unlogged "pixi run python -m pip install"
+FAKE_ENV_PTH=0 run_case "neither provisioned" --yes
+installed
+if [ -e "$(envfile system-packages.pth)" ]; then fail "a camera link was added"; else ok "no camera link is added"; fi
+unlogged "pixi run setup-camera-link"
+unlogged "pixi run python -m pip install"
+for what in camera gphoto2; do
+    FAKE_ENV_GPHOTO2=source FAKE_PROVISION_FAIL="$what" run_case "provisioning fails: $what" --yes
+    eq "$RC" 1 "failed"
+    has "THE MOVE TO THE CAPTUA NAMES STOPPED (row: environment)"
+    row_is environment started
+    unlogged "systemctl start captua"
+done
+FAKE_ENV_GPHOTO2=source CAPTUA_RENAME_KILL_AT=environment:installed run_case "killed before the provisioning" --yes
+eq "$RC" 137 "killed after the install"
+: > "$CASE_DIR/log"
+run_again "$PROJECT_ROOT/scripts/update.sh" --yes
+installed
+if [ -f "$(envfile system-packages.pth)" ]; then ok "the resume adds the camera link"; else fail "the resume did not add the camera link"; fi
+eq "$(cat "$(envfile gphoto2-2.6.4.dist-info/WHEEL)")" "Tag: cp311-cp311-linux_aarch64" "the resume builds gphoto2 from source"
+
+echo "── R2b round 1: a cut inside the safe.directory replacement ──"
+CAPTUA_RENAME_KILL_AT=safe:between run_case "killed inside safe.directory" --yes
+eq "$RC" 137 "killed inside the replacement"
+: > "$CASE_DIR/log"
+run_again "$PROJECT_ROOT/scripts/update.sh" --yes
+installed
+eq "$(git -C "$NEW_CO" config --global --get-all safe.directory)" "$NEW_CO" "safe.directory names the new path after the resume"
+
+echo "── R2b round 1: a retry's disk check uses the recorded size ──"
+FAKE_SETUP='dd if=/dev/zero of="$PROJECT_ROOT/backend/.pixi/envs/default/big" bs=1024 count=20480 2>/dev/null' \
+    CAPTUA_RENAME_KILL_AT=environment:removed run_case "a partial environment on retry" --yes
+eq "$RC" 137 "killed with the environment removed"
+mkdir -p "$NEW_CO/backend/.pixi/envs/default"; echo partial > "$NEW_CO/backend/.pixi/envs/default/partial"
+: > "$CASE_DIR/log"
+CAPTUA_TEST_DF_AVAIL_KB=$((2097152 + 30720)) run_again "$PROJECT_ROOT/scripts/update.sh" --yes
+eq "$RC" 1 "refused"
+has "needs about"
+row_is state pending
 
 echo ""
 echo "Passed: $PASS  Failed: $FAIL"

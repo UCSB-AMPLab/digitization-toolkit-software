@@ -95,6 +95,9 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A shell started in the checkout before the rename phase moved it keeps the
+# old path as its logical directory; the physical one is where the file is.
+[ -e "$SCRIPT_DIR/update.sh" ] || SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 # shellcheck source=captua-env.sh
 . "$SCRIPT_DIR/captua-env.sh"
@@ -157,11 +160,16 @@ esac
 # row's work and before the record says it is done; role:created and
 # role:renamed inside the database row, after the temporary superuser is
 # created and after the role is renamed. Never set it on an appliance in
-# service. state:first comes after the state row's first rename, and
-# finish:between between the finish row's two boot guards.
+# service. state:first comes after the state row's first rename,
+# finish:between between the finish row's two boot guards, and
+# environment:removed between the removal of the pixi environment and its
+# install, environment:installed between the install and what the backend
+# needs beyond the lockfile, and safe:between between the two halves of a
+# safe.directory replacement. CAPTUA_TEST_DF_AVAIL_KB stands in for the free
+# space df reports.
 RENAME_KILL_AT="${CAPTUA_RENAME_KILL_AT:-}"
 case "$RENAME_KILL_AT" in
-    ""|rename:service|rename:docker|rename:state|rename:volatile|rename:settings|rename:database|rename:systemd|rename:files|rename:kiosk|rename:boot|rename:origin|rename:finish|role:created|role:renamed|state:first|finish:between) ;;
+    ""|rename:service|rename:docker|rename:state|rename:volatile|rename:settings|rename:database|rename:systemd|rename:files|rename:kiosk|rename:boot|rename:origin|rename:finish|rename:checkout|rename:environment|environment:removed|environment:installed|safe:between|role:created|role:renamed|state:first|finish:between) ;;
     *) echo "✗ CAPTUA_RENAME_KILL_AT='$RENAME_KILL_AT' is not a point this script knows (test only)."
        exit 2 ;;
 esac
@@ -270,6 +278,31 @@ handover_lock_check() {
     [ "$CAPTUA_UPDATE_HANDOVER_LOCK" != held ] || take_new_lock
     UPDATE_LOCK="$CAPTUA_UPDATE_HANDOVER_LOCK"
 }
+# The rename phase's re-exec (rename_reexec): after the checkout moves, the
+# run goes on in the update.sh at the new path, in this same process, with
+# the hand-over's marker and fields and CAPTUA_RENAME_REEXEC=<new checkout>,
+# CAPTUA_RENAME_REEXEC_PID=<this process>. Refused here, before anything,
+# unless the marker names this process and this checkout and goes with a
+# hand-over marker; rename_reexec_accept checks the rest once the record is
+# read.
+RENAME_REEXEC_IN=0
+if [ -n "${CAPTUA_RENAME_REEXEC+x}" ]; then
+    reexec_why=""
+    if [ "${CAPTUA_RENAME_REEXEC_PID:-}" != "$$" ]; then
+        reexec_why="the marker names process ${CAPTUA_RENAME_REEXEC_PID:-(none)}, and this is $$"
+    elif [ "$CAPTUA_RENAME_REEXEC" != "$PROJECT_ROOT" ]; then
+        reexec_why="the marker names the checkout $CAPTUA_RENAME_REEXEC, and this one is $PROJECT_ROOT"
+    elif [ "$HANDOVER_IN" -ne 1 ]; then
+        reexec_why="it carries no hand-over marker"
+    fi
+    if [ -n "$reexec_why" ]; then
+        echo "✗ This run carries the rename phase's re-exec marker (CAPTUA_RENAME_REEXEC), but"
+        echo "  it is not a re-exec of this update: $reexec_why."
+        echo "  Nothing has been changed. Run update.sh without the marker."
+        exit 1
+    fi
+    RENAME_REEXEC_IN=1
+fi
 if [ "$HANDOVER_IN" -eq 1 ]; then
     handover_lock_check
 else
@@ -547,8 +580,8 @@ state_publish() {
 # The rename phase. A unit that still carries the dtk names (0.3.2 and
 # earlier) moves to the captua names once, on its first update to this
 # release, before anything else in that update reads or writes state. The
-# names are in scripts/captua-names.sh. The phase runs from the checkout
-# where it is (R2b moves the checkout itself).
+# names are in scripts/captua-names.sh. The checkout itself moves too, and
+# the run goes on from its new path.
 #
 # The record. One file, RENAME_RECORD, beside the directories the phase
 # renames and never inside one of them, so that it is at the same path
@@ -565,6 +598,13 @@ state_publish() {
 #   row <row> <state>    one line per row, in order: pending, started or done
 #   install <step>       after the phase: installing, migrating, starting, done
 #   dump <path>          at migrating: the dump taken with the backend stopped
+#   envkb <KB>           the pixi environment's size before it was removed
+#   envpth yes|no        whether it held system-packages.pth
+#   envgphoto2 source|wheel|none
+#                        its python-gphoto2: built from source (its WHEEL's
+#                        Tag is a plain linux_ tag), the lock's wheel, or none
+#   safedir root=0|1,owner=0|1
+#                        which git configurations trusted the old checkout
 # The first write happens before the phase changes anything; every row is
 # marked started before its work and done after it, so a power cut or a
 # failure resumes at the first row not done, and a rollback reads which rows
@@ -582,6 +622,16 @@ state_publish() {
 #             the state row would create an empty /var/lib/dtk and an empty
 #             database in it), and the frontend image is tagged
 #             captua-frontend; the dtk-frontend tags stay.
+#   checkout  the checkout renamed to /home/pi/captua, in one rename on one
+#             filesystem, with git's safe.directory entries; the run then
+#             goes on from the new path (rename_reexec). After docker, so that
+#             no container keeps the old path in its labels; before every row
+#             that installs or records a path in the checkout (database's
+#             `up -d db`, systemd's units, kiosk's login block).
+#   environment
+#             the pixi environment, which names the checkout's path inside,
+#             removed and installed again from the lockfile. Before anything
+#             can start the backend: the units stay disabled until finish.
 #   state     /var/lib/dtk, /var/log/dtk and /etc/dtk renamed, each in one
 #             rename on its own filesystem. Everything after reads them by
 #             their new names.
@@ -603,7 +653,9 @@ state_publish() {
 #   origin    the checkout's origin set to RENAME_ORIGIN.
 #   finish    captua enabled where dtk was, the start flag set (the rename
 #             record owns it until the install reaches starting).
-# No row needs the network.
+# The environment row needs the network: while it or the checkout row is not
+# done, the phase refuses before any change when the run is --offline or
+# cannot reach the remote, and when the disk lacks the room for the install.
 #
 # After the phase the update runs as any update, on the new names, with
 # one difference: the version before it cannot run under them, so a failure
@@ -611,7 +663,9 @@ state_publish() {
 # carries the install's step, as the crossing record's does.
 # ---------------------------------------------------------------------------
 RENAME_RECORD="/var/lib/captua-rename"
-RENAME_ROWS="service docker state volatile settings database systemd files kiosk boot origin finish"
+# The checkout's path as the unit templates in scripts/ spell it.
+RENAME_TEMPLATE_CHECKOUT="/home/pi/captua"
+RENAME_ROWS="service docker checkout environment state volatile settings database systemd files kiosk boot origin finish"
 RENAME_ORIGIN="https://github.com/UCSB-AMPLab/captua.git"
 RENAME_TMP_ROLE="captua_rename_tmp"
 RENAME_PROFILE="$CAPTUA_USER_HOME/.bash_profile"
@@ -622,6 +676,10 @@ RENAME_NEEDED=0
 RENAMED=0
 RENAME_CHANGED=0
 RENAME_BEGUN=0
+# This run reached the remote: a handed-over run (the previous script pulled,
+# or this run's own first process did), or 0b's fetch.
+RENAME_FETCHED=0
+[ "$HANDOVER_IN" -ne 1 ] || RENAME_FETCHED=1
 RENAME_REFUSED=0
 # The unit that serves: captua, or the old unit before the phase.
 SERVING_UNIT=captua
@@ -634,6 +692,13 @@ RENAME_ACTIVE=""
 RENAME_FILES=""
 RENAME_INSTALL=""
 RENAME_DUMP=""
+# What the pixi environment held before the environment row removes it, and
+# which git configurations trusted the checkout's old path, recorded before
+# the rows change them (see the record's lines above).
+RENAME_ENV_KB=""
+RENAME_ENV_PTH=""
+RENAME_ENV_GPHOTO2=""
+RENAME_SAFEDIR=""
 
 # names_of <kind>: "<old>|<new>" for each name of that kind; absolute paths
 # only with --abs.
@@ -648,11 +713,9 @@ names_of() {
         printf '%s\n' "$rest"
     done
 }
-# rename_path_map: the path names, the checkout's left out (R2b moves it).
+# rename_path_map: the path names.
 rename_path_map() {
-    local checkout
-    checkout="$(captua_name_old /home/pi/captua)"
-    names_of path | grep -vF "$checkout|"
+    names_of path
 }
 # rename_new_path <path>: <path> with an old directory prefix (a path name)
 # replaced by its new one; unchanged when it has none.
@@ -684,13 +747,18 @@ rename_old_path() {
 rename_present() { [ -e "$1" ] || [ -L "$1" ]; }
 
 # The map RENAME_PY applies to a file's text: every path, unit and installed
-# file name, longest first, the checkout's path left out.
+# file name, longest first. The checkout's path is replaced only as a whole
+# path ("old|new|whole"): /home/pi/dtk.pre-merge, the crossing's previous
+# checkout, keeps its name.
 rename_text_map() {
     local pair checkout
     checkout="$(captua_name_old /home/pi/captua)"
     { names_of path; names_of unit; names_of installed-file; } | while IFS= read -r pair; do
-        [ "${pair%%|*}" != "$checkout" ] || continue
-        printf '%s\n' "$pair"
+        if [ "${pair%%|*}" = "$checkout" ]; then
+            printf '%s|whole\n' "$pair"
+        else
+            printf '%s\n' "$pair"
+        fi
     done
 }
 # RENAME_PY: the phase's file work, each durable.
@@ -700,9 +768,10 @@ rename_text_map() {
 #   copymap <old> <new>       <new> written with <old>'s text through the
 #                             map on stdin ("old|new" lines), <old>'s mode
 #                             and owner; a directory copied file by file.
-#   install <src> <new> <mode> <checkout>
-#                             <new> written from <src>, with /home/pi/captua
-#                             replaced by <checkout>, root's.
+#   install <src> <new> <mode> <checkout> <template>
+#                             <new> written from <src>, with the checkout's
+#                             path in the templates (<template>) replaced by
+#                             <checkout>, root's.
 #   sub <file> <from> <to>    <from> replaced by <to> in <file>, in place,
 #                             through a temporary file: its mode and owner kept.
 #   env check|apply <file>... the DTK_ settings (see rename_settings).
@@ -734,19 +803,26 @@ def write(path, data, mode, uid, gid):
     os.rename(tmp, path)
     fsync_dir(os.path.dirname(path) or ".")
 def mapped(text, pairs):
-    for old, new in pairs:
-        text = text.replace(old, new)
+    for old, new, whole in pairs:
+        if whole:
+            text = re.sub(re.escape(old) + r"(?![A-Za-z0-9_.-])", lambda m: new, text)
+        else:
+            text = text.replace(old, new)
     return text
 def read_pairs():
     pairs = []
     for line in sys.stdin.read().splitlines():
-        old, sep, new = line.partition("|")
+        old, sep, rest = line.partition("|")
+        new, _, flag = rest.partition("|")
         if sep and old:
-            pairs.append((old, new))
+            pairs.append((old, new, flag == "whole"))
     pairs.sort(key=lambda p: -len(p[0]))
     return pairs
 op = sys.argv[1]
 if op == "samefs":
+    # Test only: CAPTUA_TEST_OTHER_FS=<path> reads <path> as on another filesystem.
+    if os.environ.get("CAPTUA_TEST_OTHER_FS") and os.environ["CAPTUA_TEST_OTHER_FS"] == sys.argv[2]:
+        sys.exit(1)
     a = os.lstat(sys.argv[2]).st_dev
     b = os.stat(os.path.dirname(sys.argv[3])).st_dev
     sys.exit(0 if a == b else 1)
@@ -786,9 +862,9 @@ elif op == "copymap":
     else:
         one(old, new)
 elif op == "install":
-    src, new, mode, checkout = sys.argv[2], sys.argv[3], int(sys.argv[4], 8), sys.argv[5]
+    src, new, mode, checkout, template = sys.argv[2], sys.argv[3], int(sys.argv[4], 8), sys.argv[5], sys.argv[6]
     with open(src, encoding="utf-8") as f:
-        text = f.read().replace("/home/pi/captua", checkout)
+        text = f.read().replace(template, checkout)
     os.makedirs(os.path.dirname(new), exist_ok=True)
     write(new, text.encode("utf-8"), mode, 0, 0)
 elif op == "sub":
@@ -820,7 +896,7 @@ elif op in ("env", "envset"):
     mode, files = sys.argv[2], sys.argv[3:]
     prefixes = read_pairs()
     def value_of(v):
-        for old, new in prefixes:
+        for old, new, _ in prefixes:
             v = re.sub(re.escape(old) + r"(?=$|[/\"\x27\s:])", new, v)
         return v
     # The value a shell gives the line: the text inside one pair of matching
@@ -925,6 +1001,10 @@ rename_load() {
                 printf -v "RENAME_ROW_${rest%% *}" '%s' "${rest#* }" ;;
             install) RENAME_INSTALL="$rest" ;;
             dump) RENAME_DUMP="$rest" ;;
+            envkb) RENAME_ENV_KB="$rest" ;;
+            envpth) RENAME_ENV_PTH="$rest" ;;
+            envgphoto2) RENAME_ENV_GPHOTO2="$rest" ;;
+            safedir) RENAME_SAFEDIR="$rest" ;;
         esac
     done < <(tail -n +2 "$RENAME_RECORD")
     for row in $RENAME_ROWS; do
@@ -960,6 +1040,10 @@ rename_render() {
     done
     [ -z "$RENAME_INSTALL" ] || echo "install $RENAME_INSTALL"
     [ -z "$RENAME_DUMP" ] || echo "dump $RENAME_DUMP"
+    [ -z "$RENAME_ENV_KB" ] || echo "envkb $RENAME_ENV_KB"
+    [ -z "$RENAME_ENV_PTH" ] || echo "envpth $RENAME_ENV_PTH"
+    [ -z "$RENAME_ENV_GPHOTO2" ] || echo "envgphoto2 $RENAME_ENV_GPHOTO2"
+    [ -z "$RENAME_SAFEDIR" ] || echo "safedir $RENAME_SAFEDIR"
 }
 # rename_write: the record as the variables say, durably. Non-zero on
 # failure; every caller stops there.
@@ -1079,10 +1163,23 @@ rename_docker() {
     printf '%s %s %s\n' "$p" "${i%%|*}" "${i#*|}"
 }
 rename_detect() {
-    local row="$1" started st old_p new_p old_i new_i oc nc oi ni f
+    local row="$1" started st old_p new_p old_i new_i oc nc oi ni f o n
     started="$(rename_row_state "$row")"
     case "$row" in
-        service|finish|database) echo todo ;;
+        service|finish|database|environment) echo todo ;;
+        checkout)
+            read -r o n < <(rename_checkout_pair)
+            if [ -L "$o" ]; then
+                echo "mixed: $o is a symbolic link"
+            elif rename_present "$o" && rename_present "$n"; then
+                echo "mixed: both $o and $n exist"
+            elif [ "$PROJECT_ROOT" = "$n" ] && rename_absent "$o"; then
+                echo done
+            elif [ "$PROJECT_ROOT" = "$o" ] && rename_absent "$n"; then
+                echo todo
+            else
+                echo "mixed: this update runs from $PROJECT_ROOT, which is neither $o nor $n"
+            fi ;;
         docker)
             read -r old_p new_p old_i new_i < <(rename_docker)
             if ! oc="$(docker ps -aq --filter "label=com.docker.compose.project=$old_p" 2>/dev/null)" \
@@ -1120,6 +1217,7 @@ rename_detect() {
         kiosk)
             st=done
             if grep -qF "$(captua_name_old /boot/firmware/captua-no-kiosk)" "$RENAME_PROFILE" 2>/dev/null \
+                    || grep -qF "$(captua_name_old /home/pi/captua)/" "$RENAME_PROFILE" 2>/dev/null \
                     || grep -qF "$(captua_name_old /usr/local/sbin/captua-thd-sync)" "$RENAME_THD_DROPIN" 2>/dev/null; then
                 st=todo
             fi
@@ -1131,7 +1229,7 @@ rename_detect() {
 
 # ── Before the phase: what refuses it, with nothing changed. ───────────────
 rename_preflight() {
-    local old_etc old_lib f row st pair flagged rc changed
+    local old_etc old_lib f row st pair flagged rc changed o n
     old_etc="$(captua_name_old /etc/captua)"
     old_lib="$(captua_name_old /var/lib/captua)"
     # The checkout is the commit this run installs, as committed: no index
@@ -1215,6 +1313,31 @@ rename_preflight() {
                     "  then run this again." ;;
         esac
     done
+    if [ "$(rename_row_state checkout)" != done ]; then
+        read -r o n < <(rename_checkout_pair)
+        if rename_present "$o" && ! rename_py samefs "$o" "$n"; then
+            rename_refuse "✗ $o is not on the filesystem of $(dirname "$n"), so it cannot be" \
+                "  renamed to $n in one step."
+        fi
+    fi
+    # The pixi environment is installed again at the new path (the move
+    # leaves it naming the old one), which needs the internet and room.
+    if [ "$(rename_row_state checkout)" != done ] || [ "$(rename_row_state environment)" != done ]; then
+        if [ "$OFFLINE" -eq 1 ]; then
+            rename_refuse "✗ This update moves the checkout to $(rename_checkout_pair | cut -d' ' -f2) and installs" \
+                "  the backend's environment there again, which needs the internet, and this" \
+                "  run is --offline. Run it again on a network."
+        fi
+        if [ "$RENAME_FETCHED" -ne 1 ]; then
+            if ! run_as_repo_owner git -C "$PROJECT_ROOT" fetch origin >/dev/null 2>&1; then
+                rename_refuse "✗ Could not reach the remote to fetch. This update moves the checkout and" \
+                    "  installs the backend's environment again, which needs the internet." \
+                    "  Run it again on a network."
+            fi
+            RENAME_FETCHED=1
+        fi
+        rename_disk_check
+    fi
     if [ "$(rename_row_state state)" != done ]; then
         while IFS= read -r pair; do
             rename_present "${pair%%|*}" || continue
@@ -1409,7 +1532,7 @@ rename_install_one() {   # rename_install_one <old> <new>
     fi
     src="$(rename_unit_source "$2")"
     if [ -n "$src" ]; then
-        rename_py install "$src" "$2" 0644 "$PROJECT_ROOT"
+        rename_py install "$src" "$2" 0644 "$PROJECT_ROOT" "$RENAME_TEMPLATE_CHECKOUT"
     else
         rename_text_map | rename_py copymap "$1" "$2"
     fi
@@ -1460,6 +1583,8 @@ rename_do_kiosk() {
     o="$(captua_name_old /boot/firmware/captua-no-kiosk)"
     if [ -f "$RENAME_PROFILE" ]; then
         rename_py sub "$RENAME_PROFILE" "$o" /boot/firmware/captua-no-kiosk || return 1
+        # The kiosk's start line: the checkout where it is now.
+        rename_py sub "$RENAME_PROFILE" "$(captua_name_old /home/pi/captua)/" /home/pi/captua/ || return 1
     fi
     o="$(captua_name_old /usr/local/sbin/captua-thd-sync)"
     if [ -f "$RENAME_THD_DROPIN" ]; then
@@ -1511,6 +1636,195 @@ rename_do_finish() {
     esac
 }
 
+# rename_checkout_pair: "<old> <new>", the checkout's two paths.
+rename_checkout_pair() {
+    printf '%s %s\n' "$(captua_name_old /home/pi/captua)" /home/pi/captua
+}
+# rename_run_dir: the scripts directory of the checkout as it is now, for the
+# command a stop message gives.
+rename_run_dir() {
+    local o n
+    read -r o n < <(rename_checkout_pair)
+    if rename_absent "$o" && [ -e "$n/scripts/update.sh" ]; then
+        printf '%s' "$n/scripts"
+    else
+        printf '%s' "$SCRIPT_DIR"
+    fi
+}
+# rename_disk_check: the environment's install at its peak holds a new
+# environment beside the package cache, which may have to be filled again:
+# twice the environment as it is, and the 2 GB a unit keeps free.
+rename_disk_check() {
+    local env_kb need_kb avail_kb
+    # The environment's size as recorded before the row removed it; before
+    # that, as it is now; with neither, 1 GB. A partial environment that a
+    # cut install left is no measure of the next.
+    env_kb="$RENAME_ENV_KB"
+    if [ -z "$env_kb" ] && [ "$(rename_row_state environment)" = pending ]; then
+        env_kb="$(du -sk "$PROJECT_ROOT/backend/.pixi/envs" 2>/dev/null | cut -f1)"
+    fi
+    [ -n "$env_kb" ] || env_kb=1048576
+    need_kb=$(( env_kb * 2 + 2097152 ))
+    avail_kb="${CAPTUA_TEST_DF_AVAIL_KB:-$(df -Pk "$PROJECT_ROOT" 2>/dev/null | awk 'NR == 2 { print $4 }')}"
+    if [ -z "$avail_kb" ]; then
+        rename_refuse "✗ Could not read the free space on $PROJECT_ROOT's filesystem (df)."
+    fi
+    if [ "$avail_kb" -lt "$need_kb" ]; then
+        rename_refuse "✗ Installing the backend's environment again needs about $((need_kb / 1024)) MB free on" \
+            "  $PROJECT_ROOT's filesystem (twice the environment, and the 2 GB reserve);" \
+            "  $((avail_kb / 1024)) MB are free. Free some space, then run this again."
+    fi
+}
+# The checkout row: one rename on one filesystem, then git's safe.directory
+# entries naming /home/pi/dtk (root's and the checkout owner's global
+# configuration). The run then goes on from the new path (rename_reexec).
+RENAME_MOVED=0
+# rename_safe_has <path> <run-as...>: the global configuration of that user
+# trusts <path>.
+rename_safe_has() {
+    local path="$1" v
+    shift
+    while IFS= read -r v; do
+        [ "$v" != "$path" ] || return 0
+    done < <("$@" git config --global --get-all safe.directory 2>/dev/null)
+    return 1
+}
+# rename_safe_directory <held> <old> <new> <run-as...>: in that user's
+# global configuration, the new path trusted where the record says the old
+# one was (<held> 1), then the old entry removed. Added before removed, and
+# the record taken before either, so a cut at any point is finished by the
+# next run.
+rename_safe_directory() {
+    local held="$1" old="$2" new="$3"
+    shift 3
+    if [ "$held" = 1 ] && ! rename_safe_has "$new" "$@"; then
+        "$@" git config --global --add safe.directory "$new" || return 1
+    fi
+    rename_kill_point safe:between
+    if rename_safe_has "$old" "$@"; then
+        "$@" git config --global --unset-all safe.directory "^$(printf '%s' "$old" | sed 's/[][\.*^$/]/\\&/g')\$" || return 1
+    fi
+}
+rename_do_checkout() {
+    local o n
+    read -r o n < <(rename_checkout_pair)
+    if rename_present "$o"; then
+        rename_absent "$n" || { echo "✗ Both $o and $n exist."; return 1; }
+        rename_py rename "$o" "$n" || { echo "✗ Could not rename $o to $n."; return 1; }
+        RENAME_MOVED=1
+        echo "    $o → $n"
+    fi
+    local root=0 owner=0
+    if [ -z "$RENAME_SAFEDIR" ]; then
+        if rename_safe_has "$o"; then root=1; fi
+        if rename_safe_has "$o" run_as_repo_owner; then owner=1; fi
+        RENAME_SAFEDIR="root=$root,owner=$owner"
+        rename_write || return 1
+    fi
+    case ",$RENAME_SAFEDIR," in *",root=1,"*) root=1 ;; *) root=0 ;; esac
+    case ",$RENAME_SAFEDIR," in *",owner=1,"*) owner=1 ;; *) owner=0 ;; esac
+    rename_safe_directory "$root" "$o" "$n" || { echo "✗ Could not update git's safe.directory for root."; return 1; }
+    rename_safe_directory "$owner" "$o" "$n" run_as_repo_owner || { echo "✗ Could not update git's safe.directory for $REPO_USER."; return 1; }
+}
+# The environment row: the environment the move left, which names /home/pi/dtk
+# in its scripts and libraries (and which `pixi install` reports as
+# installed and does not relink), removed and installed again from the
+# lockfile, unchanged (--locked). What the old environment held beyond the
+# lockfile (the camera link, a python-gphoto2 built from source) is recorded
+# first and given back by scripts/provision-backend-env.sh, the steps
+# setup.sh runs, before the row is done.
+rename_do_environment() {
+    local envs="$PROJECT_ROOT/backend/.pixi/envs" wheel tag
+    # What the environment holds beyond its lockfile, read before it goes and
+    # recorded, so that a run cut after the removal still knows.
+    if [ -z "$RENAME_ENV_PTH" ] && rename_present "$envs"; then
+        RENAME_ENV_KB="$(du -sk "$envs" 2>/dev/null | cut -f1)"
+        RENAME_ENV_PTH=no
+        if ls "$envs"/default/lib/python3*/site-packages/system-packages.pth >/dev/null 2>&1; then
+            RENAME_ENV_PTH=yes
+        fi
+        RENAME_ENV_GPHOTO2=none
+        wheel="$(ls "$envs"/default/lib/python3*/site-packages/gphoto2-*.dist-info/WHEEL 2>/dev/null | head -n 1)"
+        if [ -n "$wheel" ]; then
+            tag="$(sed -n 's/^Tag: *//p' "$wheel" | head -n 1)"
+            case "$tag" in
+                *manylinux*|*musllinux*) RENAME_ENV_GPHOTO2=wheel ;;
+                *linux_*) RENAME_ENV_GPHOTO2=source ;;
+                *) RENAME_ENV_GPHOTO2=wheel ;;
+            esac
+        fi
+        rename_write || return 1
+    fi
+    if rename_present "$envs"; then
+        rm -rf "$envs" || { echo "✗ Could not remove $envs."; return 1; }
+    fi
+    rename_kill_point environment:removed
+    echo "    installing the backend's environment at $PROJECT_ROOT/backend..."
+    ( cd "$PROJECT_ROOT/backend" && run_as_user "$PIXI_BIN" install --locked ) \
+        || { echo "✗ pixi install failed at $PROJECT_ROOT/backend."; return 1; }
+    rename_kill_point environment:installed
+    # What the old environment had beyond the lockfile, given back before the
+    # row is done; a step that cannot be redone fails the row.
+    if [ "$RENAME_ENV_PTH" = yes ]; then
+        run_as_user "$SCRIPT_DIR/provision-backend-env.sh" --camera-link \
+            || { echo "✗ Could not link the system camera libraries into the environment."; return 1; }
+    fi
+    if [ "$RENAME_ENV_GPHOTO2" = source ]; then
+        run_as_user "$SCRIPT_DIR/provision-backend-env.sh" --gphoto2-source \
+            || { echo "✗ Could not build python-gphoto2 from source in the environment."; return 1; }
+    fi
+}
+# rename_reexec: the run goes on in the update.sh of the moved checkout, by
+# exec in this process, as at the hand-over (hand_over): the locks stay on
+# descriptors 9 and 8, the trap is the new script's, and the marker carries
+# what this run knows. Nothing after this uses /home/pi/dtk.
+rename_reexec() {
+    local n to
+    read -r _ n < <(rename_checkout_pair)
+    to="$(run_as_repo_owner git -C "$n" rev-parse HEAD 2>/dev/null || true)"
+    export CAPTUA_UPDATE_HANDOVER="$HANDOVER_VERSION" \
+        CAPTUA_UPDATE_HANDOVER_PID="$$" \
+        CAPTUA_UPDATE_HANDOVER_ROOT="$n" \
+        CAPTUA_UPDATE_HANDOVER_FROM="${PRE_HEAD:-$to}" \
+        CAPTUA_UPDATE_HANDOVER_TO="$to" \
+        CAPTUA_UPDATE_HANDOVER_RESTORE_SHA="$RESTORE_SHA" \
+        CAPTUA_UPDATE_HANDOVER_RESTORE_SOURCE="$RESTORE_SHA_SOURCE" \
+        CAPTUA_UPDATE_HANDOVER_PREV_STATE="$PREV_RECORD_STATE" \
+        CAPTUA_UPDATE_HANDOVER_PREV_SHA="$PREV_DEPLOYED_SHA" \
+        CAPTUA_UPDATE_HANDOVER_LOCK="$UPDATE_LOCK" \
+        CAPTUA_UPDATE_HANDOVER_FRONTEND_IMAGE="$FRONTEND_IMAGE" \
+        CAPTUA_UPDATE_HANDOVER_FRONTEND_SAVED="$SAVED_FRONTEND_IMAGE" \
+        CAPTUA_UPDATE_HANDOVER_FRONTEND_TAG="$SAVED_FRONTEND_TAG" \
+        CAPTUA_UPDATE_HANDOVER_TREE_TOUCHED="$TREE_TOUCHED" \
+        CAPTUA_UPDATE_HANDOVER_MODS_DIR="$MODS_DIR" \
+        CAPTUA_RENAME_REEXEC="$n" \
+        CAPTUA_RENAME_REEXEC_PID="$$"
+    echo "→ The checkout is at $n; this update goes on from there."
+    shopt -s execfail
+    exec "$BASH" "$n/scripts/update.sh" "${ORIG_ARGS[@]}"
+    echo "✗ Could not start $n/scripts/update.sh."
+    exit 1
+}
+# rename_reexec_accept: the rest of the re-exec marker's checks, once the
+# record is read: the old checkout is gone and the record says the checkout
+# row is done.
+rename_reexec_accept() {
+    local o n why=""
+    [ "$RENAME_REEXEC_IN" -eq 1 ] || return 0
+    read -r o n < <(rename_checkout_pair)
+    if rename_present "$o"; then
+        why="$o still exists"
+    elif [ "$(rename_row_state checkout)" != done ]; then
+        why="the record does not say the checkout was moved"
+    fi
+    if [ -n "$why" ]; then
+        echo "✗ This run carries the rename phase's re-exec marker, but it is not a re-exec"
+        echo "  of this update: $why."
+        exit 1
+    fi
+    unset CAPTUA_RENAME_REEXEC CAPTUA_RENAME_REEXEC_PID
+}
+
 # rename_phase: the phase, from the first row not done.
 rename_phase() {
     local row pair u enabled="" active="" st
@@ -1528,7 +1842,7 @@ rename_phase() {
             if systemctl is-active --quiet "$u" 2>/dev/null; then active="$active${active:+,}$u"; fi
         done < <(rename_unit_names)
         RENAME_ENABLED="$enabled"; RENAME_ACTIVE="$active"
-        RENAME_FILES="$( { rename_state_pairs; rename_unit_pairs; names_of installed-file --abs; rename_boot_pair; } \
+        RENAME_FILES="$( { rename_checkout_pair | tr ' ' '|'; rename_state_pairs; rename_unit_pairs; names_of installed-file --abs; rename_boot_pair; } \
             | while IFS= read -r pair; do
                 if rename_present "${pair%%|*}"; then printf '%s\n' "${pair%%|*}"; fi
             done | sort -u)"$'\n'
@@ -1555,6 +1869,9 @@ rename_phase() {
         # every filesystem.
         sync
         rename_set_row "$row" done || exit 1
+        if [ "$row" = checkout ] && [ "$RENAME_MOVED" -eq 1 ]; then
+            rename_reexec
+        fi
     done
     RENAME_NEEDED=0
     RENAMED=1
@@ -1657,7 +1974,7 @@ renamed_on_exit() {
         else
             echo "  The next run installs this version again, from the start, with new backups:"
         fi
-        echo "      sudo $SCRIPT_DIR/update.sh"
+        echo "      sudo $(rename_run_dir)/update.sh"
     else
         echo "    • database: NOT restored. The migration had begun, and the new version"
         echo "      may have been started and saved data."
@@ -2471,6 +2788,7 @@ across_done_settle() {
 # its old names, and whether an install after the phase is under way. A
 # stopped install refuses here (rename_check).
 rename_load
+rename_reexec_accept
 rename_check
 [ "$HANDOVER_IN" -eq 1 ] || across_done_settle || true
 if [ "$HANDOVER_IN" -ne 1 ] && { [ -e "$ACROSS_RECORD" ] || [ -L "$ACROSS_RECORD" ]; }; then
@@ -3845,7 +4163,7 @@ handover_accept() {
         why="the commits before and after the pull ('$PRE_HEAD', '${CAPTUA_UPDATE_HANDOVER_TO:-}') are not commit ids"
     elif [ "$head" != "$CAPTUA_UPDATE_HANDOVER_TO" ]; then
         why="the checkout is at ${head:-(unreadable)}, and the pull left it at $CAPTUA_UPDATE_HANDOVER_TO"
-    elif [ "$DO_PULL" -ne 1 ] || [ "$RESOLVE_FORWARD" -eq 1 ]; then
+    elif { [ "$DO_PULL" -ne 1 ] && [ "$RENAME_REEXEC_IN" -ne 1 ]; } || [ "$RESOLVE_FORWARD" -eq 1 ]; then
         why="its arguments (${ORIG_ARGS[*]}) are not those of an update that pulls"
     else
         case "$PREV_RECORD_STATE" in
@@ -3861,8 +4179,12 @@ handover_accept() {
         echo "  Putting the code back..."
         exit 1   # EXIT trap: restores, as after the pull
     fi
-    echo "→ The new version's update.sh has taken over this update. The previous"
-    echo "  version, $RESTORE_SHA, is still running."
+    if [ "$RENAME_REEXEC_IN" -eq 1 ]; then
+        echo "→ The update goes on from $PROJECT_ROOT."
+    else
+        echo "→ The new version's update.sh has taken over this update. The previous"
+        echo "  version, $RESTORE_SHA, is still running."
+    fi
     echo ""
 }
 
@@ -4166,7 +4488,9 @@ if [ "$DO_PULL" -eq 1 ] && [ "$HANDOVER_IN" -ne 1 ]; then
     # read-only, so an unreachable remote or a diverged history aborts with
     # the unit exactly as it was — local modifications included. Discarding
     # work and THEN discovering there is no network would be the wrong order.
-    if ! run_as_repo_owner git -C "$PROJECT_ROOT" fetch origin; then
+    if run_as_repo_owner git -C "$PROJECT_ROOT" fetch origin; then
+        RENAME_FETCHED=1
+    else
         echo ""
         echo "✗ Could not reach the remote to fetch. If this unit is offline,"
         echo "  copy the new code into place and re-run with --no-pull."

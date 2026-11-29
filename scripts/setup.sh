@@ -195,7 +195,7 @@ echo "→ Installing system camera packages (picamera2 / libcamera)..."
 if apt-get install -y python3-picamera2 python3-libcamera 2>/dev/null; then
     echo "  python3-picamera2  ✓"
     echo "→ Linking system camera libraries into pixi environment..."
-    run_as_user "$PIXI_BIN" run setup-camera-link
+    run_as_user "$SCRIPT_DIR/provision-backend-env.sh" --camera-link
     echo ""
 else
     echo "  Skipping camera link (picamera2 not available — OK on non-Pi hardware)"
@@ -214,18 +214,12 @@ else
     echo ""
 fi
 
-# python-gphoto2 must be built from source against the system libgphoto2:
-# the PyPI manylinux wheel bundles its own libgphoto2/libusb stack, whose
-# autodetect finds no cameras on Raspberry Pi OS Bookworm even when the
-# gphoto2 CLI sees them (bench 2026-07-24). Needs pip in the pixi env.
+# python-gphoto2 must be built from source against the system libgphoto2
+# (scripts/provision-backend-env.sh says why). Needs pip in the pixi env.
 if run_as_user "$PIXI_BIN" run python -m pip --version >/dev/null 2>&1; then
     echo "→ Building python-gphoto2 against system libgphoto2..."
     sudo apt install -y libgphoto2-dev pkg-config gcc
-    # Pinned so golden-card builds are reproducible; keep in lockstep with
-    # backend/requirements.txt (gphoto2>=2.6.3,<3). --no-deps because the
-    # binding has no Python dependencies; --no-binary only for the binding.
-    run_as_user "$PIXI_BIN" run python -m pip install \
-        --no-deps --no-binary gphoto2 --force-reinstall "gphoto2==2.6.4"
+    run_as_user "$SCRIPT_DIR/provision-backend-env.sh" --gphoto2-source
     echo ""
 else
     echo "→ Skipping python-gphoto2 source build (no pip in the pixi env)"
