@@ -34,7 +34,7 @@
 # Each case states the failure it injects, through the fakes or through
 # update.sh's test-only CAPTUA_UPDATE_FAIL_AT.
 #
-# Version: 0.3.2
+# Version: 0.3.3
 
 set -u
 

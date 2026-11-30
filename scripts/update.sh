@@ -90,7 +90,7 @@
 # than one marker version carries one line for each.
 # captua-update-handover: 1
 #
-# Version: 0.3.2
+# Version: 0.3.3
 
 set -e
 

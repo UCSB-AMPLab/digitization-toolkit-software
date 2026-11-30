@@ -16,7 +16,7 @@ from pydantic_settings import (
 )
 
 # Every setting the backend reads under a prefix has two names: CAPTUA_<X>,
-# and DTK_<X>, the name the env files on field units carry. Both are read, and
+# and DTK_<X>, the name the env files on units carried before 0.3.3. Both are read, and
 # a CAPTUA_ name wins over its DTK_ name wherever either is set (the process
 # environment, ../.env or offsite.env). A CAPTUA_ name set to the empty string,
 # or written in a file as a bare name with no `=`, counts as unset, as in
@@ -25,10 +25,10 @@ from pydantic_settings import (
 # in the process environment; with no value anywhere, its DTK_ name or the
 # default is read. Spaces are a value in the process environment or quoted in
 # a file; python-dotenv strips an unquoted value, so `CAPTUA_X=   ` is empty.
-# The units' files keep DTK_ names: a rollback restores code that reads only those.
-# NOTE(R2): 0.3.2's update rewrites a unit's keys to CAPTUA_ before the new
-# code starts. The fallback goes in the first release after every unit has
-# taken 0.3.2.
+# From 0.3.3 the units' files carry CAPTUA_ names: the update to 0.3.3
+# rewrites a unit's keys before the new code starts, and a rollback to 0.3.2
+# writes the DTK_ names back. The DTK_ fallback goes in the first release
+# after every unit has taken 0.3.3.
 NEW_PREFIX = "CAPTUA_"
 OLD_PREFIX = "DTK_"
 ENV_FILES = ("../.env", "/var/lib/captua/offsite.env")
