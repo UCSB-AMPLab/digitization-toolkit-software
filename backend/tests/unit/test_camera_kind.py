@@ -555,6 +555,180 @@ def test_rpicam_is_looked_up_on_the_path_without_running_it(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# Counting Pi cameras with rpicam-still where picamera2 cannot be imported
+# (NEH-453: Raspberry Pi OS Trixie, whose picamera2 is built for Python 3.13)
+# ---------------------------------------------------------------------------
+
+def _listing(monkeypatch, result):
+    """Stub rpicam-still's camera list: a count, or an exception it raises. Returns the list of calls."""
+    calls = []
+
+    def count():
+        calls.append(True)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(camera_kind, "_rpicam_count", count)
+    return calls
+
+
+NO_PICAMERA2 = camera_kind.ProbeUnavailable("picamera2 cannot be imported")
+
+
+@pytest.mark.unit
+def test_no_camera_listed_and_two_canon_bodies_detect_gphoto2(monkeypatch):
+    _explicit(monkeypatch, None)
+    _drivers(monkeypatch, picamera2=False, rpicam=True)
+    _probes(monkeypatch, libcamera=NO_PICAMERA2, canon=[OTHER_CANON, OTHER_CANON])
+    calls = _listing(monkeypatch, 0)
+    r = camera_kind.resolve()
+    assert (r.kind, r.source) == ("gphoto2", "detected")
+    assert r.detection["connected"] == {"picamera2": 0, "gphoto2": 2, "chdk": 0}
+    assert len(calls) == 1
+
+
+@pytest.mark.unit
+def test_one_camera_listed_is_a_pi_count_of_one(monkeypatch):
+    _explicit(monkeypatch, None)
+    _drivers(monkeypatch, picamera2=False, rpicam=True)
+    _probes(monkeypatch, libcamera=NO_PICAMERA2, canon=[])
+    _listing(monkeypatch, 1)
+    r = camera_kind.resolve()
+    assert r.detection["connected"]["picamera2"] == 1
+    assert r.detection["detected"] == "picamera2"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("failure", [
+    camera_kind.ProbeUnavailable("rpicam-still --list-cameras exited with status 255"),
+    camera_kind.ProbeUnavailable("rpicam-still --list-cameras did not finish in 5 s"),
+    RuntimeError("anything else"),
+])
+def test_a_listing_that_fails_keeps_the_pi_count_unknown(monkeypatch, caplog, failure):
+    _explicit(monkeypatch, None)
+    _drivers(monkeypatch, picamera2=False, rpicam=True)
+    _probes(monkeypatch, libcamera=NO_PICAMERA2, canon=[OTHER_CANON])
+    _listing(monkeypatch, failure)
+    camera_kind.record_last_used("chdk")
+    with caplog.at_level(logging.WARNING, logger="app.core.camera_kind"):
+        r = camera_kind.resolve()
+    assert (r.kind, r.source) == ("chdk", "last_used")
+    assert r.detection["connected"]["picamera2"] is None
+    assert "could not be counted (picamera2)" in caplog.text
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("libcamera", [0, 1, NO_PICAMERA2])
+def test_with_picamera2_importable_rpicam_still_is_never_run(monkeypatch, libcamera):
+    _explicit(monkeypatch, None)
+    _drivers(monkeypatch, picamera2=True, rpicam=True)
+    _probes(monkeypatch, libcamera=libcamera, canon=[OTHER_CANON])
+    calls = _listing(monkeypatch, 0)
+    camera_kind.resolve()
+    assert calls == []
+
+
+@pytest.mark.unit
+def test_without_rpicam_still_on_the_path_it_is_never_run(monkeypatch):
+    _explicit(monkeypatch, None)
+    _drivers(monkeypatch, picamera2=False, rpicam=False)
+    _probes(monkeypatch, libcamera=NO_PICAMERA2, canon=[OTHER_CANON])
+    calls = _listing(monkeypatch, 0)
+    r = camera_kind.resolve()
+    assert (r.kind, r.source) == ("gphoto2", "detected")
+    assert calls == []
+
+
+@pytest.mark.unit
+def test_the_report_never_runs_rpicam_still(monkeypatch):
+    _drivers(monkeypatch, picamera2=False, rpicam=True)
+    _probes(monkeypatch, libcamera=NO_PICAMERA2, canon=[OTHER_CANON])
+    calls = _listing(monkeypatch, 0)
+    monkeypatch.setattr(camera_kind, "_in_effect", {"kind": "gphoto2", "source": "detected"})
+    got = camera_kind.report(None)
+    assert got["connected"]["picamera2"] is None
+    assert calls == []
+
+
+class _Done:
+    def __init__(self, returncode=0, stdout="", stderr=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+def _run_returning(monkeypatch, outcome):
+    """Replace subprocess.run: return `outcome`, or raise it. Returns the list of (argv, kwargs) it was called with."""
+    import subprocess
+
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return calls
+
+
+TWO_LISTED = """Available cameras
+-----------------
+0 : imx519 [4656x3496 10-bit RGGB] (/base/axi/pcie@120000/rp1/i2c@88000/imx519@1a)
+    Modes: 'SRGGB10_CSI2P' : 1280x720 [80.01 fps - (1048, 1042)/2560x1440 crop]
+                             4656x3496 [9.00 fps - (0, 0)/4656x3496 crop]
+
+1 : imx519 [4656x3496 10-bit RGGB] (/base/axi/pcie@120000/rp1/i2c@80000/imx519@1a)
+    Modes: 'SRGGB10_CSI2P' : 1280x720 [80.01 fps - (1048, 1042)/2560x1440 crop]
+                             4656x3496 [9.00 fps - (0, 0)/4656x3496 crop]
+
+"""
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("done, count", [
+    (_Done(stdout="No cameras available!\n"), 0),
+    (_Done(stderr="No cameras available!\n"), 0),
+    (_Done(stdout=TWO_LISTED), 2),
+    (_Done(stderr=TWO_LISTED.split("\n1 :")[0]), 1),
+])
+def test_the_listing_is_counted(monkeypatch, done, count):
+    calls = _run_returning(monkeypatch, done)
+    assert camera_kind._real_rpicam_count() == count
+    (argv, kwargs), = calls
+    assert argv == ["rpicam-still", "--list-cameras"]
+    assert not kwargs.get("shell")
+    assert 0 < kwargs["timeout"] <= 10
+    assert kwargs.get("capture_output") is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("outcome", [
+    _Done(returncode=255, stderr="ERROR: *** no cameras available ***\n"),
+    _Done(stdout=""),
+    _Done(stdout="something else entirely\n"),
+    _Done(stdout="Available cameras\n-----------------\n"),
+    _Done(stdout="Available cameras\n-----------------\n0 : imx519 [x] (/a)\n2 : imx519 [x] (/b)\n"),
+    _Done(stdout="No cameras available!\nAvailable cameras\n-----------------\n0 : imx519 [x] (/a)\n"),
+])
+def test_a_listing_that_cannot_be_read_is_unavailable(monkeypatch, outcome):
+    _run_returning(monkeypatch, outcome)
+    with pytest.raises(camera_kind.ProbeUnavailable):
+        camera_kind._real_rpicam_count()
+
+
+@pytest.mark.unit
+def test_a_listing_that_times_out_or_cannot_start_is_unavailable(monkeypatch):
+    import subprocess
+
+    for failure in (subprocess.TimeoutExpired(["rpicam-still"], 5), FileNotFoundError("rpicam-still"),
+                    PermissionError("rpicam-still")):
+        _run_returning(monkeypatch, failure)
+        with pytest.raises(camera_kind.ProbeUnavailable):
+            camera_kind._real_rpicam_count()
+
+
+# ---------------------------------------------------------------------------
 # Start-up
 # ---------------------------------------------------------------------------
 

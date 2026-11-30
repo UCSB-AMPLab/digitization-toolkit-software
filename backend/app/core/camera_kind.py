@@ -33,6 +33,14 @@ a gphoto2 body. A probe that cannot run, or a scan in which any device
 cannot be classified, gives unknown (None) counts, logged; detection
 never raises.
 
+One exception, at start-up only: where picamera2 cannot be imported (on
+Raspberry Pi OS Trixie the system's picamera2 is built for Python 3.13,
+not the backend's 3.11) and rpicam-still is on PATH, the Pi cameras are
+counted from `rpicam-still --list-cameras` (_rpicam_count), which
+acquires each camera it lists for a moment. It runs in resolve, before
+any driver is built and so before anything holds a camera; report, at
+request time, never runs it.
+
 GET /cameras/capabilities reports the same counts at request time
 (report). For the kind in effect, a driver that holds its bodies (the
 chdk and gphoto2 drivers, held_body_count) is asked how many it holds,
@@ -51,6 +59,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 from pathlib import Path
@@ -373,9 +382,51 @@ def _real_rpicam_available() -> bool:
     return shutil.which("rpicam-still") is not None
 
 
+# How long rpicam-still may take to list the cameras, in seconds.
+RPICAM_LIST_TIMEOUT = 5
+
+# A camera line of `rpicam-still --list-cameras`: its index, " : ", the
+# sensor model ("0 : imx519 [4656x3496 10-bit RGGB] (/base/...)"). The mode
+# lines under it are indented, so they never match.
+_RPICAM_LISTED = re.compile(r"^(\d+) : \S")
+
+
+def _real_rpicam_count() -> int:
+    """How many cameras `rpicam-still --list-cameras` lists. ProbeUnavailable when it fails, times out or prints what cannot be read.
+
+    The listing (rpicam-apps core/options.cpp) prints "No cameras available!"
+    when there is none; otherwise "Available cameras", a rule, and one line
+    per camera numbered from 0. Older releases print to stderr, newer ones
+    to stdout, so both are read. Only those two forms are counted: a
+    numbering that skips, or a listing with neither or both, is unknown.
+    """
+    import subprocess
+
+    try:
+        done = subprocess.run(["rpicam-still", "--list-cameras"], capture_output=True, text=True,
+                              errors="replace", stdin=subprocess.DEVNULL,
+                              timeout=RPICAM_LIST_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        raise ProbeUnavailable(f"rpicam-still --list-cameras did not finish in {RPICAM_LIST_TIMEOUT} s") from None
+    except OSError as exc:
+        raise ProbeUnavailable(f"rpicam-still --list-cameras could not be run ({type(exc).__name__})") from None
+    if done.returncode != 0:
+        raise ProbeUnavailable(f"rpicam-still --list-cameras exited with status {done.returncode}")
+    lines = f"{done.stdout or ''}\n{done.stderr or ''}".splitlines()
+    none = any(line.strip() == "No cameras available!" for line in lines)
+    some = any(line.strip() == "Available cameras" for line in lines)
+    indexes = [int(m.group(1)) for m in map(_RPICAM_LISTED.match, lines) if m]
+    if none and not some and not indexes:
+        return 0
+    if some and not none and indexes and indexes == list(range(len(indexes))):
+        return len(indexes)
+    raise ProbeUnavailable("rpicam-still --list-cameras printed a listing that cannot be read")
+
+
 # Replaced in tests.
 _availability = _real_availability
 _rpicam_available = _real_rpicam_available
+_rpicam_count = _real_rpicam_count
 
 
 def driver_available(kind: str) -> bool:
@@ -422,12 +473,21 @@ def _resolve_without_explicit() -> Resolution:
     """Detection, then the kind last used, then picamera2."""
     detection = detect()
     available = _availability()
-    choosing = dict(detection["connected"])
+    # Where picamera2 cannot be imported, its Pi count is unknown. With
+    # rpicam-still on PATH, the cameras rpicam-still lists are that count;
+    # a listing that fails, times out or cannot be read leaves it unknown.
     # A unit with neither picamera2 nor rpicam-still cannot drive Pi
-    # cameras, so for choosing a kind its unknown Pi count is 0. With
-    # rpicam-still present it stays unknown.
-    if choosing[PICAMERA2] is None and not available[PICAMERA2] and not _rpicam_available():
-        choosing[PICAMERA2] = 0
+    # cameras, so for choosing a kind its unknown Pi count is 0.
+    if detection["connected"][PICAMERA2] is None and not available[PICAMERA2]:
+        if _rpicam_available():
+            listed = _probe(_rpicam_count, "rpicam-still camera list")
+            if listed is not None:
+                detection = _summary({**detection["connected"], PICAMERA2: int(listed)})
+            choosing = dict(detection["connected"])
+        else:
+            choosing = {**detection["connected"], PICAMERA2: 0}
+    else:
+        choosing = dict(detection["connected"])
     chosen = _summary(choosing)["detected"]
     if chosen is not None and not available[chosen]:
         logger.warning("Cameras of kind %s are connected, but this unit lacks the %s driver; not choosing it",
@@ -566,13 +626,16 @@ def _held(backend) -> Optional[int]:
 #   ignored_environment  the CAMERA_BACKEND this start set aside because it
 #              names no driver, as written; null when none was
 #
-# Start-up detection (resolve) differs in two ways: with neither picamera2
-# importable nor rpicam-still on PATH the Pi count is 0, not unknown; and a
-# kind whose driver is not available is never chosen, though `detected`
-# still names it.
+# Start-up detection (resolve) differs in three ways: with picamera2 not
+# importable and rpicam-still on PATH, the Pi count is what
+# `rpicam-still --list-cameras` lists (unknown when that fails); with
+# neither, the Pi count is 0, not unknown; and a kind whose driver is not
+# available is never chosen, though `detected` still names it.
 #
-# rpicam-still (subprocess) counts under picamera2 and lists nothing of its
-# own, so with the libcamera list unavailable its count is unknown.
+# rpicam-still (subprocess) counts under picamera2 and has no count of its
+# own to give, and its camera list is read only at start-up, since listing
+# acquires each camera; so here, with the libcamera list unavailable, its
+# count is unknown.
 def report(backend) -> dict:
     """The kind fields of GET /cameras/capabilities and GET /system/camera-kind. Never raises; claims no device.
 
