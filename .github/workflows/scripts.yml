@@ -7,7 +7,8 @@
 #   bridge-update.sh, bridge-crossing-record.sh   fixtures that other suites read, not suites.
 #
 # restore-data-check.test.sh needs docker and the postgres image docker-compose.yml pins;
-# its job pulls that image first, and the suite exits 2 without it.
+# its job pulls that image first, and the suite exits 2 without it. The same job pulls
+# the nginx image docker-compose.pi.yml pins for nginx-update-page.test.sh.
 name: Scripts
 
 on:
@@ -16,6 +17,8 @@ on:
       - "scripts/**"
       - ".env.example"
       - "docker-compose.yml"
+      - "docker-compose.pi.yml"
+      - "nginx.conf"
       - "backend/app/core/config.py"
       - ".github/workflows/scripts.yml"
   push:
@@ -24,6 +27,8 @@ on:
       - "scripts/**"
       - ".env.example"
       - "docker-compose.yml"
+      - "docker-compose.pi.yml"
+      - "nginx.conf"
       - "backend/app/core/config.py"
       - ".github/workflows/scripts.yml"
 
@@ -119,9 +124,19 @@ jobs:
           [ -n "$IMAGE" ] || { echo "no pinned postgres image in docker-compose.yml"; exit 1; }
           docker pull "$IMAGE"
 
+      - name: Pull the pinned nginx image
+        run: |
+          IMAGE="$(sed -n 's/^ *image: \(nginx:[^ ]*@sha256:[0-9a-f]\{64\}\).*/\1/p' docker-compose.pi.yml | head -n 1)"
+          [ -n "$IMAGE" ] || { echo "no pinned nginx image in docker-compose.pi.yml"; exit 1; }
+          docker pull "$IMAGE"
+
       - name: restore-data-check
         run: bash scripts/tests/restore-data-check.test.sh
 
       - name: rename-paths-sql
         if: ${{ !cancelled() }}
         run: bash scripts/tests/rename-paths-sql.test.sh
+
+      - name: nginx-update-page
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/nginx-update-page.test.sh

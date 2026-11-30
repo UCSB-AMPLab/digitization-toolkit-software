@@ -90,7 +90,7 @@
 # than one marker version carries one line for each.
 # captua-update-handover: 1
 #
-# Version: 0.3.3
+# Version: 0.4.0
 
 set -e
 
@@ -383,6 +383,9 @@ UNRESOLVED_FLAG="$UNRESOLVED_FLAG_DIR/unresolved-deployment"
 UNRESOLVED_DROPIN="/etc/systemd/system/captua.service.d/unresolved.conf"
 SYSTEM_HELPER="/usr/local/bin/captua-system-helper"
 UPDATE_PAGE_MARKER="/run/captua-update-page.wanted"
+# nginx's copy of the update page, and the installed page it is copied from.
+NGINX_PAGE_DIR="/run/captua-nginx-page"
+UPDATE_PAGE_SRC="/usr/local/share/captua-update-page"
 # Frontend image that was serving when LAST_DEPLOYED_SHA_FILE's commit was
 # successfully deployed ("sha:" and "image:" lines; written only on success).
 LAST_DEPLOYED_FRONTEND_FILE="$BACKUP_DIR/last-deployed-frontend"
@@ -3076,6 +3079,13 @@ clear_unresolved_marker() {
 # runs on exit: with the unresolved flag left, the page stays up (or comes
 # up) saying the update failed; otherwise a page this run wanted is stopped.
 #
+# nginx serves the same page while it is up and nothing answers behind it
+# (NEH-411): mark_update_page also copies the installed page into
+# NGINX_PAGE_DIR, which the Pi's nginx container mounts (docker-compose.pi.yml,
+# nginx.conf), so the page covers the stop and the start as well. It stays
+# until the backend answers /health after the last start (end_nginx_page), and
+# the exit hook removes it on every other way out.
+#
 # Each call tolerates a helper without the verbs, or none, and never changes
 # how the script ends. Since the update.sh that runs an update is the copy
 # from before its pull, the page first appears on the update after the one
@@ -3083,6 +3093,13 @@ clear_unresolved_marker() {
 # all know the page, and so does any version a failed update restores.
 mark_update_page() {
     ( umask 022; : > "$UPDATE_PAGE_MARKER" ) 2>/dev/null || true
+    # nginx's copy (NEH-411): state.json first, index.html last and whole,
+    # since nginx answers with the page only while index.html is there.
+    ( umask 022
+      mkdir -p "$NGINX_PAGE_DIR" \
+          && printf '{"state":"updating"}\n' > "$NGINX_PAGE_DIR/state.json" \
+          && cp "$UPDATE_PAGE_SRC/index.html" "$NGINX_PAGE_DIR/index.html.tmp" \
+          && mv -f "$NGINX_PAGE_DIR/index.html.tmp" "$NGINX_PAGE_DIR/index.html" ) 2>/dev/null || true
 }
 show_update_page() {
     if [ -x "$SYSTEM_HELPER" ]; then
@@ -3096,7 +3113,13 @@ end_update_page() {
     fi
     rm -f "$UPDATE_PAGE_MARKER" 2>/dev/null || true
 }
+# nginx's copy of the page goes, index.html first; the directory stays, since
+# nginx has it mounted and would not see one made again.
+end_nginx_page() {
+    rm -f "$NGINX_PAGE_DIR/index.html" "$NGINX_PAGE_DIR/index.html.tmp" "$NGINX_PAGE_DIR/state.json" 2>/dev/null || true
+}
 show_update_page_if_unresolved() {
+    end_nginx_page
     if [ -e "$UNRESOLVED_FLAG" ]; then
         rm -f "$UPDATE_PAGE_MARKER" 2>/dev/null || true
         show_update_page
@@ -5005,6 +5028,7 @@ systemctl start captua
 fail_point started
 echo "  Waiting up to ${HEALTH_TIMEOUT}s for the backend to answer /health..."
 if wait_for_health "$HEALTH_TIMEOUT"; then
+    end_nginx_page
     NEW_SERVED=1
     echo "  Service running and the backend answers /health ✓"
     fail_point served

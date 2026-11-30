@@ -27,7 +27,8 @@
 #   chown, sleep, ss   do nothing (ss reports the db port listening).
 #   captua-system-helper  (the update page's verbs) records each call; systemctl
 #              also logs "page-marker present" after any call made while
-#              update.sh's or rollback-update.sh's update-page marker exists.
+#              update.sh's or rollback-update.sh's update-page marker exists,
+#              and "nginx-page present" while nginx's copy of the page does.
 #   install    GNU-style install -D, which macOS lacks.
 #   pgrep      finds no backend process, unless a case says one is stuck.
 #
@@ -110,6 +111,7 @@ cat > "$FAKEBIN/systemctl" <<'EOF'
 #!/bin/bash
 echo "systemctl $*" >> "$CASE_DIR/log"
 [ ! -e "$CAPTUA_TEST_STATE/captua-update-page.wanted" ] || echo "page-marker present" >> "$CASE_DIR/log"
+[ ! -e "$CAPTUA_TEST_STATE/captua-nginx-page/index.html" ] || echo "nginx-page present" >> "$CASE_DIR/log"
 S="$CASE_DIR/sys"
 case "$1" in
     is-active) [ -f "$S/active" ] ;;
@@ -397,7 +399,10 @@ git init -q "$UP/super"
 mkdir -p "$UP/super/scripts"
 # /var/lib/captua, /etc/captua and /etc/systemd/system all point into the case's
 # state directory.
-TESTPATHS='s#/var/lib/captua#$CAPTUA_TEST_STATE#g; s#/etc/captua#$CAPTUA_TEST_STATE/etc-captua#g; s#/etc/systemd/system#$CAPTUA_TEST_STATE/systemd#g; s#/run/captua-update.lock#$CAPTUA_TEST_STATE/captua-update.lock#g; s#/run/dtk-update.lock#$CAPTUA_TEST_STATE/dtk-update.lock#g; s#/run/captua-update-page.wanted#$CAPTUA_TEST_STATE/captua-update-page.wanted#g'
+TESTPATHS='s#/var/lib/captua#$CAPTUA_TEST_STATE#g; s#/etc/captua#$CAPTUA_TEST_STATE/etc-captua#g; s#/etc/systemd/system#$CAPTUA_TEST_STATE/systemd#g; s#/run/captua-update.lock#$CAPTUA_TEST_STATE/captua-update.lock#g; s#/run/dtk-update.lock#$CAPTUA_TEST_STATE/dtk-update.lock#g; s#/run/captua-update-page.wanted#$CAPTUA_TEST_STATE/captua-update-page.wanted#g; s#/run/captua-nginx-page#$CAPTUA_TEST_STATE/captua-nginx-page#g'
+# The installed update page, which update.sh and rollback-update.sh copy for nginx.
+mkdir -p "$WORK/page-src"; cp "$SCRIPTS/update-page/index.html" "$WORK/page-src/"
+TESTPATHS="$TESTPATHS; s#/usr/local/share/captua-update-page#$WORK/page-src#g"
 # The update page's helper: a fake that records each call.
 TESTPATHS="$TESTPATHS; s#/usr/local/bin/captua-system-helper#$FAKEBIN/captua-system-helper#g"
 printf '#!/bin/sh\necho "helper $*" >> "$CASE_DIR/log"\nexit 0\n' > "$FAKEBIN/captua-system-helper"
@@ -580,7 +585,14 @@ page_checks() {
     stop="$(line_of "systemctl stop captua")"
     if [ "${2:-}" != after-stop ]; then
         eq "$(line_of "page-marker present")" "$(( ${stop:-0} + 1 ))" "the page marker first exists at the stop of captua"
+        eq "$(line_of "nginx-page present")" "$(( ${stop:-0} + 2 ))" "nginx's page first exists at the stop of captua"
     fi
+    # nginx's page is still there at the last start, and gone at the end.
+    if [ "$1" = stopped ]; then
+        l="$(grep -n '^systemctl start captua' "$CASE_DIR/log" | tail -n 1 | cut -d: -f1)"
+        eq "$(sed -n "$(( ${l:-0} + 1 ))p" "$CASE_DIR/log")" "nginx-page present" "nginx's page is there at the last start of captua"
+    fi
+    if [ -z "$(ls -A "$CAPTUA_TEST_STATE/captua-nginx-page" 2>/dev/null)" ]; then ok "nginx's page is gone at the end"; else fail "nginx's page remains"; fi
     down="$(awk -v s="${stop:-0}" 'NR > s && /compose .*down/ { print NR; exit }' "$CASE_DIR/log")"
     first="$(grep -n -x 'helper update-page-start' "$CASE_DIR/log" | head -n 1 | cut -d: -f1)"
     if [ -n "$stop" ] && [ -n "$down" ] && [ -n "$first" ] && [ "$first" -gt "$down" ]; then

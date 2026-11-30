@@ -642,7 +642,7 @@ TESTPATHS='s#/var/lib/dtk#$DTK_TEST_STATE#g; s#/etc/dtk#$DTK_TEST_STATE/etc-dtk#
 TESTPATHS="$TESTPATHS; s#/usr/local/bin/dtk-system-helper#$FAKEBIN/dtk-system-helper#g"
 # This release's update.sh and rollback-update.sh name the captua paths:
 # the same redirects for them.
-TESTPATHS="$TESTPATHS"'; s#/var/lib/captua#$DTK_TEST_STATE#g; s#/etc/captua#$DTK_TEST_STATE/etc-dtk#g; s#/run/captua-update.lock#$DTK_TEST_STATE/dtk-update.lock#g; s#/run/captua-update-page.wanted#$DTK_TEST_STATE/dtk-update-page.wanted#g'"; s#/usr/local/bin/captua-system-helper#$FAKEBIN/dtk-system-helper#g"
+TESTPATHS="$TESTPATHS"'; s#/var/lib/captua#$DTK_TEST_STATE#g; s#/etc/captua#$DTK_TEST_STATE/etc-dtk#g; s#/run/captua-update.lock#$DTK_TEST_STATE/dtk-update.lock#g; s#/run/captua-update-page.wanted#$DTK_TEST_STATE/dtk-update-page.wanted#g; s#/run/captua-nginx-page#$DTK_TEST_STATE/captua-nginx-page#g'"; s#/usr/local/bin/captua-system-helper#$FAKEBIN/dtk-system-helper#g"
 TESTPATHS="$TESTPATHS; s#^CROSS_GEN_READER=\"ioctl\"#CROSS_GEN_READER=\"fake\"#"
 printf '#!/bin/sh\necho "helper $*" >> "$CASE_DIR/log"\nexit 0\n' > "$FAKEBIN/dtk-system-helper"
 chmod +x "$FAKEBIN/dtk-system-helper"

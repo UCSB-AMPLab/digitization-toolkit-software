@@ -1840,13 +1840,30 @@ trap - EXIT
 # runs on exit: with the unresolved flag left, the page stays up (or comes
 # up) saying the update failed; otherwise a page this run wanted is stopped.
 #
+# nginx serves the same page while it is up and nothing answers behind it
+# (NEH-411): mark_update_page also copies the installed page into
+# NGINX_PAGE_DIR, which the Pi's nginx container mounts (docker-compose.pi.yml,
+# nginx.conf), so the page covers the stop and the start as well. It stays
+# until the backend answers /health after the last start (end_nginx_page), and
+# the exit hook removes it on every other way out.
+#
 # Each call tolerates a helper without the verbs, or none, and never changes
 # how the script ends. Since the update.sh that runs an update is the copy
 # from before its pull, the page first appears on the update after the one
 # that installs this code: from then on this script, the helper and start.sh
 # all know the page, and so does any version a failed update restores.
+# nginx's copy of the update page, and the installed page it is copied from.
+NGINX_PAGE_DIR="/run/captua-nginx-page"
+UPDATE_PAGE_SRC="/usr/local/share/captua-update-page"
 mark_update_page() {
     ( umask 022; : > "$UPDATE_PAGE_MARKER" ) 2>/dev/null || true
+    # nginx's copy (NEH-411): state.json first, index.html last and whole,
+    # since nginx answers with the page only while index.html is there.
+    ( umask 022
+      mkdir -p "$NGINX_PAGE_DIR" \
+          && printf '{"state":"updating"}\n' > "$NGINX_PAGE_DIR/state.json" \
+          && cp "$UPDATE_PAGE_SRC/index.html" "$NGINX_PAGE_DIR/index.html.tmp" \
+          && mv -f "$NGINX_PAGE_DIR/index.html.tmp" "$NGINX_PAGE_DIR/index.html" ) 2>/dev/null || true
 }
 show_update_page() {
     if [ -x "$SYSTEM_HELPER" ]; then
@@ -1860,7 +1877,13 @@ end_update_page() {
     fi
     rm -f "$UPDATE_PAGE_MARKER" 2>/dev/null || true
 }
+# nginx's copy of the page goes, index.html first; the directory stays, since
+# nginx has it mounted and would not see one made again.
+end_nginx_page() {
+    rm -f "$NGINX_PAGE_DIR/index.html" "$NGINX_PAGE_DIR/index.html.tmp" "$NGINX_PAGE_DIR/state.json" 2>/dev/null || true
+}
 show_update_page_if_unresolved() {
+    end_nginx_page
     if [ -e "$UNRESOLVED_FLAG" ]; then
         rm -f "$UPDATE_PAGE_MARKER" 2>/dev/null || true
         show_update_page
@@ -2509,6 +2532,16 @@ SERVICE_OK=0
 if systemctl is-active --quiet "$UNIT"; then
     SERVICE_OK=1
 fi
+# nginx keeps the update page until the backend answers /health (NEH-411),
+# for as long as update.sh waits for it.
+if [ "$SERVICE_OK" -eq 1 ]; then
+    RB_HEALTH_TIMEOUT="$(captua_env UPDATE_HEALTH_TIMEOUT 300)"
+    RB_HEALTH_FROM="$(date +%s)"
+    until backend_healthy || [ $(( $(date +%s) - RB_HEALTH_FROM )) -ge "$RB_HEALTH_TIMEOUT" ]; do
+        sleep 2
+    done
+fi
+end_nginx_page
 
 # ---------------------------------------------------------------------------
 # What does NOT correspond to the restored version?
