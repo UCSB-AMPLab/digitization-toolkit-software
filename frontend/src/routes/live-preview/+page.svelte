@@ -207,6 +207,11 @@
 	// return to the same volume. A change of visit also answers an open
 	// dialog "no" and closes it.
 	//
+	// The same rule holds for the screen's reads (NEH-440): the volume read on
+	// arrival, the stem read again after a 409, and the reads after a retake,
+	// in the guide or out of it, apply their answer only while the visit they
+	// started in is current.
+	//
 	// Version: 0.4.0
 
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
@@ -665,7 +670,10 @@
 	async function afterGuidedRetake() {
 		if (!guide) return;
 		guide.retaken += 1;
+		const at = visit;
 		const [loaded, summarised] = await Promise.all([loadRecords(), loadRetakeSummary()]);
+		// Another volume meanwhile: the answer is the old visit's (NEH-440).
+		if (visit !== at) return;
 		if (!loaded || !summarised) {
 			guidePaused = true;
 			inspectedRecord = null;
@@ -677,9 +685,10 @@
 	async function retryGuide() {
 		if (guideRetrying) return;
 		guideRetrying = true;
+		const at = visit;
 		try {
 			const [loaded, summarised] = await Promise.all([loadRecords(), loadRetakeSummary()]);
-			if (!loaded || !summarised) return;
+			if (visit !== at || !loaded || !summarised) return;
 			guidePaused = false;
 			await advanceGuide();
 		} finally {
@@ -1263,6 +1272,9 @@
 	async function continueAfterCapture() {
 		if (leaving) return;
 		leaving = true;
+		// What it clears after its awaits is this visit's only (NEH-440): another
+		// volume meanwhile has cleared it already, and its new state stays.
+		const at = visit;
 		try {
 			if (guide) {
 				await afterGuidedRetake();
@@ -1288,15 +1300,17 @@
 				}
 				await Promise.all([loadRecords(), loadRetakeSummary()]);
 			} finally {
-				inspectedRecord = null;
+				if (visit === at) inspectedRecord = null;
 			}
 		} finally {
 			// Released whatever happened, a failed reload included.
-			leaving = false;
-			filled = null;
-			showAnotherError(null);
-			refreshFailed = false;
-			refreshing = false;
+			if (visit === at) {
+				leaving = false;
+				filled = null;
+				showAnotherError(null);
+				refreshFailed = false;
+				refreshing = false;
+			}
 		}
 	}
 
@@ -1463,12 +1477,15 @@
 			.catch((e) => console.error('[LivePreview] Error loading camera capabilities:', e));
 
 		const tasks: Promise<void>[] = [];
+		// The reads below are this visit's: an answer after another volume applies nothing (NEH-440).
+		const at = visit;
 
 		if (volumeChosen) {
 			tasks.push(
 				projectsApi
 					.get(projectId)
 					.then((p) => {
+						if (visit !== at) return;
 						projectName = p.name;
 					})
 					.catch((e) => console.error('[LivePreview] Error loading project:', e))
@@ -1481,6 +1498,7 @@
 				collectionsApi
 					.get(collectionId)
 					.then((c) => {
+						if (visit !== at) return;
 						collectionName = c.name;
 						volumeNeedsStem = needsStem(c);
 						collectionTesting = c.testing === true;
@@ -1517,7 +1535,7 @@
 		// actual `capture_mode`. Otherwise a dual record with `cameraMode` at
 		// 'single' (or the reverse) would trip the backend's mode-mismatch guard
 		// in cameras.py.
-		if (recordId) {
+		if (recordId && visit === at) {
 			const target = records.find((r) => r.id === recordId);
 			if (target) {
 				openRecord(target);
@@ -1527,7 +1545,12 @@
 				// volume's others, in the summary's order. Without the summary the
 				// modal opens as a single retake.
 				const summarised = await summaryLoad;
-				if (summarised && isPending(target.id) && inspectedRecord?.id === target.id) {
+				if (
+					summarised &&
+					visit === at &&
+					isPending(target.id) &&
+					inspectedRecord?.id === target.id
+				) {
 					const order = guideOrder(
 						pendingIds.filter((id) => records.some((r) => r.id === id)),
 						target.id
@@ -1601,9 +1624,9 @@
 	// lv_records_unread and its Retry, and the gate starting no capture
 	// (known.ready), until a read succeeds.
 	async function rereadAfterUnknown(): Promise<boolean> {
-		const volume = collectionId;
+		const at = visit;
 		const ok = await loadRecords();
-		if (!ok && volumeChosen && collectionId === volume) {
+		if (!ok && volumeChosen && visit === at) {
 			known.reset();
 			baselineReady = false;
 			recordsUnread = true;
@@ -1742,16 +1765,19 @@
 	// Reads the volume again after a capture 409, and records whether it has
 	// no stem. Resolves true when that is why the backend refused. The turn is
 	// read again too, as a 409 may be the recapture turn's.
+	// An answer after another volume sets nothing and resolves false (NEH-440).
 	async function recheckStem(): Promise<boolean> {
 		if (!volumeChosen) return false;
+		const at = visit;
 		loadRetakeSummary();
 		try {
 			const c = await collectionsApi.get(collectionId);
+			if (visit !== at) return false;
 			volumeNeedsStem = needsStem(c);
 		} catch (e) {
 			console.error('[LivePreview] Error loading volume:', e);
 		}
-		return volumeNeedsStem;
+		return visit === at && volumeNeedsStem;
 	}
 
 	// Retake of a record from the image modal. When the record is 'rejected'
