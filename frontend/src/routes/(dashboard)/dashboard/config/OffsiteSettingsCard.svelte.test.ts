@@ -48,7 +48,7 @@ const OTHER_KEY_ID = '000fakekeyid0002';
 const FAKE_APP_KEY = 'FAKEappKEYforTESTSonly000';
 const FAKE_TENANT = 'archivo-de-prueba';
 const FAKE_RECIPIENT = 'age1fakerecipientfortestsonly000000000000000000000000000000';
-const MOUNT = '/var/lib/dtk/mounts/STICK1';
+const MOUNT = '/var/lib/captua/mounts/STICK1';
 
 function settings(over: Partial<OffsiteSettings> = {}): OffsiteSettings {
 	return {
@@ -211,7 +211,7 @@ describe('Offsite settings: what the card shows', () => {
 		mount(settings(), [
 			device(),
 			device({ name: 'mmcblk0p2', path: '/dev/mmcblk0p2', mountpoint: '/', label: null }),
-			device({ name: 'sdb1', path: '/dev/sdb1', mountpoint: '/var/lib/dtk/mounts/a/b' }),
+			device({ name: 'sdb1', path: '/dev/sdb1', mountpoint: '/var/lib/captua/mounts/a/b' }),
 			device({ name: 'sdc1', path: '/dev/sdc1', mountpoint: '/media/elsewhere' }),
 			device({ name: 'sdd1', path: '/dev/sdd1', mountpoint: null })
 		]);

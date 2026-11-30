@@ -80,7 +80,7 @@
 		restartWaitMs = OFFSITE_RESTART_WAIT_MS
 	}: { pollMs?: number; restartWaitMs?: number } = $props();
 
-	const MOUNTS_BASE = '/var/lib/dtk/mounts';
+	const MOUNTS_BASE = '/var/lib/captua/mounts';
 
 	// The file's keys, which a field refusal names, and the label of each.
 	const FIELD_LABELS: Record<string, keyof Messages> = {

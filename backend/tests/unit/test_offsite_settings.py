@@ -122,7 +122,7 @@ class FakeScript:
         return bool(self.calls)
 
     def __call__(self, argv, env=None, **kwargs):
-        key_file = Path(env["DTK_OFFSITE_KEY_FILE"])
+        key_file = Path(env["CAPTUA_OFFSITE_KEY_FILE"])
         self.calls.append(SimpleNamespace(
             argv=list(argv), env=dict(env), kwargs=kwargs, key_text=key_file.read_text(),
             key_mode=stat.S_IMODE(key_file.stat().st_mode),
@@ -142,7 +142,7 @@ class FakeScript:
             cfg.write_text(f"[b2unit]\ntype = b2\naccount = {OTHER_KEY_ID}\nkey = {lines['APP_KEY']}\n")
         elif "--replace-credential" in argv or not cfg.exists():
             cfg.write_text(f"[b2unit]\ntype = b2\naccount = {lines['KEY_ID']}\nkey = {lines['APP_KEY']}\n")
-        self.offsite_env.write_text("".join(f"DTK_{k}={v}\n" for k, v in self.values.items()))
+        self.offsite_env.write_text("".join(f"CAPTUA_{k}={v}\n" for k, v in self.values.items()))
         return FakeProcess(4 if self.mode == "write_fail" else 0)
 
     def settings(self):
@@ -518,7 +518,7 @@ def test_a_save_runs_the_script_with_the_exact_argv_and_key_file(wired, db_sessi
                          "--config-path", str(config_path)]
     assert call.key_text == f"KEY_ID={KEY_ID}\nAPP_KEY={APP_KEY}\nBUCKET={BUCKET}\n"
     assert (call.key_mode, call.dir_mode) == (0o600, 0o700)
-    assert set(call.env) == {"PATH", "HOME", "LANG", "DTK_OFFSITE_KEY_FILE"}
+    assert set(call.env) == {"PATH", "HOME", "LANG", "CAPTUA_OFFSITE_KEY_FILE"}
     assert not call.key_file.parent.exists()
     assert wired.restarts == [1]
     # The listing came first, with the same values.
@@ -1024,9 +1024,9 @@ def test_tmpfs_is_read_from_the_mount_table(tmp_path):
 
     table = tmp_path / "mounts"
     table.write_text("proc /proc proc rw 0 0\ntmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0\n"
-                     "/dev/sda1 /var/lib/dtk ext4 rw 0 0\n")
+                     "/dev/sda1 /var/lib/captua ext4 rw 0 0\n")
     assert provision_runner._is_tmpfs(Path("/dev/shm"), mounts=table) is True
-    assert provision_runner._is_tmpfs(Path("/var/lib/dtk"), mounts=table) is False
+    assert provision_runner._is_tmpfs(Path("/var/lib/captua"), mounts=table) is False
     assert provision_runner._is_tmpfs(Path("/dev/shm"), mounts=tmp_path / "absent") is False
 
 
@@ -1256,7 +1256,7 @@ def test_a_live_child_process_holding_the_directory_keeps_it(tmp_path, monkeypat
     code = {"cwd": "import time; time.sleep(30)",
             "fd": f"import time; f = open({str(key_file)!r}); time.sleep(30)",
             "env": "import time; time.sleep(30)"}[how]
-    env = dict(os.environ, DTK_OFFSITE_KEY_FILE=str(key_file)) if how == "env" else None
+    env = dict(os.environ, CAPTUA_OFFSITE_KEY_FILE=str(key_file)) if how == "env" else None
     child = subprocess.Popen([sys.executable, "-c", code], cwd=str(held) if how == "cwd" else None, env=env)
     real_uid = provision_runner._proc_uid
     ours = {str(os.getpid()), str(child.pid)}
@@ -1445,7 +1445,7 @@ def test_an_unknown_answer_is_logged_with_the_pid_only(tmp_path, caplog):
     from app.core import provision_runner
 
     shm, held, proc = _held_and_proc(tmp_path)
-    entry = _fake_proc(proc, 4242, environ=b"DTK_OFFSITE_KEY_FILE=/somewhere/secret\0")
+    entry = _fake_proc(proc, 4242, environ=b"CAPTUA_OFFSITE_KEY_FILE=/somewhere/secret\0")
     (entry / "cwd").unlink()
     caplog.set_level(_logging.INFO, logger="app.core.provision_runner")
     assert provision_runner.sweep_abandoned(shm, proc=proc) == []

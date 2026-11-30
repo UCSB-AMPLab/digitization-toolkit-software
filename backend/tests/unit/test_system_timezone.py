@@ -455,7 +455,7 @@ def test_the_helper_runs_without_a_shell_with_stdin_closed_and_bounded(client, u
 @pytest.mark.unit
 def test_the_helper_and_its_verb():
     from app.core import system_helper
-    assert system_helper.HELPER == "/usr/local/bin/dtk-system-helper"
+    assert system_helper.HELPER == "/usr/local/bin/captua-system-helper"
     assert system_helper.SET_TIMEZONE == "set-timezone"
 
 
@@ -500,7 +500,7 @@ def test_run_passes_an_argument_as_one_argv_element_and_never_through_a_shell(mo
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("helper", ["/usr/local/bin/dtk-system-helper", "/opt/elsewhere/other-helper"])
+@pytest.mark.parametrize("helper", ["/usr/local/bin/captua-system-helper", "/opt/elsewhere/other-helper"])
 def test_run_logs_failures_naming_the_helper_from_its_path(monkeypatch, caplog, helper):
     from app.core import system_helper
     monkeypatch.setattr(system_helper, "HELPER", helper)
