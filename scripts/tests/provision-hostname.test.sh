@@ -733,6 +733,8 @@ KIOSK="$(dirname "$HERE")/start-kiosk.sh"
 KBIN="$WORK/kioskbin"
 mkdir -p "$KBIN"
 printf '#!/bin/sh\nexit 0\n' > "$KBIN/curl"
+# start-kiosk.sh runs chromium-browser or chromium, whichever is on PATH.
+printf '#!/bin/sh\nexit 0\n' > "$KBIN/chromium-browser"
 # cage records its arguments and which lock files exist when it starts.
 cat > "$KBIN/cage" <<'EOF'
 #!/bin/sh

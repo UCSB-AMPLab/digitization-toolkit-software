@@ -78,6 +78,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/tests/install-network-permissions.test.sh
 
+      - name: kiosk-browser
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/kiosk-browser.test.sh
+
       - name: provision-rclone
         if: ${{ !cancelled() }}
         run: bash scripts/tests/provision-rclone.test.sh

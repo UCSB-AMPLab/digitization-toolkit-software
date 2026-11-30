@@ -1,7 +1,7 @@
 #!/bin/bash
 # Wayland Kiosk Launcher - starts Chromium in fullscreen using Cage
 #
-# Version: 0.1.0-beta
+# Version: 0.4.0
 
 echo "╔════════════════════════════════════════╗"
 echo "║   Starting Wayland Kiosk Mode          ║"
@@ -9,6 +9,19 @@ echo "╚═══════════════════════�
 echo ""
 echo "To exit: Press Ctrl+Alt+F2, then run 'pkill cage'"
 echo ""
+
+# The Chromium command is chromium-browser on Raspberry Pi OS Bookworm and
+# chromium on Trixie (scripts/installkb.sh installs whichever package the
+# system has). chromium-browser is used when both are there.
+if command -v chromium-browser >/dev/null 2>&1; then
+  BROWSER=chromium-browser
+elif command -v chromium >/dev/null 2>&1; then
+  BROWSER=chromium
+else
+  echo "✗ The kiosk cannot start: neither chromium-browser nor chromium is installed." >&2
+  echo "  Install one with ~/captua/scripts/installkb.sh." >&2
+  exit 1
+fi
 
 # Through nginx on port 80, like every other browser: the page and its /api
 # calls then share one origin. The frontend container on :3000 has no /api.
@@ -45,7 +58,7 @@ else
 fi
 
 # Cage automatically makes the app fullscreen
-exec cage -- chromium-browser \
+exec cage -- "$BROWSER" \
   --user-data-dir="$PROFILE_DIR" \
   --kiosk \
   --noerrdialogs \
