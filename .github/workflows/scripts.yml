@@ -53,6 +53,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/tests/captua-env.test.sh
 
+      - name: captua-service
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/captua-service.test.sh
+
       - name: captua-system-helper
         if: ${{ !cancelled() }}
         run: bash scripts/tests/captua-system-helper.test.sh

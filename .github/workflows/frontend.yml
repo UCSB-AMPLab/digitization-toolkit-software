@@ -1,4 +1,4 @@
-# Frontend: formatting (Prettier), type check (svelte-check) and unit tests (both vitest projects).
+# Frontend: formatting (Prettier), lint (ESLint), type check (svelte-check) and unit tests (both vitest projects).
 # The e2e specs in frontend/e2e/ are not run here: they need a backend and database.
 name: Frontend
 
@@ -44,10 +44,11 @@ jobs:
       # The client project runs in Chromium through @vitest/browser-playwright.
       - run: npx playwright install --with-deps chromium
 
-      # Formatting only. ESLint is not run here: `npx eslint .` reports 156 errors
-      # on this code (NEH-372, NEH-400).
       - name: Format check
         run: npx prettier --check .
+
+      - name: Lint
+        run: npx eslint .
 
       - name: Type check
         run: npm run check
