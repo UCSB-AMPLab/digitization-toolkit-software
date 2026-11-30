@@ -1160,6 +1160,8 @@ rename_do_systemd() {
         echo "    $o → ${pair#*|}"
     done < <(rename_unit_pairs)
     systemctl daemon-reload
+    # shellcheck disable=SC2046
+    rename_forget_units $(rename_unit_names | cut -d'|' -f1)
 }
 rename_do_files() {
     local pair o n helper=0
@@ -5106,7 +5108,8 @@ if [ "$CROSSED" -eq 1 ]; then
     echo "  a problem with this version is fixed with a later update."
 elif [ "$RENAME_CHANGED" -eq 1 ]; then
     echo "  This update moved the unit to the captua names (record: $RENAME_RECORD)."
-    echo "  rollback-update.sh does not move it back to the dtk names."
+    echo "  rollback-update.sh moves it back to the dtk names and restores the database"
+    echo "  from before this update; it needs the internet to do so."
 else
     echo "  If something looks wrong, you can roll back with:"
     echo "    sudo $SCRIPT_DIR/rollback-update.sh"

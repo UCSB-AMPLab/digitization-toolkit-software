@@ -1774,13 +1774,25 @@ if [ "$RB" -eq 1 ]; then
         fi
     fi
     if [ "$(rename_back_row environment)" != done ]; then
+        # The first conda host: awk reads the whole lockfile, so no reader
+        # closes the pipe early.
         RB_CONDA="$(run_as_repo_owner git -C "$PROJECT_ROOT" show "$RENAME_FROM:backend/pixi.lock" 2>/dev/null \
-            | grep -oE 'https://[A-Za-z0-9.-]+' | grep -vE '//(pypi\.org|files\.pythonhosted\.org|github\.com)$' | head -n 1)"
+            | awk 'h == "" && match($0, /https:\/\/[A-Za-z0-9.-]+/) {
+                       u = substr($0, RSTART, RLENGTH)
+                       if (u !~ /\/\/(pypi\.org|files\.pythonhosted\.org|github\.com)$/) h = u
+                   }
+                   END { print h }')"
+        # Each host is given three tries, 10 seconds each, 2 seconds apart.
         for RB_HOST in "${RB_CONDA:-https://conda.anaconda.org}" https://pypi.org; do
-            if ! curl -sS -o /dev/null --max-time 5 "$RB_HOST/" >/dev/null 2>&1; then
-                rb_refuse "✗ ${RB_HOST#https://} did not answer. Going back to the dtk names installs the" \
-                    "  backend's environment again from the packages there. Run this again on a network."
-            fi
+            RB_TRY=1
+            until curl -sS -o /dev/null --max-time 10 "$RB_HOST/" >/dev/null 2>&1; do
+                if [ "$RB_TRY" -ge 3 ]; then
+                    rb_refuse "✗ ${RB_HOST#https://} did not answer (three tries). Going back to the dtk names" \
+                        "  installs the backend's environment again from the packages there. Run this again on a network."
+                fi
+                RB_TRY=$((RB_TRY + 1))
+                sleep 2
+            done
         done
     fi
 fi

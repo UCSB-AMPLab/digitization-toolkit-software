@@ -751,6 +751,17 @@ rename_paths_overflow() {
     printf '%s\n' "$out" | awk -F= '$2 != "" && $2 != 0 { print $1 ": " $2 }'
 }
 # ── The rows both directions run. ──────────────────────────────────────────
+# rename_forget_units <unit>...: units whose files the systemd row removed,
+# cleared from systemd's memory once it has reloaded: the secrets oneshot's
+# remaining state stopped (nothing of it runs), then any failed state reset.
+# A failure leaves only a listing, and is ignored.
+rename_forget_units() {
+    local u
+    for u in "$@"; do
+        case "$u" in *-secrets.service) systemctl stop "$u" >/dev/null 2>&1 || true ;; esac
+        systemctl reset-failed "$u" >/dev/null 2>&1 || true
+    done
+}
 # The names, the units and the checks both directions read. rename_refuse,
 # which rename_disk_check calls, is the sourcing script's: it prints its
 # lines and ends the run with nothing changed.
@@ -1196,6 +1207,8 @@ rename_back_systemd() {
         echo "    $n → ${pair%%|*}"
     done < <(rename_unit_pairs)
     systemctl daemon-reload
+    # shellcheck disable=SC2046
+    rename_forget_units $(rename_unit_names | cut -d'|' -f2)
 }
 # The installed files back: the version's own install-system-helper.sh when
 # its checkout has one, then a copy, names mapped back, of each file the

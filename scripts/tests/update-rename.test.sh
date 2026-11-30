@@ -226,6 +226,11 @@ case "$url" in
         host="${url#*://}"; host="${host%%/*}"
         [ -z "${FAKE_OFFLINE:-}" ] || exit 6
         [ "$host" != "${FAKE_UNREACHABLE:-}" ] || exit 6
+        # FAKE_FLAKY=<host>:<n>: that host fails its first <n> requests.
+        if [ "${FAKE_FLAKY%%:*}" = "$host" ]; then
+            n="$(cat "$CASE_DIR/flaky" 2>/dev/null || echo 0)"; echo $((n + 1)) > "$CASE_DIR/flaky"
+            [ "$n" -ge "${FAKE_FLAKY#*:}" ] || exit 28
+        fi
         printf '200' ;;
 esac
 EOF

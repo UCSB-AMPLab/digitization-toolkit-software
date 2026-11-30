@@ -292,11 +292,23 @@ CASE="rollback from B"
 FAKE_SETUP="$KEEP" run_case "$CASE" --yes
 installed >/dev/null
 cp "$CASE_DIR/docker/paths" "$CASE_DIR/paths.b"
+has "rollback-update.sh moves it back to the dtk names and restores the database"
+hasnt "does not move it back"
+# The old units, their files gone, are cleared from systemd's memory; the
+# secrets oneshot's state is stopped, nothing that runs.
+before "systemctl daemon-reload" "systemctl reset-failed dtk.service"
+logged "systemctl stop dtk-secrets.service"
+logged "systemctl reset-failed dtk-secrets.service"
+unlogged "systemctl stop captua-secrets.service"
 echo "record_images|file_path|$CAPTUA_TEST_ROOT/var/lib/captua/projects/p1/written-on-b.tif" >> "$CASE_DIR/docker/paths"
 : > "$CASE_DIR/log"; : > "$CASE_DIR/durable"
 CAPTUA_TEST_DURABLE_LOG="$CASE_DIR/durable" rollback
 served
 names_back
+logged "systemctl stop captua-secrets.service"
+logged "systemctl reset-failed captua.service"
+before "systemctl reset-failed captua.service" "systemctl start dtk"
+unlogged "systemctl stop dtk-secrets.service"
 eq "$(cat "$CASE_DIR/docker/paths")" "$(cat "$CASE_DIR/paths.orig")" "the stored paths are the pre-update dump's, under /var/lib/dtk/"
 logged "restored a dump owned by captua"
 before "systemctl stop captua" "paths transaction as captua"
@@ -355,6 +367,18 @@ FAKE_SETUP="$KEEP" run_case "$CASE" --yes
 installed >/dev/null
 FAKE_UNREACHABLE=pypi.org rollback
 refused_clean "pypi.org did not answer"
+CASE="rollback: a host that answers on its third try"
+FAKE_SETUP="$KEEP" run_case "$CASE" --yes
+installed >/dev/null
+: > "$CASE_DIR/log"
+FAKE_FLAKY=pypi.org:2 rollback
+served
+eq "$(grep -c '^curl https://pypi.org/' "$CASE_DIR/log")" 3 "pypi.org was asked three times"
+CASE="rollback: a host that fails three tries"
+FAKE_SETUP="$KEEP" run_case "$CASE" --yes
+installed >/dev/null
+FAKE_FLAKY=pypi.org:3 rollback
+refused_clean "pypi.org did not answer (three tries)"
 CASE="rollback: a stored path under the checkout"
 FAKE_SETUP="$KEEP" run_case "$CASE" --yes
 installed >/dev/null
