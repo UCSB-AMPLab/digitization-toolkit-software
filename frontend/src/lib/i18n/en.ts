@@ -2,7 +2,7 @@
 // `Messages` in `index.ts`): a missing or extra key here is a type error in
 // `npm run check`.
 //
-// Version: 0.3.0
+// Version: 0.4.0
 
 import type { Messages } from './index';
 
@@ -75,6 +75,18 @@ export const en: Messages = {
 			: `Too many failed attempts. Wait ${minutes} minutes before trying again.`,
 	login_error_locked_out_unknown:
 		'Too many failed attempts. Wait a few minutes before trying again.',
+	login_error_account_locked: (minutes: number) =>
+		minutes === 1
+			? 'Too many failed attempts for this account. Wait 1 minute before trying again.'
+			: `Too many failed attempts for this account. Wait ${minutes} minutes before trying again.`,
+	login_error_account_locked_unknown:
+		'Too many failed attempts for this account. Wait a few minutes before trying again.',
+	login_error_device_locked: (minutes: number) =>
+		minutes === 1
+			? 'Too many failed attempts from this device. Wait 1 minute before trying again. Until then, no one can sign in here.'
+			: `Too many failed attempts from this device. Wait ${minutes} minutes before trying again. Until then, no one can sign in here.`,
+	login_error_device_locked_unknown:
+		'Too many failed attempts from this device. Wait a few minutes before trying again. Until then, no one can sign in here.',
 
 	// ── Session ──────────────────────────────────────────────────────────────
 	session_validating: 'Verifying session…',
@@ -365,6 +377,8 @@ export const en: Messages = {
 				? `${parts[0]} and ${parts[1]}`
 				: `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
 		}. Captua uses one kind at a time.`,
+	camera_kind_ignored_environment: (value: string) =>
+		`The unit's installation settings name a kind of camera Captua does not recognize ("${value}"). Captua did not use that value and chose the kind of camera the same way as when none is set.`,
 	camera_kind_notice_link: 'Choose the kind of camera in Settings',
 	camera_kind_notice_tell_admin: 'Tell the administrator.',
 	camera_kind_desc:
@@ -1061,6 +1075,10 @@ export const en: Messages = {
 	setup_network_desc: 'Connect the unit to a network now, or later in Settings › Network.',
 	setup_network_continue: 'Continue',
 	setup_network_later: 'Set up later',
+	setup_tz_title: "Choose the unit's time zone",
+	setup_tz_desc: 'Choose it now, or later in Settings › This unit.',
+	setup_tz_continue: 'Continue',
+	setup_tz_later: 'Set up later',
 	setup_err_exists: 'That username or email already exists',
 	setup_err_create: 'Could not create the account. Check the server connection.',
 	setup_token_label: 'Bootstrap token',
@@ -1221,6 +1239,11 @@ export const en: Messages = {
 				: single
 					? 'Check the images around this one before you capture again.'
 					: 'Check the openings around this one before you capture again.'),
+	// A capture refused because the backend could not list the cameras (NEH-427).
+	lv_capture_camera_list_unreadable: (single: boolean) =>
+		single
+			? 'Captua could not read the list of cameras, so it captured nothing. Check that the camera is on and that its USB cable is connected. Then capture again.'
+			: 'Captua could not read the list of cameras, so it captured nothing. Check that both cameras are on and that the USB cables are connected. Then capture again.',
 	lv_records_unread: "Captua could not load this volume's records, so capture is not possible yet.",
 	lv_needs_stem: 'This volume needs a stem before you can capture into it.',
 	lv_needs_stem_link: 'Assign the stem',
@@ -1271,6 +1294,20 @@ export const en: Messages = {
 	lv_setup_no_volume: 'To capture images, choose a volume first.',
 	lv_upside_down:
 		"An upside-down image usually means the two cameras' pages are swapped. Check which page each camera photographs.",
+	// NEH-335: a capture refused while a lens reads AF. `side` is the page a
+	// camera takes ('left' is the right camera, as lv_camera_in_sentence).
+	lv_af_title: (both: boolean) => (both ? 'Both lenses are on AF' : 'A lens is on AF'),
+	lv_af_body: (side: 'left' | 'right' | 'both' | 'single') =>
+		side === 'both'
+			? 'Both cameras read AF. With the lenses on AF, the cameras can focus on the glass and not on the page.'
+			: `${side === 'left' ? 'The right camera' : side === 'right' ? 'The left camera' : 'The camera'} reads AF. With the lens on AF, the camera can focus on the glass and not on the page.`,
+	lv_af_fix: (both: boolean) =>
+		both
+			? 'Set both lenses to MF, or press "Refocus" to set the focus again.'
+			: 'Set the lens to MF, or press "Refocus" to set the focus again.',
+	lv_af_capture_anyway: 'Capture anyway',
+	lv_err_lens_af: (side: 'left' | 'right' | 'both' | 'single') =>
+		`Captua did not capture: ${side === 'left' ? 'the right camera reads' : side === 'right' ? 'the left camera reads' : side === 'both' ? 'both cameras read' : 'the camera reads'} AF`,
 	// NEH-339: the focus check of a DSLR unit.
 	focus_refocus: 'Refocus',
 	focus_title: 'Check focus',
@@ -1404,6 +1441,19 @@ export const en: Messages = {
 	camwhich_identity_title: 'Captua cannot identify one of the cameras',
 	camwhich_identity_body:
 		'Tell the administrator: this camera has to be set up so that Captua can identify it. Until then, no one can capture on this unit.',
+	// NEH-363: giving a CHDK camera its ID from "Which camera is this?"; how a gphoto2 camera is identified.
+	camwhich_identity_body_admin:
+		'Captua tells the cameras apart by an ID it writes on each camera\'s memory card, and one of them has none. Press "Assign an ID to the camera" so that Captua writes it. Captua will then ask which page each camera photographs.',
+	camwhich_identity_assign: 'Assign an ID to the camera',
+	camwhich_identity_assigning: "Captua is writing the ID on the camera's card…",
+	camwhich_identity_err_failed:
+		"Captua could not write the ID on the camera's card. Check that the camera is on and connected, then try again.",
+	camwhich_identity_body_admin_none:
+		'Captua cannot assign an ID to the camera from this screen. Captua may already read its serial number, each page may already have a camera assigned, or the camera may not be in the list. Check that only this unit\'s two cameras are connected, then press "Reconnect cameras". Until then, no one can capture on this unit.',
+	camwhich_identity_err_conflict:
+		'Captua could not write the ID because another camera already has that ID or is already assigned to the same page. Press "Reconnect cameras" and try again.',
+	camwhich_identity_body_serial:
+		'Captua identifies these cameras by their serial number and could not read one camera\'s serial. Turn that camera off and on again, check that its USB cable is connected, then press "Reconnect cameras". Until then, no one can capture on this unit.',
 	camwhich_one_title: 'Captua needs both cameras connected',
 	camwhich_one_body:
 		'Check that both cameras are on and that the USB cables are connected. Then press "Reconnect cameras".',
@@ -2095,9 +2145,26 @@ export const en: Messages = {
 	unit_mode_offline: 'Scanner only',
 	unit_mode_backup: 'Offsite copy only',
 	unit_mode_fisqua: 'Fisqua',
-	unit_section_title: 'Unit mode',
-	unit_section_desc:
+	unit_section_title: 'This unit',
+	unit_section_desc: "This unit's mode, Captua version, time zone and kind of camera.",
+	unit_mode_card_desc:
 		'Decides what leaves this unit and where its volumes come from. Changing it moves no volume or record.',
+	// ── This unit: version, time zone, kind of camera (NEH-347) ───────────
+	this_unit_version: 'Captua version',
+	this_unit_version_unknown: 'Not available',
+	this_unit_tz_label: 'Time zone',
+	this_unit_tz_desc:
+		"Captua uses this time zone for the dates and times on the unit's own screen. Updating Captua keeps it.",
+	this_unit_tz_unknown: 'Not available',
+	this_unit_tz_save: 'Save time zone',
+	this_unit_tz_saved: 'Time zone saved.',
+	this_unit_tz_err_unknown: 'Captua does not recognize that time zone. Choose one from the list.',
+	this_unit_tz_err_unavailable:
+		"This unit's version of Captua cannot change the time zone. Update Captua, then try again.",
+	this_unit_tz_err_failed: 'The time zone could not be changed. Try again.',
+	this_unit_camera_kind: 'Kind of camera',
+	this_unit_camera_kind_unknown: 'Not available',
+	this_unit_camera_kind_link: 'Change it in Settings › Cameras',
 	unit_mode_legend: 'Mode',
 	unit_mode_offline_desc:
 		'Captua keeps the images and the catalog only on this unit. Volumes are created here.',
@@ -2106,6 +2173,11 @@ export const en: Messages = {
 	unit_mode_fisqua_desc:
 		"Volumes come from Fisqua's queue. Handovers, status and review decisions go over the link. Operators can't create volumes; an administrator can, and each change is logged.",
 	unit_current: 'Current mode',
+	unit_mode_set_by: (name: string, date: string) => `Chosen by ${name} on ${date}.`,
+	unit_mode_set_by_unit: (date: string) =>
+		`Captua chose it when the unit first started, on ${date}.`,
+	unit_mode_set_before:
+		'Chosen with a version of Captua before 0.4.0, which did not record who chose it or when.',
 	unit_projects_title: 'Projects',
 	unit_projects_desc: 'Only in "Scanner only" mode. Off: every volume is in one list.',
 	unit_projects_toggle: 'Use projects',
@@ -2431,6 +2503,25 @@ export const en: Messages = {
 	network_badge_no_cable: 'No cable',
 	network_badge_not_connected: 'Not connected',
 	network_badge_not_available: 'Not available',
+	network_badge_off: 'Off',
+	network_badge_sign_in: 'Needs sign-in',
+	network_badge_not_installed: 'Not installed',
+	network_remote_title: 'Remote access',
+	network_remote_desc: 'How the support team reaches this unit over the internet.',
+	network_remote_not_connected:
+		'Remote access is on but not connected. It connects again when the unit is online.',
+	network_remote_off:
+		'Remote access is turned off on this unit, so the support team cannot reach it.',
+	network_remote_needs_login:
+		'Remote access is installed but not signed in, so the support team cannot reach this unit. Ask whoever installed the unit.',
+	network_remote_not_installed: 'Remote access is not installed on this unit.',
+	network_remote_unavailable: 'The remote access service is not answering. Try again in a moment.',
+	network_remote_warnings: (n: number) =>
+		n === 1
+			? 'Remote access reports 1 problem.'
+			: `Remote access reports ${formatCount(n, 'en')} problems.`,
+	network_fact_name: 'Name',
+	network_fact_addresses: 'Addresses',
 	network_eth_empty:
 		'Plug in a network cable to use a wired connection. When a cable is available it is the recommended option: it is steadier than Wi-Fi and needs no password.',
 	network_wifi_empty_can: 'Join a network from the list below.',
@@ -2848,6 +2939,76 @@ export const en: Messages = {
 	adopt_plan_project: (source: string, target: string): string =>
 		`${source} and ${target} are in different projects. The records will move to the project of ${target}.`,
 	adopt_err_ask_installer: 'Ask whoever installed the unit.',
+
+	// ── Offsite settings (Settings → Offsite copy, NEH-341) ──────────────────
+	offsite_set_title: 'Offsite settings',
+	offsite_set_desc:
+		'The bucket and the keys this unit uses for its offsite copy. Bring them on a USB stick, or type them here.',
+	offsite_set_none: 'No offsite settings are saved on this unit.',
+	offsite_set_bucket: 'Bucket',
+	offsite_set_tenant: 'Tenant',
+	offsite_set_key_id: 'Key ID',
+	offsite_set_app_key: 'Application key',
+	offsite_set_public_key: 'Catalog public key',
+	offsite_set_key_note:
+		'The keys are saved on this unit. Anyone with administrator access to the unit can read them.',
+	offsite_set_import: 'Import from a USB stick',
+	offsite_set_import_desc:
+		'Fill in the template on your computer, save it as captua-offsite.txt at the top level of a USB stick, plug the stick into the unit and mount it under Storage. Then choose it here.',
+	offsite_set_choose_drive: 'USB stick',
+	offsite_set_no_drive: 'No drive is mounted. Mount the stick under Storage first.',
+	offsite_set_enter: 'Enter by hand',
+	offsite_set_template: 'Download the template',
+	offsite_set_save: 'Check and save',
+	offsite_set_saving: 'Checking the bucket…',
+	offsite_set_replace: 'Replace the stored key',
+	offsite_set_replace_desc: 'This unit already has a different key. Saving replaces it.',
+	offsite_set_saved_restarting: 'Saved. Captua restarts to use the new settings.',
+	offsite_set_saved_restart_needed: 'Saved. Restart the unit to use the new settings.',
+	offsite_set_unchanged: "These are already the unit's settings. Nothing was changed.",
+	offsite_set_stick_deleted: 'Captua deleted the file from the stick.',
+	offsite_set_stick_not_deleted:
+		'Captua could not delete the file from the stick. Delete it yourself before the stick leaves the unit.',
+	offsite_set_stick_kept: 'The file is still on the stick.',
+	offsite_set_switch_mode: 'Choose "Offsite copy only" in Settings › This unit',
+	offsite_err_busy: 'Captua is capturing or sending right now. Try again in a few minutes.',
+	offsite_err_pairing: 'Captua is linking this unit to Fisqua. Try again when that ends.',
+	offsite_err_restart_first:
+		'The unit must restart before its offsite settings can change. Restart it under Power, then try again.',
+	offsite_err_unverified:
+		'Captua may have saved the settings but could not check them. Restart the unit, then check the settings here.',
+	offsite_err_overridden:
+		'The settings were saved, but other settings on the unit take their place. Ask whoever installed the unit.',
+	offsite_err_fisqua: 'This unit is linked to Fisqua, which gives it its offsite settings.',
+	offsite_err_unit_not_ready:
+		'This unit cannot save offsite settings until it is updated. Ask whoever installed the unit.',
+	offsite_err_held:
+		'The offsite copy is on hold on this unit. The settings can be saved once the hold is lifted.',
+	offsite_err_other_tenant:
+		'This unit already writes under another tenant, which cannot be changed here. Ask whoever installed the unit.',
+	offsite_err_replace:
+		'This unit already has a different key. Check "Replace the stored key" to save the new one.',
+	offsite_set_err_listing:
+		'Captua could not open the bucket with these settings. Check the bucket, the key ID, the application key and the tenant, and that the unit is online.',
+	offsite_err_saved_key_unusable:
+		'The settings were saved, but the key the unit keeps cannot open the bucket. If this key ID has a new application key, check "Replace the stored key" and save again.',
+	offsite_err_not_saved: 'The settings were not saved. Nothing on the unit changed.',
+	offsite_err_not_a_drive: 'Choose a USB stick mounted under Storage.',
+	offsite_err_file_missing: 'There is no captua-offsite.txt at the top level of the stick.',
+	offsite_err_file_not_settings:
+		'captua-offsite.txt on the stick is not a settings file made from the template.',
+	offsite_err_file_unreadable: 'Captua cannot read captua-offsite.txt on the stick.',
+	offsite_err_file_not_deletable:
+		'Captua could not delete captua-offsite.txt from the stick afterwards, so it did not import it. Use a stick formatted as FAT32 or exFAT.',
+	offsite_err_bad_line: (line: number): string =>
+		`Line ${line} of captua-offsite.txt is neither a comment nor a setting.`,
+	offsite_err_unknown_key: (line: number): string =>
+		`Line ${line} of captua-offsite.txt has a setting the template does not have.`,
+	offsite_err_duplicate: (field: string): string => `${field} appears more than once.`,
+	offsite_err_missing: (field: string): string => `${field} is missing.`,
+	offsite_err_empty: (field: string): string => `${field} has no value.`,
+	offsite_err_bad_value: (field: string): string => `${field} is not valid.`,
+	offsite_err_other: 'Captua could not save the offsite settings.',
 
 	// ── API client messages ──────────────────────────────────────────────────
 	api_power_ack: 'Command received. The scanner will run it in a few seconds.',

@@ -13,7 +13,7 @@
 //   - Text that is the same in every language (brand names, acronyms, units)
 //     is not catalogued: it stays in the component.
 //
-// Version: 0.3.0
+// Version: 0.4.0
 
 import { formatCount } from '../format-count';
 import { formatBytes } from '../format-bytes';
@@ -87,6 +87,18 @@ export const es = {
 			: `Demasiados intentos fallidos. Espera ${minutes} minutos e intenta de nuevo.`,
 	login_error_locked_out_unknown:
 		'Demasiados intentos fallidos. Espera unos minutos e intenta de nuevo.',
+	login_error_account_locked: (minutes: number) =>
+		minutes === 1
+			? 'Demasiados intentos fallidos con esta cuenta. Espera 1 minuto e intenta de nuevo.'
+			: `Demasiados intentos fallidos con esta cuenta. Espera ${minutes} minutos e intenta de nuevo.`,
+	login_error_account_locked_unknown:
+		'Demasiados intentos fallidos con esta cuenta. Espera unos minutos e intenta de nuevo.',
+	login_error_device_locked: (minutes: number) =>
+		minutes === 1
+			? 'Demasiados intentos fallidos desde este dispositivo. Espera 1 minuto e intenta de nuevo. Mientras tanto, nadie puede iniciar sesión aquí.'
+			: `Demasiados intentos fallidos desde este dispositivo. Espera ${minutes} minutos e intenta de nuevo. Mientras tanto, nadie puede iniciar sesión aquí.`,
+	login_error_device_locked_unknown:
+		'Demasiados intentos fallidos desde este dispositivo. Espera unos minutos e intenta de nuevo. Mientras tanto, nadie puede iniciar sesión aquí.',
 
 	// ── Session ──────────────────────────────────────────────────────────────
 	session_validating: 'Verificando sesión…',
@@ -387,6 +399,8 @@ export const es = {
 				? `${parts[0]} y ${parts[1]}`
 				: `${parts.slice(0, -1).join(', ')} y ${parts[parts.length - 1]}`
 		}. Captua usa un solo tipo a la vez.`,
+	camera_kind_ignored_environment: (value: string) =>
+		`La configuración de instalación del equipo indica un tipo de cámara que Captua no reconoce ("${value}"). Captua no usó ese valor y eligió el tipo de cámara de la misma manera que cuando no se indica ninguno.`,
 	camera_kind_notice_link: 'Elige el tipo de cámara en Configuración',
 	camera_kind_notice_tell_admin: 'Avisa al administrador.',
 	camera_kind_desc:
@@ -1114,6 +1128,10 @@ export const es = {
 	setup_network_desc: 'Puedes hacerlo ahora o más tarde, en Configuración › Red.',
 	setup_network_continue: 'Continuar',
 	setup_network_later: 'Configurar más tarde',
+	setup_tz_title: 'Elige la zona horaria del equipo',
+	setup_tz_desc: 'Puedes hacerlo ahora o más tarde, en Configuración › Este equipo.',
+	setup_tz_continue: 'Continuar',
+	setup_tz_later: 'Configurar más tarde',
 	setup_err_exists: 'Ya hay una cuenta con ese usuario o ese correo.',
 	setup_err_create: 'No se pudo crear la cuenta. Revisa la conexión con el equipo.',
 	setup_token_label: 'Token de arranque',
@@ -1287,6 +1305,11 @@ export const es = {
 				: single
 					? 'Revisa las imágenes alrededor de esta antes de volver a capturar.'
 					: 'Revisa los pares de páginas alrededor de este antes de volver a capturar.'),
+	// A capture refused because the backend could not list the cameras (NEH-427).
+	lv_capture_camera_list_unreadable: (single: boolean): string =>
+		single
+			? 'Captua no pudo leer la lista de cámaras, así que no hizo la captura. Revisa que la cámara esté encendida y que el cable USB esté conectado. Luego vuelve a capturar.'
+			: 'Captua no pudo leer la lista de cámaras, así que no hizo la captura. Revisa que las dos cámaras estén encendidas y que los cables USB estén conectados. Luego vuelve a capturar.',
 	lv_records_unread:
 		'Captua no pudo cargar los registros de este volumen, así que todavía no se puede capturar.',
 	lv_needs_stem: 'Para capturar imágenes de este volumen, primero hay que asignarle una raíz.',
@@ -1353,6 +1376,21 @@ export const es = {
 	// NEH-389: a turn left a camera 180° from the default of its page.
 	lv_upside_down:
 		'Una imagen al revés suele indicar que las páginas de las dos cámaras están intercambiadas. Revisa qué página fotografía cada cámara.',
+	// NEH-335: a capture refused while a lens reads AF. `side` is the page a
+	// camera takes ('left' is the right camera, as lv_camera_in_sentence).
+	lv_af_title: (both: boolean): string =>
+		both ? 'Los dos lentes están en AF' : 'Un lente está en AF',
+	lv_af_body: (side: 'left' | 'right' | 'both' | 'single'): string =>
+		side === 'both'
+			? 'Las dos cámaras marcan AF. Con los lentes en AF, las cámaras pueden enfocar el vidrio y no la página.'
+			: `${side === 'left' ? 'La cámara derecha' : side === 'right' ? 'La cámara izquierda' : 'La cámara'} marca AF. Con el lente en AF, la cámara puede enfocar el vidrio y no la página.`,
+	lv_af_fix: (both: boolean): string =>
+		both
+			? 'Pon los dos lentes en MF o presiona "Reenfocar" para volver a ajustar el enfoque.'
+			: 'Pon el lente en MF o presiona "Reenfocar" para volver a ajustar el enfoque.',
+	lv_af_capture_anyway: 'Capturar de todos modos',
+	lv_err_lens_af: (side: 'left' | 'right' | 'both' | 'single'): string =>
+		`Captua no hizo la captura: ${side === 'left' ? 'la cámara derecha marca' : side === 'right' ? 'la cámara izquierda marca' : side === 'both' ? 'las dos cámaras marcan' : 'la cámara marca'} AF`,
 	// NEH-339: the focus check of a DSLR unit, opened with "Reenfocar" or
 	// by itself at the start of a session or after a break.
 	focus_refocus: 'Reenfocar',
@@ -1495,6 +1533,20 @@ export const es = {
 	camwhich_identity_title: 'Captua no puede identificar una de las cámaras',
 	camwhich_identity_body:
 		'Avisa al administrador: tiene que configurar esta cámara para que Captua la pueda identificar. Mientras tanto, nadie puede capturar en este equipo.',
+	// NEH-363: asignarle el identificador a una cámara CHDK desde "¿Qué cámara es cuál?"; cómo se identifica una cámara gphoto2.
+	camwhich_identity_body_admin:
+		'Captua distingue las cámaras por un identificador que escribe en la tarjeta de memoria de cada una, y una de ellas no lo tiene. Presiona "Asignarle un identificador a la cámara" para que Captua lo escriba. Después, Captua te preguntará qué página fotografía cada cámara.',
+	camwhich_identity_assign: 'Asignarle un identificador a la cámara',
+	camwhich_identity_assigning:
+		'Captua está escribiendo el identificador en la tarjeta de la cámara…',
+	camwhich_identity_err_failed:
+		'Captua no pudo escribir el identificador en la tarjeta de la cámara. Revisa que la cámara esté encendida y conectada, y vuelve a intentarlo.',
+	camwhich_identity_body_admin_none:
+		'Captua no puede asignarle un identificador a la cámara desde esta pantalla. Puede ser que ya lea su número de serie, que cada página ya tenga una cámara asignada o que la cámara no aparezca en la lista. Revisa que solo estén conectadas las dos cámaras de este equipo y luego presiona "Reconectar cámaras". Mientras tanto, nadie puede capturar en este equipo.',
+	camwhich_identity_err_conflict:
+		'Captua no pudo escribir el identificador porque otra cámara ya tiene ese identificador o ya está asignada a la misma página. Presiona "Reconectar cámaras" y vuelve a intentarlo.',
+	camwhich_identity_body_serial:
+		'Captua identifica estas cámaras por su número de serie y no pudo leer el de una de ellas. Apaga y vuelve a encender esa cámara, revisa que el cable USB esté bien conectado y luego presiona "Reconectar cámaras". Mientras tanto, nadie puede capturar en este equipo.',
 	camwhich_one_title: 'Captua necesita las dos cámaras conectadas',
 	camwhich_one_body:
 		'Revisa que las dos cámaras estén encendidas y que los cables USB estén conectados. Luego presiona "Reconectar cámaras".',
@@ -2239,9 +2291,27 @@ export const es = {
 	unit_mode_offline: 'Solo en el escáner',
 	unit_mode_backup: 'Solo copia externa',
 	unit_mode_fisqua: 'Fisqua',
-	unit_section_title: 'Modo del equipo',
+	unit_section_title: 'Este equipo',
 	unit_section_desc:
+		'Aquí están el modo, la versión de Captua, la zona horaria y el tipo de cámara de este equipo.',
+	unit_mode_card_desc:
 		'Define qué envía Captua fuera de este equipo y de dónde vienen los volúmenes. Cambiar el modo no mueve ningún volumen ni registro.',
+	// ── Este equipo: versión, zona horaria, tipo de cámara (NEH-347) ───────
+	this_unit_version: 'Versión de Captua',
+	this_unit_version_unknown: 'No disponible',
+	this_unit_tz_label: 'Zona horaria',
+	this_unit_tz_desc:
+		'Captua usa esta zona horaria para las fechas y horas de la pantalla del propio equipo. La zona se conserva cuando se actualiza Captua.',
+	this_unit_tz_unknown: 'No disponible',
+	this_unit_tz_save: 'Guardar la zona horaria',
+	this_unit_tz_saved: 'Zona horaria guardada.',
+	this_unit_tz_err_unknown: 'Captua no reconoce esa zona horaria. Elige una de la lista.',
+	this_unit_tz_err_unavailable:
+		'Este equipo tiene una versión de Captua que no permite cambiar la zona horaria. Actualiza Captua y vuelve a intentarlo.',
+	this_unit_tz_err_failed: 'No se pudo cambiar la zona horaria. Vuelve a intentarlo.',
+	this_unit_camera_kind: 'Tipo de cámara',
+	this_unit_camera_kind_unknown: 'No disponible',
+	this_unit_camera_kind_link: 'Cámbialo en Configuración › Cámaras',
 	unit_mode_legend: 'Modo',
 	unit_mode_offline_desc:
 		'Captua guarda las imágenes y el catálogo solo en este equipo. Los volúmenes se crean aquí.',
@@ -2250,6 +2320,11 @@ export const es = {
 	unit_mode_fisqua_desc:
 		'Los volúmenes vienen de la cola de Fisqua. Por el enlace con Fisqua, Captua envía los volúmenes a revisión, consulta en qué estado están y recibe los resultados de la revisión. Los operarios no pueden crear volúmenes; un administrador sí, y Captua deja constancia de cada cambio.',
 	unit_current: 'Modo actual',
+	unit_mode_set_by: (name: string, date: string) => `Lo eligió ${name} el ${date}.`,
+	unit_mode_set_by_unit: (date: string) =>
+		`Captua lo eligió al arrancar el equipo por primera vez, el ${date}.`,
+	unit_mode_set_before:
+		'Se eligió con una versión de Captua anterior a la 0.4.0, que no dejaba constancia de quién lo elegía ni de cuándo.',
 	unit_projects_title: 'Proyectos',
 	unit_projects_desc:
 		'Disponible únicamente en el modo "Solo en el escáner". Si no usas proyectos, todos los volúmenes se muestran en una sola lista.',
@@ -2594,6 +2669,27 @@ export const es = {
 	network_badge_no_cable: 'Sin cable',
 	network_badge_not_connected: 'Sin conexión',
 	network_badge_not_available: 'No disponible',
+	network_badge_off: 'Desactivado',
+	network_badge_sign_in: 'Falta iniciar sesión',
+	network_badge_not_installed: 'No instalado',
+	network_remote_title: 'Acceso remoto',
+	network_remote_desc:
+		'Con el acceso remoto, el soporte técnico puede conectarse a este equipo por internet.',
+	network_remote_not_connected:
+		'El acceso remoto está activado, pero no está conectado. Se vuelve a conectar cuando el equipo tenga conexión a internet.',
+	network_remote_off:
+		'El acceso remoto está desactivado en este equipo, así que el soporte técnico no puede conectarse.',
+	network_remote_needs_login:
+		'El acceso remoto está instalado, pero falta iniciar sesión, así que el soporte técnico no puede conectarse. Pregúntale a quien instaló el equipo.',
+	network_remote_not_installed: 'El acceso remoto no está instalado en este equipo.',
+	network_remote_unavailable:
+		'El servicio de acceso remoto no responde. Intenta de nuevo en un momento.',
+	network_remote_warnings: (n: number) =>
+		n === 1
+			? 'El acceso remoto reporta 1 problema.'
+			: `El acceso remoto reporta ${formatCount(n, 'es')} problemas.`,
+	network_fact_name: 'Nombre',
+	network_fact_addresses: 'Direcciones',
 	network_eth_empty:
 		'Para usar una conexión por cable, conecta un cable de red al equipo. Si hay un cable disponible, es la mejor opción: la conexión por cable es más estable que el Wi-Fi y no necesita contraseña.',
 	network_wifi_empty_can: 'Elige una red de la lista de abajo para conectar el equipo.',
@@ -3024,6 +3120,84 @@ export const es = {
 	adopt_plan_project: (source: string, target: string): string =>
 		`${source} y ${target} están en proyectos distintos. Los registros pasarán al proyecto de ${target}.`,
 	adopt_err_ask_installer: 'Pregúntale a quien instaló el equipo.',
+
+	// ── Offsite settings (Settings → Offsite copy, NEH-341) ──────────────────
+	offsite_set_title: 'Configuración de la copia externa',
+	offsite_set_desc:
+		'El bucket y las claves que este equipo usa para la copia externa. Tráelos en una memoria USB o escríbelos aquí.',
+	offsite_set_none: 'Este equipo no tiene guardada la configuración de la copia externa.',
+	offsite_set_bucket: 'Bucket',
+	offsite_set_tenant: 'Carpeta de la institución (TENANT)',
+	offsite_set_key_id: 'ID de la clave',
+	offsite_set_app_key: 'Clave de aplicación',
+	offsite_set_public_key: 'Clave pública del catálogo',
+	offsite_set_key_note:
+		'Las claves quedan guardadas en este equipo. Cualquier persona con acceso de administrador al equipo puede leerlas.',
+	offsite_set_import: 'Importar desde una memoria USB',
+	offsite_set_import_desc:
+		'Llena la plantilla en tu computador y guárdala con el nombre captua-offsite.txt directamente en una memoria USB, fuera de cualquier carpeta. Conecta la memoria al equipo y móntala en la sección Almacenamiento. Luego elígela aquí.',
+	offsite_set_choose_drive: 'Memoria USB',
+	offsite_set_no_drive:
+		'No hay ninguna memoria USB montada. Primero monta la memoria en la sección Almacenamiento.',
+	offsite_set_enter: 'Escribir a mano',
+	offsite_set_template: 'Descargar la plantilla',
+	offsite_set_save: 'Comprobar y guardar',
+	offsite_set_saving: 'Comprobando el bucket…',
+	offsite_set_replace: 'Reemplazar la clave guardada',
+	offsite_set_replace_desc:
+		'Este equipo ya tiene otra clave. Al guardar, Captua la reemplaza por la nueva.',
+	offsite_set_saved_restarting:
+		'Configuración guardada. Captua se está reiniciando para empezar a usarla.',
+	offsite_set_saved_restart_needed:
+		'Configuración guardada. Reinicia el equipo para que Captua empiece a usarla.',
+	offsite_set_unchanged: 'El equipo ya tiene esta configuración. Captua no cambió nada.',
+	offsite_set_stick_deleted: 'Captua borró el archivo de la memoria.',
+	offsite_set_stick_not_deleted:
+		'Captua no pudo borrar el archivo de la memoria. Bórralo tú antes de sacar la memoria del equipo.',
+	offsite_set_stick_kept: 'El archivo sigue en la memoria.',
+	offsite_set_switch_mode: 'Elige el modo "Solo copia externa" en Configuración › Este equipo',
+	offsite_err_busy:
+		'Hay una captura o un envío de archivos en curso. Intenta de nuevo en unos minutos.',
+	offsite_err_pairing:
+		'Captua está vinculando este equipo con Fisqua. Intenta de nuevo cuando termine.',
+	offsite_err_restart_first:
+		'Para cambiar la configuración de la copia externa, primero hay que reiniciar el equipo. Reinícialo desde la sección Energía y vuelve a intentarlo.',
+	offsite_err_unverified:
+		'Es posible que Captua haya guardado la configuración, pero no pudo comprobarla. Reinicia el equipo y vuelve a revisar esta sección.',
+	offsite_err_overridden:
+		'Captua guardó la configuración, pero otro ajuste del equipo tiene prioridad sobre ella. Pregúntale a quien instaló el equipo.',
+	offsite_err_fisqua:
+		'Este equipo está vinculado con Fisqua, que le da la configuración de la copia externa.',
+	offsite_err_unit_not_ready:
+		'Este equipo no puede guardar la configuración de la copia externa hasta que se actualice. Pregúntale a quien instaló el equipo.',
+	offsite_err_held:
+		'La copia externa está en pausa en este equipo. Guarda la configuración cuando se reanude.',
+	offsite_err_other_tenant:
+		'Este equipo ya guarda la copia externa en otra carpeta de institución, y eso no se puede cambiar desde aquí. Pregúntale a quien instaló el equipo.',
+	offsite_err_replace:
+		'Este equipo ya tiene otra clave. Marca "Reemplazar la clave guardada" para guardar la nueva.',
+	offsite_set_err_listing:
+		'Captua no pudo abrir el bucket con esta configuración. Revisa el bucket, el ID de la clave, la clave de aplicación y la carpeta de la institución, y comprueba que el equipo esté conectado a internet.',
+	offsite_err_saved_key_unusable:
+		'Captua guardó la configuración, pero con la clave que ya estaba guardada en el equipo no puede abrir el bucket. Si este ID de la clave tiene una clave de aplicación nueva, marca "Reemplazar la clave guardada" y guarda de nuevo.',
+	offsite_err_not_saved: 'Captua no guardó la configuración y no cambió nada en el equipo.',
+	offsite_err_not_a_drive: 'Elige una memoria USB montada en la sección Almacenamiento.',
+	offsite_err_file_missing:
+		'Captua no encontró captua-offsite.txt directamente en la memoria, fuera de cualquier carpeta.',
+	offsite_err_file_not_settings:
+		'El captua-offsite.txt de la memoria no es un archivo de configuración hecho con la plantilla.',
+	offsite_err_file_unreadable: 'Captua no puede leer el captua-offsite.txt de la memoria.',
+	offsite_err_file_not_deletable:
+		'Captua no importó captua-offsite.txt porque después no podría borrarlo de la memoria. Usa una memoria USB con formato FAT32 o exFAT.',
+	offsite_err_bad_line: (line: number): string =>
+		`La línea ${line} de captua-offsite.txt no es ni un comentario ni un ajuste.`,
+	offsite_err_unknown_key: (line: number): string =>
+		`La línea ${line} de captua-offsite.txt tiene un ajuste que no está en la plantilla.`,
+	offsite_err_duplicate: (field: string): string => `"${field}" aparece más de una vez.`,
+	offsite_err_missing: (field: string): string => `Falta "${field}".`,
+	offsite_err_empty: (field: string): string => `"${field}" no tiene valor.`,
+	offsite_err_bad_value: (field: string): string => `El valor de "${field}" no es válido.`,
+	offsite_err_other: 'Captua no pudo guardar la configuración de la copia externa.',
 
 	// ── API client messages ──────────────────────────────────────────────────
 	api_power_ack: 'Orden recibida. El equipo la ejecutará en unos segundos.',
