@@ -1,4 +1,4 @@
-# Version: 0.3.0
+# Version: 0.4.0
 
 import sys
 from pathlib import Path
@@ -121,7 +121,9 @@ def assert_camera_backend_configured() -> str:
     the machine furthest from help, so a typo in one line of .env would be
     indistinguishable from a dead camera (NEH-268).
 
-    Called from the application's lifespan as well as from the dispatch below.
+    Called from the application's lifespan, after camera_kind.apply_at_startup
+    has set an unknown explicit value aside (NEH-405), as well as from the
+    dispatch below.
     The dispatch alone is not enough: the backend is constructed lazily on the
     first capture, so a check that lived only here would let the service start,
     answer /health, and fail at the moment someone tried to photograph
@@ -142,9 +144,9 @@ def assert_camera_backend_configured() -> str:
         raise UnknownCameraBackend(
             f"CAMERA_BACKEND is set to {settings.CAMERA_BACKEND!r}, which is not "
             f"a backend this build has. Valid values: "
-            f"{', '.join(KNOWN_CAMERA_BACKENDS)}. Correct it in .env and restart. "
-            f"The service refuses to start rather than fall back, because a "
-            f"fallback to another backend presents as a dead camera."
+            f"{', '.join(KNOWN_CAMERA_BACKENDS)}. Correct it in .env. No other "
+            f"backend is built in its place, because a fallback to another "
+            f"backend presents as a dead camera."
         )
     return configured
 
@@ -382,6 +384,54 @@ def image_filename(
     return filename
 
 
+def _capture_with_body_rotation(backend, output_path, camera_config, *args, **kwargs):
+    """Capture through backend.capture_image, with the rotation of the body that took the picture.
+
+    For a page capture whose camera_config has rotation_from_body True (its
+    rotate_deg was resolved for the body at the index when the request was
+    read, not named by the caller; CameraConfig.rotation_from_body), and for
+    every colour card shot and test capture. *args and **kwargs are passed
+    to backend.capture_image as given.
+
+    A backend that tells bodies apart (its class sets
+    identifies_bodies_at_capture = True: gphoto2, CHDK) calls body_identified
+    under the camera lock with the hardware id of the body it holds, or None
+    and the registry id of the position when it cannot identify the body.
+    The rotation is read there (project_manager.body_rotation, which states
+    the rule) and set on camera_config, so the EXIF tag, the manifest record
+    and the caller's row all carry it. A capture that returns without
+    reporting a body is given the rotation of an unknown body, 90. The
+    rotation resolved before the lock is never kept on these backends: a
+    rescan in between can have put another body at the index (NEH-404).
+
+    Any other backend (picamera2, subprocess) has fixed bodies at fixed
+    indices, and camera_config keeps the rotation it was built with.
+    """
+    # The class, not the instance: getattr on a mock instance is truthy.
+    if getattr(type(backend), "identifies_bodies_at_capture", False) is not True:
+        return backend.capture_image(output_path, camera_config, *args, **kwargs)
+
+    from .project_manager import body_rotation
+
+    reported = []
+
+    def body_identified(hardware_id, position_id=None):
+        camera_config.rotate_deg = body_rotation(hardware_id, position_id)
+        reported.append(hardware_id)
+        subprocess_logger.info(
+            f"Camera {camera_config.camera_index}: rotate_deg={camera_config.rotate_deg} "
+            f"for the body that took the picture "
+            f"({hardware_id or f'identity unknown, position {position_id}'})"
+        )
+
+    result = backend.capture_image(
+        output_path, camera_config, *args, body_identified=body_identified, **kwargs
+    )
+    if not reported:
+        body_identified(None)
+    return result
+
+
 def capture_image(
         project_name: str,
         camera_config: CameraConfig,
@@ -436,7 +486,10 @@ def capture_image(
         raise FileExistsError(f"A file named {output_path.stem} already exists in {project_path}")
 
     backend = get_backend()
-    result = backend.capture_image(output_path, camera_config, capture_output)
+    if getattr(camera_config, "rotation_from_body", False) is True:
+        result = _capture_with_body_rotation(backend, output_path, camera_config, capture_output)
+    else:
+        result = backend.capture_image(output_path, camera_config, capture_output)
     
     # Result is (path_or_paths, metadata), or a bare path from the subprocess
     # backend. path_or_paths can be:
@@ -534,7 +587,9 @@ def colour_card_capture(camera_config: CameraConfig, output_path: Path) -> tuple
     """Photograph a colour card with one camera into `output_path`, in a volume's calibration folder.
 
     Through the configured backend, as a page is (capture_image), so the
-    backend's own lock on the camera is taken. The rotation is recorded on
+    backend's own lock on the camera is taken. The rotation is that of the
+    body that takes the shot, decided under that lock
+    (_capture_with_body_rotation), and is recorded on camera_config and on
     every JPEG as for a page. No manifest line is written here: the caller
     names the files and writes the shot's line (app.core.colour_card).
 
@@ -543,7 +598,8 @@ def colour_card_capture(camera_config: CameraConfig, output_path: Path) -> tuple
     """
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    result = get_backend().capture_image(output_path, camera_config, False)
+    # The rotation of the body that takes the shot (_capture_with_body_rotation).
+    result = _capture_with_body_rotation(get_backend(), output_path, camera_config, False)
     if isinstance(result, tuple) and len(result) == 2:
         actual_path, metadata = result
     else:
@@ -624,7 +680,8 @@ def test_capture_bytes(
             capture_kwargs = {}
 
         start_time = time.perf_counter()
-        result = backend.capture_image(output_path, camera_config, **capture_kwargs)
+        # The rotation of the body that takes the picture (_capture_with_body_rotation).
+        result = _capture_with_body_rotation(backend, output_path, camera_config, **capture_kwargs)
         elapsed_time = time.perf_counter() - start_time
 
         # Result is a (path_or_paths, metadata) pair from the picamera2,
@@ -949,6 +1006,23 @@ def flush_preview_tmp() -> int:
         except Exception as e:
             subprocess_logger.warning(f"Could not remove preview temp file {f}: {e}")
     return count
+
+
+def lens_reads_af(camera_index: int) -> Optional[bool]:
+    """Whether the lens of *camera_index* reads AF now; None when that cannot be told.
+
+    The backend's own reading (CameraBackend.lens_reads_af). None for a
+    backend that cannot tell (CHDK, the Pi cameras), for a backend without
+    the reading, for any answer that is not a bool, and when the backend or
+    the reading fails: the capture routes then refuse nothing (NEH-335).
+    """
+    try:
+        reading = getattr(get_backend(), "lens_reads_af", None)
+        answer = reading(camera_index) if callable(reading) else None
+    except Exception as exc:
+        subprocess_logger.warning(f"Camera {camera_index}: the focus mode could not be read ({exc!r})")
+        return None
+    return answer if isinstance(answer, bool) else None
 
 
 # ---------------------------------------------------------------------------

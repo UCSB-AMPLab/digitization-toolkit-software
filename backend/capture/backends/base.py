@@ -3,7 +3,7 @@ Abstract base class for camera backends.
 
 Defines the interface that all camera backend implementations must follow.
 
-Version: 0.3.0
+Version: 0.4.0
 """
 
 import contextvars
@@ -297,6 +297,16 @@ class CameraBackend(ABC):
             "dslr_settings": False,
             "image_formats": [],
         }
+
+    def lens_reads_af(self, camera_index: int) -> Optional[bool]:
+        """Whether the lens of `camera_index` reads AF now, or None when the backend cannot tell.
+
+        The capture routes refuse a page while a lens reads AF (NEH-335);
+        None refuses nothing. A backend whose bodies report a focus mode
+        (gphoto2) reads it live; the CHDK compacts (no AF/MF switch) and the
+        Pi cameras (no lens switch) keep this default.
+        """
+        return None
 
     # True for a backend that resolves a capture's stored format itself,
     # under its own camera lock, for the body its session holds (gphoto2).

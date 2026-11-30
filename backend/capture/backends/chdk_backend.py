@@ -54,7 +54,7 @@ it (``gui_live.lua``, update_canvas_size and the put_to_cd_canvas call under
 it); the same geometry is reproduced here so a page looks on the dashboard
 the way it looks on the camera's screen.
 
-Version: 0.3.0
+Version: 0.4.0
 """
 
 import contextlib
@@ -327,6 +327,10 @@ _ALT_REASSERT_INTERVAL_S = 30.0
 # whether this keep-alive prevents it has not been measured.
 _KEEPALIVE_INTERVAL_S = 60.0
 _KEEPALIVE_LUA = "return (get_mode())"
+# The one-value read that confirms the switch to record mode. It is a separate
+# script from the keep-alive read, and the trailing semicolon keeps the two
+# distinguishable on the wire and in logs.
+_MODE_LUA = "return (get_mode());"
 # How long cleanup waits for the keep-alive thread to end. A tick in progress
 # finishes the read it is on, which takes at most _SCRIPT_END_WAIT_S for a
 # running script and _LUA_TIMEOUT_S for the read, and sends nothing after the
@@ -2000,22 +2004,29 @@ class ChdkBackend(CameraBackend):
             except (_BodyGoneError, _IdentityChangedError):
                 raise gone
 
+    # capture_image() takes body_identified (NEH-404); capture.service passes
+    # it only to a backend class that sets this.
+    identifies_bodies_at_capture = True
+
     def capture_image(
         self,
         output_path: Path,
         camera_config,
         capture_output: bool = False,
+        body_identified=None,
     ) -> str:
         """Capture one still over USB; see _capture_image_once.
 
         A body that has left the bus is replaced and the capture retried
-        once, by _retry_once_if_gone.
+        once, by _retry_once_if_gone; body_identified is then called again,
+        for the body the retry holds.
         """
         camera_index = getattr(camera_config, "camera_index", 0)
         return self._retry_once_if_gone(
             camera_index, "capture",
             lambda expect: self._capture_image_once(
-                output_path, camera_config, capture_output, expect
+                output_path, camera_config, capture_output, expect,
+                body_identified,
             ),
         )
 
@@ -2025,6 +2036,7 @@ class ChdkBackend(CameraBackend):
         camera_config,
         capture_output: bool = False,
         expect_identity=None,
+        body_identified=None,
     ) -> str:
         """Capture one still over USB and write it to output_path.
 
@@ -2050,6 +2062,12 @@ class ChdkBackend(CameraBackend):
                 suffix (capture_name_taken).
             camera_config: CameraConfig; camera_index routes it.
             capture_output: Unused - kept for interface compatibility.
+            expect_identity: See _in_use.
+            body_identified: Called under the body's lock, before the
+                shutter, with the hardware id of the body held; when it has
+                none or another body answers to it, with None and the
+                positional id _row gives it. capture.service reads the
+                rotation there (project_manager.body_rotation).
 
         Returns:
             Tuple of (path string, None), the shape the capture service
@@ -2090,6 +2108,12 @@ class ChdkBackend(CameraBackend):
             camera_index, "capture", refuse_unusable=True,
             expect_identity=expect_identity,
         ) as body:
+            if body_identified is not None:
+                if body.hardware_id is not None and not body.identity_clash:
+                    body_identified(body.hardware_id)
+                else:
+                    # The id _row gives a body with no identity of its own.
+                    body_identified(None, f"{body.slug}_idx{camera_index}")
             if raw and not _shoot_takes_jpeg(body.device.shoot):
                 # Refused before anything is sent: the body is untouched and
                 # stays open for a JPEG capture.
@@ -2753,7 +2777,7 @@ class ChdkBackend(CameraBackend):
             not_arrived = exc
         else:
             not_arrived = None
-            if self._send_lua(body, "return get_mode()"):
+            if self._send_lua(body, _MODE_LUA):
                 body.in_record_mode = True
                 self.logger.info(f"[chdk] {body.port}: switched to record mode")
                 self._settle_opened_body(body, restore_focus)
@@ -2765,7 +2789,7 @@ class ChdkBackend(CameraBackend):
         while waited < _RECORD_MODE_HALF_PRESS_WAIT_S:
             _sleep(_RECORD_MODE_POLL_INTERVAL_S)
             waited += _RECORD_MODE_POLL_INTERVAL_S
-            if self._send_lua(body, "return get_mode()"):
+            if self._send_lua(body, _MODE_LUA):
                 body.in_record_mode = True
                 self.logger.info(
                     f"[chdk] {body.port}: switched to record mode after a "
