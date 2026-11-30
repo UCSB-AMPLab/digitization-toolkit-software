@@ -69,7 +69,7 @@ _optional_bearer = HTTPBearer(auto_error=False)
 # account's when it deactivates it or gives it a new password.
 # ---------------------------------------------------------------------------
 
-SESSION_COOKIE_NAME = "dtk_session"
+SESSION_COOKIE_NAME = "captua_session"
 CSRF_HEADER = "X-Requested-With"
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 

@@ -1,0 +1,123 @@
+# Scripts: the shell suites in scripts/tests that run on a GitHub runner without a Pi.
+# Each suite runs the real scripts against temporary directories and fakes on PATH, as
+# an ordinary user. Every suite runs, after a failed one too, so the run lists them all.
+#
+# Not run here:
+#   provision-hostname.test.sh   12 known failures (NEH-447).
+#   bridge-update.sh, bridge-crossing-record.sh   fixtures that other suites read, not suites.
+#
+# restore-data-check.test.sh needs docker and the postgres image docker-compose.yml pins;
+# its job pulls that image first, and the suite exits 2 without it.
+name: Scripts
+
+on:
+  pull_request:
+    paths:
+      - "scripts/**"
+      - ".env.example"
+      - "docker-compose.yml"
+      - "backend/app/core/config.py"
+      - ".github/workflows/scripts.yml"
+  push:
+    branches: [dev, main]
+    paths:
+      - "scripts/**"
+      - ".env.example"
+      - "docker-compose.yml"
+      - "backend/app/core/config.py"
+      - ".github/workflows/scripts.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suites:
+    name: scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # rollback-across-merge.test.sh compares bridge-update.sh with f532f6d:scripts/update.sh
+      # when BRIDGE_REPO holds that commit, and prints SKIP otherwise. The full history
+      # below holds it.
+      BRIDGE_REPO: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: captua-env
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/captua-env.test.sh
+
+      - name: captua-system-helper
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/captua-system-helper.test.sh
+
+      - name: env-example
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/env-example.test.sh
+
+      - name: generate-secrets
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/generate-secrets.test.sh
+
+      - name: install-network-permissions
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/install-network-permissions.test.sh
+
+      - name: provision-rclone
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/provision-rclone.test.sh
+
+      - name: rollback-across-merge
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/rollback-across-merge.test.sh
+
+      - name: rollback-rename
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/rollback-rename.test.sh
+
+      - name: update-backups
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/update-backups.test.sh
+
+      - name: update-crossed
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/update-crossed.test.sh
+
+      - name: update-page
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/update-page.test.sh
+
+      - name: update-rename
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/update-rename.test.sh
+
+      - name: update-restore
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/update-restore.test.sh
+
+  restore-data-check:
+    name: scripts (restore-data-check)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The same pattern the suite reads the image with.
+      - name: Pull the pinned postgres image
+        run: |
+          IMAGE="$(sed -n 's/^ *image: \(postgres:[^ ]*@sha256:[0-9a-f]\{64\}\).*/\1/p' docker-compose.yml | head -n 1)"
+          [ -n "$IMAGE" ] || { echo "no pinned postgres image in docker-compose.yml"; exit 1; }
+          docker pull "$IMAGE"
+
+      - name: restore-data-check
+        run: bash scripts/tests/restore-data-check.test.sh
+
+      - name: rename-paths-sql
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/rename-paths-sql.test.sh

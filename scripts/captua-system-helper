@@ -1,5 +1,5 @@
 #!/bin/bash
-# dtk-system-helper — the single privileged entry point for the Digitization
+# captua-system-helper — the single privileged entry point for the Digitization
 # Toolkit backend. It is invoked exclusively via a scoped sudoers rule
 # (see install-system-helper.sh), so everything it does runs as root.
 #
@@ -15,14 +15,14 @@
 #   - arbitrary `mkdir`: create dirs anywhere, e.g. shadowing system paths.
 # The backend therefore runs those actions only through this helper, which
 # validates every argument BEFORE any privileged action and confines all
-# filesystem effects to /var/lib/dtk/mounts. Each validation below exists to
+# filesystem effects to /var/lib/captua/mounts. Each validation below exists to
 # close one of those escalation paths for the arguments the backend passes.
 # The helper FAILS CLOSED: any doubt → error + exit 1. On units today pi also
 # has passwordless sudo for every command (Raspberry Pi OS's default), so the
 # helper's validation holds only for the arguments the backend passes;
 # dropping that blanket rule is NEH-439.
 #
-# OWNERSHIP INVARIANT (TOCTOU defence): /var/lib/dtk/mounts is root-owned,
+# OWNERSHIP INVARIANT (TOCTOU defence): /var/lib/captua/mounts is root-owned,
 # mode 0755, and this helper is the ONLY writer beneath it (enforced by
 # install-system-helper.sh). If the mounts root were pi-writable, a local pi
 # process could swap a validated mountpoint for a symlink between the
@@ -34,15 +34,15 @@
 #
 # PROJECTS FOLDER NAME (prepare-projects): the path is canonicalized first,
 # so a symlink is judged by where it leads, and must then lie under
-# /var/lib/dtk/mounts and be named dtk-projects or captua-projects. That
+# /var/lib/captua/mounts and be named captua-projects or dtk-projects. That
 # confines its mkdir and chown to a folder of one of those two names on a
 # drive, never a system path. The canonical folder's directory may hold one
 # of the two names, never both (an entry of either name counts, a symlink
 # included): both present is refused before anything is created or chowned.
-# Creating a folder never makes two: captua-projects is never created, only
-# handed over where it already exists; dtk-projects is created with a plain
-# mkdir, which fails if it exists, and removed again (and the call refused)
-# if captua-projects is present right after it.
+# Creating a folder never makes two: dtk-projects is never created, only
+# handed over where it already exists; captua-projects is created with a
+# plain mkdir, which fails if it exists, and removed again (and the call
+# refused) if dtk-projects is present right after it.
 #
 # The boundary: the helper validates the arguments the backend passes, which
 # come from the LAN-reachable API, against what is on the drive. It does not
@@ -66,9 +66,9 @@
 # update-page-start and update-page-stop are not the backend's. They put a
 # static page on port 80 while update.sh or rollback-update.sh has the stack
 # down (scripts/update-page), and those two scripts are the only callers that
-# start it: they write a root-owned marker in /run just before they stop dtk,
+# start it: they write a root-owned marker in /run just before they stop captua,
 # call update-page-start once the stack is down, and call update-page-stop
-# before every start of dtk; dtk.service's update-page drop-in runs
+# before every start of captua; captua.service's update-page drop-in runs
 # update-page-stop as an ExecStartPre of every start, and start.sh calls it
 # too, as a precaution. The page is served by a transient systemd unit as a dynamic
 # user holding only CAP_NET_BIND_SERVICE, from a root-owned copy under /run
@@ -78,11 +78,11 @@
 #
 # pi may call either verb at any time. update-page-start does nothing unless
 # the marker (which only root can create in /run) or the unresolved flag
-# (in root's 0700 /etc/dtk) exists, and nothing while dtk is running; with
+# (in root's 0700 /etc/captua) exists, and nothing while captua is running; with
 # one of them it can only (re)start the page or rewrite its state to the one
 # those files already say. update-page-stop can take the page down early,
-# which leaves port 80 empty until dtk starts: what pi could already do by
-# stopping dtk during an update. Neither verb touches dtk.
+# which leaves port 80 empty until captua starts: what pi could already do by
+# stopping captua during an update. Neither verb touches captua.
 #
 # Version: 0.3.1
 
@@ -96,32 +96,32 @@ set -euf
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
-readonly MOUNTS_ROOT="/var/lib/dtk/mounts"
+readonly MOUNTS_ROOT="/var/lib/captua/mounts"
 
 # The two names a drive's projects folder may have (prepare-projects). The
 # backend's app.core.storage_override.PROJECTS_DIR_NAMES holds the same two;
 # keep them in sync.
-readonly PROJECTS_DIR_NEW="dtk-projects"
-readonly PROJECTS_DIR_RENAMED="captua-projects"
+readonly PROJECTS_DIR_NEW="captua-projects"
+readonly PROJECTS_DIR_OLD="dtk-projects"
 
 # The update page (update-page-start, update-page-stop). The marker and the
 # flag are update.sh's and rollback-update.sh's; keep these paths in sync.
 # The marker counts only as a regular file owned by this uid (root).
-readonly UPDATE_PAGE_MARKER="/run/dtk-update-page.wanted"
+readonly UPDATE_PAGE_MARKER="/run/captua-update-page.wanted"
 readonly UPDATE_PAGE_MARKER_UID="0"
-readonly UNRESOLVED_FLAG="/etc/dtk/unresolved-deployment"
-readonly UPDATE_PAGE_SRC="/usr/local/share/dtk-update-page"
-readonly UPDATE_PAGE_RUN="/run/dtk-update-page"
+readonly UNRESOLVED_FLAG="/etc/captua/unresolved-deployment"
+readonly UPDATE_PAGE_SRC="/usr/local/share/captua-update-page"
+readonly UPDATE_PAGE_RUN="/run/captua-update-page"
 readonly UPDATE_PAGE_PYTHON="/usr/bin/python3"
-readonly UPDATE_PAGE_UNIT="dtk-update-page"
+readonly UPDATE_PAGE_UNIT="captua-update-page"
 # update-page-start and update-page-stop exclude each other through this
 # lock, waiting this many seconds at most for it.
-readonly UPDATE_PAGE_LOCK="/run/dtk-update-page.lock"
+readonly UPDATE_PAGE_LOCK="/run/captua-update-page.lock"
 readonly UPDATE_PAGE_LOCK_WAIT=20
 readonly DEVICE_RE='^/dev/(sd[a-z][0-9]+|mmcblk[0-9]+p[0-9]+|nvme[0-9]+n[0-9]+p[0-9]+)$'
 
 die() {
-    printf 'dtk-system-helper: %s\n' "$1" >&2
+    printf 'captua-system-helper: %s\n' "$1" >&2
     exit 1
 }
 
@@ -151,7 +151,7 @@ resolve_owner() {
 }
 
 # Canonicalize a mountpoint and require it to sit exactly one component deep
-# under MOUNTS_ROOT (e.g. /var/lib/dtk/mounts/sda1 — never the root itself,
+# under MOUNTS_ROOT (e.g. /var/lib/captua/mounts/sda1 — never the root itself,
 # never nested, never anywhere else). `realpath -m` collapses `..` so
 # traversal like mounts/../../etc is caught here.
 require_mountpoint_under_root() {
@@ -236,23 +236,23 @@ cmd_prepare_projects() {
     base="$(basename -- "$canon")"
     parent="$(dirname -- "$canon")"
     case "$base" in
-        "$PROJECTS_DIR_NEW"|"$PROJECTS_DIR_RENAMED") : ;;
-        *) die "projects dir must be named $PROJECTS_DIR_NEW or $PROJECTS_DIR_RENAMED: $canon" ;;
+        "$PROJECTS_DIR_NEW"|"$PROJECTS_DIR_OLD") : ;;
+        *) die "projects dir must be named $PROJECTS_DIR_NEW or $PROJECTS_DIR_OLD: $canon" ;;
     esac
     # Every step below names the folder relative to the validated parent,
     # entered with cd -P: a component above it that is swapped for a symlink
     # afterwards cannot lead mkdir or chown anywhere else.
     cd -P -- "$parent" 2>/dev/null || die "cannot enter the drive's directory: $parent"
     [ "$(pwd -P)" = "$parent" ] || die "the drive's directory is not where it was validated: $parent"
-    local have_new=0 have_renamed=0
+    local have_new=0 have_old=0
     if entry_present "$PROJECTS_DIR_NEW"; then have_new=1; fi
-    if entry_present "$PROJECTS_DIR_RENAMED"; then have_renamed=1; fi
-    [ "$have_new" -eq 0 ] || [ "$have_renamed" -eq 0 ] || die_both_projects_dirs "$parent"
-    if [ "$base" = "$PROJECTS_DIR_RENAMED" ] && [ "$have_renamed" -eq 0 ]; then
-        die "a new projects dir is named $PROJECTS_DIR_NEW, not $PROJECTS_DIR_RENAMED: $canon"
+    if entry_present "$PROJECTS_DIR_OLD"; then have_old=1; fi
+    [ "$have_new" -eq 0 ] || [ "$have_old" -eq 0 ] || die_both_projects_dirs "$parent"
+    if [ "$base" = "$PROJECTS_DIR_OLD" ] && [ "$have_old" -eq 0 ]; then
+        die "a new projects dir is named $PROJECTS_DIR_NEW, not $PROJECTS_DIR_OLD: $canon"
     fi
-    if [ "$base" = "$PROJECTS_DIR_NEW" ] && [ "$have_renamed" -eq 1 ]; then
-        die "drive already has $PROJECTS_DIR_RENAMED; not creating $PROJECTS_DIR_NEW beside it: $parent"
+    if [ "$base" = "$PROJECTS_DIR_NEW" ] && [ "$have_old" -eq 1 ]; then
+        die "drive already has $PROJECTS_DIR_OLD; not creating $PROJECTS_DIR_NEW beside it: $parent"
     fi
     resolve_owner
     local made="" seen
@@ -260,7 +260,7 @@ cmd_prepare_projects() {
         mkdir -- "$PROJECTS_DIR_NEW" || die "cannot create $canon"
         real_dir "$PROJECTS_DIR_NEW" || die "$canon is not the directory just created; left as it is"
         made="$(inode_of "$PROJECTS_DIR_NEW")" || die "$canon is not the directory just created; left as it is"
-        if entry_present "$PROJECTS_DIR_RENAMED"; then
+        if entry_present "$PROJECTS_DIR_OLD"; then
             rmdir -- "$PROJECTS_DIR_NEW" 2>/dev/null || true
             die_both_projects_dirs "$parent"
         fi
@@ -292,7 +292,7 @@ inode_of() {
 }
 
 die_both_projects_dirs() {
-    die "drive has both $PROJECTS_DIR_NEW and $PROJECTS_DIR_RENAMED; keep one of them: $1"
+    die "drive has both $PROJECTS_DIR_NEW and $PROJECTS_DIR_OLD; keep one of them: $1"
 }
 
 cmd_poweroff() {
@@ -307,16 +307,16 @@ cmd_reboot() {
 
 # Restart the Captua backend service and nothing else, so that settings read
 # once at startup (offsite.env after a unit is paired with Fisqua, NEH-345)
-# take effect. --no-block: the caller is the dtk service itself, and a
+# take effect. --no-block: the caller is the captua service itself, and a
 # blocking restart would wait on the stop of the very process waiting for it.
 # The unit name is fixed; no argument is accepted.
 cmd_restart_backend() {
     [ "$#" -eq 0 ] || die "usage: restart-backend"
-    systemctl --no-block restart dtk
+    systemctl --no-block restart captua
 }
 
 page_log() {
-    printf 'dtk-system-helper: update page: %s\n' "$1" >&2
+    printf 'captua-system-helper: update page: %s\n' "$1" >&2
 }
 
 # Whether update.sh or rollback-update.sh has stopped the stack on purpose:
@@ -343,13 +343,13 @@ page_state() {
     fi
 }
 
-# dtk is stopped only when systemd says inactive or failed. activating (a
+# captua is stopped only when systemd says inactive or failed. activating (a
 # start is under way, its ExecStartPre stop of the page possibly waiting for
 # the lock), active, deactivating, reloading, and any error all mean the
 # page must not start.
-dtk_stopped() {
+captua_stopped() {
     local st
-    st="$(systemctl is-active dtk.service 2>/dev/null)" || true
+    st="$(systemctl is-active captua.service 2>/dev/null)" || true
     [ "$st" = inactive ] || [ "$st" = failed ]
 }
 
@@ -376,12 +376,12 @@ take_page_lock() {
 # Everything after the first look runs under the page lock, so a stop cannot
 # run in the middle of a start. The decision is taken again at the last
 # moment, just before systemd-run: the marker or flag must still be there and
-# dtk must be inactive or failed. A start of dtk is activating from the moment
+# captua must be inactive or failed. A start of captua is activating from the moment
 # its job runs, and its ExecStartPre (the update-page drop-in) waits for this
 # lock to stop the page; so a start that was held up refuses, and that stop
 # then finds nothing. A start that cannot have the lock in time does nothing.
 #
-# The unit has no dependency on dtk.service. It does not restart, and its
+# The unit has no dependency on captua.service. It does not restart, and its
 # memory and task counts are capped (serve.py also caps its connections).
 cmd_update_page_start() {
     [ "$#" -eq 0 ] || die "usage: update-page-start"
@@ -398,8 +398,8 @@ cmd_update_page_start() {
         write_page_state "$state" || page_log "could not write $UPDATE_PAGE_RUN/state.json"
         return 0
     fi
-    if ! dtk_stopped; then
-        page_log "dtk is not stopped; not shown"
+    if ! captua_stopped; then
+        page_log "captua is not stopped; not shown"
         return 0
     fi
     if [ ! -x "$UPDATE_PAGE_PYTHON" ]; then
@@ -426,8 +426,8 @@ cmd_update_page_start() {
     fi
     # The last moment: decide again, with everything ready.
     state="$(page_state)"
-    if [ -z "$state" ] || ! dtk_stopped; then
-        page_log "no longer wanted, or dtk is starting; not shown"
+    if [ -z "$state" ] || ! captua_stopped; then
+        page_log "no longer wanted, or captua is starting; not shown"
         rm -rf -- "$UPDATE_PAGE_RUN"
         return 0
     fi
@@ -451,12 +451,12 @@ cmd_update_page_start() {
 }
 
 # Stop the update page if it runs and remove its runtime copy. Blocking, so
-# that port 80 is free for the start of dtk that follows: dtk's ExecStartPre
+# that port 80 is free for the start of captua that follows: captua's ExecStartPre
 # runs this (the update-page drop-in), and so do update.sh, rollback-update.sh
 # and start.sh. It waits for the page lock, so it never runs in the middle of
 # a start; if the lock is not had in time it stops the page anyway, since
 # freeing port 80 for nginx matters more than the courtesy page, and a start
-# still holding the lock refuses at its last check once dtk is activating.
+# still holding the lock refuses at its last check once captua is activating.
 cmd_update_page_stop() {
     [ "$#" -eq 0 ] || die "usage: update-page-stop"
     if ! take_page_lock; then
@@ -469,19 +469,19 @@ cmd_update_page_stop() {
 
 usage() {
     cat <<'EOF'
-usage: dtk-system-helper <verb> [args...]
+usage: captua-system-helper <verb> [args...]
 
 Run only through the scoped sudoers rule (see install-system-helper.sh).
 Verbs:
-  mount <device> <mountpoint>   mount a removable partition under /var/lib/dtk/mounts
+  mount <device> <mountpoint>   mount a removable partition under /var/lib/captua/mounts
   umount <mountpoint>           unmount it and remove the mountpoint
-  prepare-projects <path>       create <mount>/dtk-projects for the invoking user,
-                                or hand over an existing <mount>/captua-projects;
+  prepare-projects <path>       create <mount>/captua-projects for the invoking user,
+                                or hand over an existing <mount>/dtk-projects;
                                 refused when the drive has both
   poweroff                      power the unit off
   reboot                        reboot the unit
-  restart-backend               restart the dtk service (systemctl --no-block
-                                restart dtk); takes no arguments
+  restart-backend               restart the captua service (systemctl --no-block
+                                restart captua); takes no arguments
   update-page-start             with update.sh's marker or an unresolved
                                 deployment, serve the update page on port 80;
                                 otherwise nothing. Takes no arguments; exits 0
@@ -493,7 +493,7 @@ EOF
 }
 
 main() {
-    [ "$#" -ge 1 ] || die "usage: dtk-system-helper <verb> [args...]"
+    [ "$#" -ge 1 ] || die "usage: captua-system-helper <verb> [args...]"
     local verb="$1"
     shift
     case "$verb" in

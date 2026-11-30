@@ -12,19 +12,19 @@
 #   update.sh, before the stop:   --prepare --advisory [--offline]
 #       Installs avahi-utils from apt if it is missing, the alias script,
 #       its systemd unit, the NetworkManager dispatcher hook, and the
-#       dtk.service drop-in that runs --repair. Renames nothing. apt is tried
+#       captua.service drop-in that runs --repair. Renames nothing. apt is tried
 #       whenever it is not --offline, update.sh --no-pull included: that flag
 #       means the code was fetched by hand, not that the unit has no network.
 #       Only update.sh --offline passes --offline. Without avahi-utils the
 #       rename waits, and the unit keeps its name.
-#   update.sh, with dtk stopped:  --switch --advisory
+#   update.sh, with captua stopped:  --switch --advisory
 #       The rename, below. Advisory because a unit that cannot be renamed
 #       today keeps working as digitool, and that must not cost the update.
-#   dtk.service, before start:    --repair --advisory
+#   captua.service, before start:    --repair --advisory
 #       Finishes or undoes a switch that a power cut interrupted, and
 #       removes the temporary files the cut left.
 #   setup.sh:                     --name NAME
-#       Names a new card (captua, or DTK_HOSTNAME for a site with two units).
+#       Names a new card (captua, or CAPTUA_HOSTNAME for a site with two units).
 #
 #   With none of --prepare, --switch, --repair or --name it prepares and
 #   switches, for a run by hand.
@@ -35,13 +35,13 @@
 # HOST_IP=digitool.local is renamed. Anything else was named by hand and is
 # left alone. In order:
 #
-#   1. Record the switch as pending (/etc/dtk/hostname-switch) and keep a copy
+#   1. Record the switch as pending (/etc/captua/hostname-switch) and keep a copy
 #      of /etc/hosts.
 #   2. /etc/hosts: 127.0.1.1 captua digitool. Valid under either hostname, so
 #      a cut between this step and the next leaves a working unit.
 #   3. hostnamectl set-hostname captua; restart avahi-daemon, which publishes
 #      the new name and stops claiming digitool.local.
-#   4. Enable and start dtk-mdns-alias, which publishes digitool.local. Only
+#   4. Enable and start captua-mdns-alias, which publishes digitool.local. Only
 #      now: while the host itself claims digitool.local, a second record for
 #      the name is a collision.
 #   5. Check that captua.local and digitool.local both resolve, to one of
@@ -61,9 +61,9 @@
 #
 # .env is rewritten whole, through a temporary file renamed over it, with its
 # owner and mode, and every other line byte for byte. generate-secrets.sh is
-# the other writer of .env; it runs from dtk-secrets.service, before dtk
+# the other writer of .env; it runs from captua-secrets.service, before captua
 # starts, and so never at the same time as an update or this script's
-# --repair, which runs inside dtk's own start.
+# --repair, which runs inside captua's own start.
 #
 # ── WHY HOST_IP AND CORS STILL CHANGE ───────────────────────────────────────
 #
@@ -80,7 +80,7 @@
 # `tailscale set --hostname=<name>` before the rename; otherwise Tailscale
 # follows the new hostname (https://captua.org/docs/deployment/updating-a-unit/).
 #
-# It does not start, stop or restart dtk.
+# It does not start, stop or restart captua.
 #
 # --advisory changes the exit status only: a failure prints the same
 # diagnosis and exits 0.
@@ -99,7 +99,7 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
 OLD_NAME="digitool"
 NEW_NAME="captua"
-ALIAS_UNIT_NAME="dtk-mdns-alias.service"
+ALIAS_UNIT_NAME="captua-mdns-alias.service"
 # Seconds of wall time to keep trying both names after the switch: avahi
 # probes a name for a few seconds before it announces it. A lookup that is
 # already running when they run out is let finish (nss-mdns gives up on its
@@ -169,13 +169,13 @@ fi
 
 ETC_HOSTNAME="$PREFIX/etc/hostname"
 ETC_HOSTS="$PREFIX/etc/hosts"
-STATE_DIR="$PREFIX/etc/dtk"
+STATE_DIR="$PREFIX/etc/captua"
 MARKER="$STATE_DIR/hostname-switch"
 HOSTS_BACKUP="$STATE_DIR/hosts.before-hostname-switch"
-ALIAS_BIN="$PREFIX/usr/local/sbin/dtk-mdns-alias"
+ALIAS_BIN="$PREFIX/usr/local/sbin/captua-mdns-alias"
 ALIAS_UNIT="$PREFIX/etc/systemd/system/$ALIAS_UNIT_NAME"
-DISPATCHER="$PREFIX/etc/NetworkManager/dispatcher.d/90-dtk-mdns-alias"
-REPAIR_DROPIN="$PREFIX/etc/systemd/system/dtk.service.d/hostname-repair.conf"
+DISPATCHER="$PREFIX/etc/NetworkManager/dispatcher.d/90-captua-mdns-alias"
+REPAIR_DROPIN="$PREFIX/etc/systemd/system/captua.service.d/hostname-repair.conf"
 KIOSK_AUTOLOGIN="$PREFIX/etc/systemd/system/getty@tty1.service.d/autologin.conf"
 
 # Temporary files this run created, removed on any exit. A signal ends the
@@ -454,23 +454,23 @@ prepare() {
         fi
     fi
 
-    install_file "$SCRIPT_DIR/dtk-mdns-alias" "$ALIAS_BIN" 0755; rc=$?
+    install_file "$SCRIPT_DIR/captua-mdns-alias" "$ALIAS_BIN" 0755; rc=$?
     [ "$rc" -eq 2 ] && { echo "  ✗ Could not install $ALIAS_BIN"; FAILED=1; }
-    install_file "$SCRIPT_DIR/dtk-mdns-alias.service" "$ALIAS_UNIT" 0644; rc=$?
+    install_file "$SCRIPT_DIR/captua-mdns-alias.service" "$ALIAS_UNIT" 0644; rc=$?
     [ "$rc" -eq 0 ] && changed=1
     [ "$rc" -eq 2 ] && { echo "  ✗ Could not install $ALIAS_UNIT"; FAILED=1; }
-    install_file "$SCRIPT_DIR/dtk-mdns-alias.dispatcher" "$DISPATCHER" 0755; rc=$?
+    install_file "$SCRIPT_DIR/captua-mdns-alias.dispatcher" "$DISPATCHER" 0755; rc=$?
     [ "$rc" -eq 2 ] && { echo "  ✗ Could not install $DISPATCHER"; FAILED=1; }
 
-    # The drop-in runs --repair before every start of dtk. The test lets dtk
+    # The drop-in runs --repair before every start of captua. The test lets captua
     # start on code that predates this script (after a rollback), which has
     # no such file.
     new_temp "${TMPDIR:-/tmp}/hostname-repair.XXXXXX" || { FAILED=1; return; }
     dropin_src="$NEW_TEMP"
     {
-        echo "# Written by scripts/provision-hostname.sh. Before dtk starts, finishes or"
+        echo "# Written by scripts/provision-hostname.sh. Before captua starts, finishes or"
         echo "# undoes a rename to $NEW_NAME that a power cut interrupted. The test keeps"
-        echo "# dtk starting on a checkout without the script (a rollback to older code)."
+        echo "# captua starting on a checkout without the script (a rollback to older code)."
         echo "[Service]"
         echo "ExecStartPre=-+/bin/sh -c 'if [ -x $SCRIPT_DIR/provision-hostname.sh ]; then exec $SCRIPT_DIR/provision-hostname.sh --repair --advisory; fi'"
     } > "$dropin_src"
@@ -501,7 +501,7 @@ prepare() {
 # /etc/hosts without captua, or no alias, under the hostname captua would
 # leave the unit answering to neither name. When the hostname cannot be set
 # back, everything stays as it is, the record included, so that the next
-# start of dtk tries again. Returns 1 then.
+# start of captua tries again. Returns 1 then.
 revert_switch() {
     echo "  Undoing the rename: the unit goes back to $OLD_NAME."
     if [ "$(current_hostname)" != "$OLD_NAME" ]; then
@@ -510,7 +510,7 @@ revert_switch() {
     if [ "$(current_hostname)" != "$OLD_NAME" ]; then
         echo "  ✗ The hostname is still '$(current_hostname)'. /etc/hosts, the alias and"
         echo "    the record of the rename are kept, so the unit still answers to both"
-        echo "    names; the next start of dtk tries the undo again."
+        echo "    names; the next start of captua tries the undo again."
         FAILED=1
         return 1
     fi
@@ -614,7 +614,7 @@ finish_forward() {
     else
         echo "  ✗ Within ${WAIT_SECONDS}s, $NEW_NAME.local and $OLD_NAME.local did not both resolve"
         echo "    to this unit (getent hosts): ${WHY_NOT}. The rename stays pending; the"
-        echo "    next start of dtk, or the next update, checks again."
+        echo "    next start of captua, or the next update, checks again."
         FAILED=1
     fi
     if [ "$(env_value HOST_IP)" = "$OLD_NAME.local" ]; then

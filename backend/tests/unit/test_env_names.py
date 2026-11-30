@@ -110,8 +110,8 @@ def test_within_one_family_offsite_env_still_wins_over_dot_env(tmp_path):
 
 @pytest.mark.unit
 def test_the_env_files_are_still_dot_env_and_offsite_env():
-    assert Settings.model_config["env_file"] == ("../.env", "/var/lib/dtk/offsite.env")
-    assert config.ENV_FILES == ("../.env", "/var/lib/dtk/offsite.env")
+    assert Settings.model_config["env_file"] == ("../.env", "/var/lib/captua/offsite.env")
+    assert config.ENV_FILES == ("../.env", "/var/lib/captua/offsite.env")
 
 
 @pytest.mark.unit

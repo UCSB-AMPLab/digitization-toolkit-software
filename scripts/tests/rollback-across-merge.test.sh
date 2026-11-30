@@ -640,6 +640,9 @@ fi
 g -C "$UP/backend" add -A; g -C "$UP/backend" commit -m "A, with its settings module"
 TESTPATHS='s#/var/lib/dtk#$DTK_TEST_STATE#g; s#/etc/dtk#$DTK_TEST_STATE/etc-dtk#g; s#/etc/systemd/system#$DTK_TEST_STATE/systemd#g; s#/run/dtk-update.lock#$DTK_TEST_STATE/dtk-update.lock#g; s#/run/dtk-update-page.wanted#$DTK_TEST_STATE/dtk-update-page.wanted#g'
 TESTPATHS="$TESTPATHS; s#/usr/local/bin/dtk-system-helper#$FAKEBIN/dtk-system-helper#g"
+# This release's update.sh and rollback-update.sh name the captua paths:
+# the same redirects for them.
+TESTPATHS="$TESTPATHS"'; s#/var/lib/captua#$DTK_TEST_STATE#g; s#/etc/captua#$DTK_TEST_STATE/etc-dtk#g; s#/run/captua-update.lock#$DTK_TEST_STATE/dtk-update.lock#g; s#/run/captua-update-page.wanted#$DTK_TEST_STATE/dtk-update-page.wanted#g'"; s#/usr/local/bin/captua-system-helper#$FAKEBIN/dtk-system-helper#g"
 TESTPATHS="$TESTPATHS; s#^CROSS_GEN_READER=\"ioctl\"#CROSS_GEN_READER=\"fake\"#"
 printf '#!/bin/sh\necho "helper $*" >> "$CASE_DIR/log"\nexit 0\n' > "$FAKEBIN/dtk-system-helper"
 chmod +x "$FAKEBIN/dtk-system-helper"
@@ -683,7 +686,12 @@ for sub in backend frontend; do
     git -C "$UP/$sub" archive HEAD | tar -x -C "$MK/$sub"
 done
 sed "$TESTPATHS" "$SCRIPTS/update.sh" > "$MK/scripts/update.sh"
+sed "$TESTPATHS" "$SCRIPTS/captua-rename.sh" > "$MK/scripts/captua-rename.sh"
 sed "$TESTPATHS" "$SCRIPTS/rollback-update.sh" > "$MK/scripts/rollback-update.sh"
+# captua-names.sh with its new names through the same paths, and its old
+# names (but the old update lock) under the case's state directory, where
+# none exists, so the rename phase finds nothing to do.
+sed "s/'/\"/g; /|\/run\/dtk-update.lock|/!s#^\(    \"[a-z-]*|\)/#\1@OLD@#; $TESTPATHS; s#@OLD@#\$DTK_TEST_STATE/old-names/#" "$SCRIPTS/captua-names.sh" > "$MK/scripts/captua-names.sh"
 if [ -f "$SCRIPTS/rollback-across-merge.sh" ]; then
     sed "$TESTPATHS" "$SCRIPTS/rollback-across-merge.sh" > "$MK/scripts/rollback-across-merge.sh"
 fi

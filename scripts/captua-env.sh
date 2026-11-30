@@ -5,6 +5,9 @@
 # rollback restores code that knows only those, and a unit's .env and systemd
 # drop-ins keep them. The backend applies the same rule to its own settings,
 # so a name works the same way in a script and in the backend.
+# NOTE(R2): 0.3.2's update rewrites a unit's keys to CAPTUA_ before the new
+# code starts. The fallback goes in the first release after every unit has
+# taken 0.3.2.
 #
 # captua_env <X> [default]
 #   Prints the value of CAPTUA_<X>, else DTK_<X>, else the default. An empty
@@ -13,7 +16,7 @@
 #   stderr. The warning never carries a value: some settings are secrets.
 #
 # rollback-update.sh carries its own copy of this function, because its kept
-# copy under /var/lib/dtk runs with no scripts/ directory beside it.
+# copy under /var/lib/captua runs with no scripts/ directory beside it.
 #
 # Version: 0.1.0-beta
 captua_env() {

@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog, and this project uses pre-1.0 semantic versioning.
 
+## [0.3.3] - 2026-11-29
+
+On a unit, the service, the folders and the settings still carried a placeholder, dtk. This release gives them the software's name, captua. Nothing in the interface changes.
+
+### The name replaces the placeholder
+- In the code: the service, the folders, the settings, the database role, the Docker project and the helper files are named captua. Settings are named CAPTUA_; the backend and the scripts still read a DTK_ name where no CAPTUA_ one is set (NEH-436).
+- On a unit on 0.3.2, scripts/update.sh replaces the placeholder in place, without copying any image: the systemd units, the Docker project and the frontend image, the checkout (/home/pi/dtk to /home/pi/captua), the state directories (/var/lib/dtk, /etc/dtk, /var/log/dtk), the settings keys in .env and offsite.env, the database role, the paths the database stores, and the kiosk and boot files. It reinstalls the backend's environment in the new checkout. Each step is recorded in /var/lib/captua-rename, and an interrupted run continues from the step where it stopped.
+- Before the first change the update refuses when the checkout is not at the installed commit and clean, a journal of unfinished work exists, a stored path would not survive the move, the data directory is set to a non-standard place, or the unit is offline. The first update to 0.3.3 needs the internet.
+- scripts/rollback-update.sh returns a unit from a completed update to 0.3.2, placeholder included, step by step, and restores the database from before the update. It needs the internet. It does not roll back an update that stopped partway: run the update again.
+- scripts/update.sh refuses on a unit whose rollback has begun and not finished.
+- On an external drive with no projects folder, the backend creates captua-projects. A drive's existing dtk-projects folder stays in use.
+
+### Changed
+- The browser no longer reads the language cookie and the stored preferences under the placeholder's prefix, dtk_, which releases before 0.1.0 wrote.
+- Three workflows run the frontend, backend and script checks on every pull request (NEH-446).
+
 ## [0.3.2] - 2026-11-29
 
 From this release on, an update runs the new version's own update steps in the same run.

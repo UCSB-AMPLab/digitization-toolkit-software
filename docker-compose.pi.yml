@@ -1,14 +1,14 @@
 services:
   db:
     volumes:
-      # Persist DB under /var/lib/dtk on the Pi
-      - /var/lib/dtk/db/postgres:/var/lib/postgresql/data
+      # Persist DB under /var/lib/captua on the Pi
+      - /var/lib/captua/db/postgres:/var/lib/postgresql/data
 
   backend:
     volumes:
       # Override portable folders with appliance paths
-      - /var/lib/dtk:/var/lib/dtk
-      - /var/log/dtk:/var/log/dtk
+      - /var/lib/captua:/var/lib/captua
+      - /var/log/captua:/var/log/captua
 
   frontend:
     environment:

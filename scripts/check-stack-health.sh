@@ -1,13 +1,13 @@
 #!/bin/bash
 # Verify the Docker half of the stack actually came up (NEH-99).
 #
-# dtk.service (Type=simple) supervises only the *native backend* it execs.
+# captua.service (Type=simple) supervises only the *native backend* it execs.
 # The database, frontend, and nginx run as Docker containers with their own
 # restart policy, so if a container crash-loops at boot, systemd would still
 # report the unit "active" — a half-dead stack that looks healthy. This script
-# is wired as ExecStartPost in dtk.service: it polls until the containers are
+# is wired as ExecStartPost in captua.service: it polls until the containers are
 # up and exits non-zero if they are not, so systemd marks the unit *failed*
-# and the failure is visible in `systemctl status dtk` / `journalctl -u dtk`.
+# and the failure is visible in `systemctl status captua` / `journalctl -u captua`.
 #
 # Scope: this covers STARTUP only. A container that crashes later is handled
 # by the compose `restart: unless-stopped` policy; full runtime supervision of
@@ -35,7 +35,7 @@ cd "$PROJECT_ROOT"
 COMPOSE="docker compose -f docker-compose.yml -f docker-compose.pi.yml"
 
 # Bounded poll: up to ~60s (30 tries × 2s) by default for the containers to
-# settle. Tunable per hardware/venue via environment (e.g. in a dtk.service
+# settle. Tunable per hardware/venue via environment (e.g. in a captua.service
 # drop-in: Environment=CAPTUA_HEALTH_MAX_TRIES=60; the DTK_ name works too) without editing this script.
 MAX_TRIES="$(captua_env HEALTH_MAX_TRIES 30)"
 SLEEP_SECS="$(captua_env HEALTH_SLEEP_SECS 2)"

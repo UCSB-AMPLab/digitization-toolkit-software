@@ -1,6 +1,6 @@
 [Unit]
 Description=Captua: answer the old digitool.local name over mDNS
-Documentation=https://github.com/UCSB-AMPLab/digitization-toolkit-software
+Documentation=https://github.com/UCSB-AMPLab/captua
 # avahi-publish is a client of avahi-daemon: it needs the daemon running,
 # and a restart of the daemon (which drops every published record) must
 # restart it too, or the alias would silently stop answering.
@@ -14,12 +14,12 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-ExecStart=/usr/local/sbin/dtk-mdns-alias digitool.local
+ExecStart=/usr/local/sbin/captua-mdns-alias digitool.local
 Restart=on-failure
 RestartSec=10s
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=dtk-mdns-alias
+SyslogIdentifier=captua-mdns-alias
 
 [Install]
 WantedBy=multi-user.target

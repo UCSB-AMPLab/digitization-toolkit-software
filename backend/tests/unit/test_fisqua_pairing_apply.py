@@ -27,7 +27,7 @@ STUB = r"""#!/bin/bash
 here="__HERE__"
 printf '%s\n' "$@" > "$here/argv"
 env > "$here/env"
-f="$DTK_OFFSITE_KEY_FILE"
+f="$CAPTUA_OFFSITE_KEY_FILE"
 if [ -n "$f" ] && [ -r "$f" ]; then
     stat -f %Lp "$f" 2>/dev/null > "$here/key_mode" || stat -c %a "$f" > "$here/key_mode"
     d="$(dirname "$f")"
@@ -188,14 +188,14 @@ def test_values_with_newlines_refused(stub):
 
 
 def test_env_is_scrubbed(stub, monkeypatch):
-    monkeypatch.setenv("DTK_B2_KEY_ID", "inherited")
+    monkeypatch.setenv("CAPTUA_B2_KEY_ID", "inherited")
     monkeypatch.setenv("RCLONE_CONFIG_B2UNIT_TYPE", "b2")
     monkeypatch.setenv("CAPTUA_FISQUA_TOKEN", "inherited")
     monkeypatch.setenv("SHELLOPTS", "xtrace")
     assert apply(stub) == "linked"
     env = stub.env()
     # bash itself adds PWD, SHLVL and _.
-    assert set(env) - {"PWD", "SHLVL", "_"} == {"PATH", "HOME", "LANG", "DTK_OFFSITE_KEY_FILE"}
+    assert set(env) - {"PWD", "SHLVL", "_"} == {"PATH", "HOME", "LANG", "CAPTUA_OFFSITE_KEY_FILE"}
     assert env["PATH"] == os.environ["PATH"]
     assert env["LANG"] == "C.UTF-8"
 
@@ -359,7 +359,7 @@ def test_captua_override_detected(stub):
 
 
 def test_process_environment_override_detected(stub, monkeypatch):
-    monkeypatch.setenv("DTK_FISQUA_ENV", "staging")
+    monkeypatch.setenv("CAPTUA_FISQUA_ENV", "staging")
 
     def overridden():
         s = stub.settings()
@@ -393,8 +393,8 @@ def test_never_run_with_sudo(stub):
 def test_script_location_is_beside_the_backend():
     from app.core import fisqua_pairing_apply
 
-    backend = Path("/home/pi/dtk/backend")
-    assert fisqua_pairing_apply.provision_script(backend) == Path("/home/pi/dtk/scripts/provision-rclone.sh")
+    backend = Path("/home/pi/captua/backend")
+    assert fisqua_pairing_apply.provision_script(backend) == Path("/home/pi/captua/scripts/provision-rclone.sh")
 
 
 # ---------------------------------------------------------------------------

@@ -513,13 +513,14 @@ describe('storage: readChord / writeChord / clearChord', () => {
 		expect(readChords()).toEqual(DEFAULT_CHORDS);
 	});
 
-	it("reads the browser's own assigned key, under either name, for the carry-over", () => {
-		expect(readLegacyChord()).toBeNull();
+	it("reads the browser's own assigned key for the carry-over, never an old dtk_ one", () => {
 		store['dtk_capture_chord'] = JSON.stringify(CHORD_A);
+		expect(readLegacyChord()).toBeNull();
+		store['captua_capture_chord'] = JSON.stringify(CHORD_A);
 		expect(readLegacyChord()).toEqual(CHORD_A);
 		clearLegacyChord();
 		expect(readLegacyChord()).toBeNull();
-		expect(store['dtk_capture_chord']).toBeUndefined();
+		expect(store['captua_capture_chord']).toBeUndefined();
 		store['captua_capture_chord'] = JSON.stringify({ ...CHORD_A, key: 'Shift' });
 		expect(readLegacyChord()).toBeNull();
 	});

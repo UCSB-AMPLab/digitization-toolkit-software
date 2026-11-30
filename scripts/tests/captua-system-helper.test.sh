@@ -1,10 +1,10 @@
 #!/bin/bash
-# Tests for scripts/dtk-system-helper: argument handling for the verbs that
+# Tests for scripts/captua-system-helper: argument handling for the verbs that
 # take no arguments (poweroff, reboot, restart-backend), the update-page verbs
 # (update-page-start, update-page-stop), the name rule of prepare-projects
 # and the usage text.
 #
-#   bash scripts/tests/dtk-system-helper.test.sh
+#   bash scripts/tests/captua-system-helper.test.sh
 #
 # The helper sets its own PATH (/usr/sbin:/usr/bin:/sbin:/bin) so that a
 # caller cannot redirect the tools it runs. A stub on the caller's PATH would
@@ -33,8 +33,8 @@
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-HELPER="$(dirname "$HERE")/dtk-system-helper"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/dtk-system-helper-test.XXXXXX")"
+HELPER="$(dirname "$HERE")/captua-system-helper"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/captua-system-helper-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 PASS=0
@@ -131,15 +131,15 @@ STUB
 chmod +x "$STUBS"/*
 
 # The update page's fixed paths, inside the work directory.
-T_MARKER="$WORK/run/dtk-update-page.wanted"
-T_FLAG="$WORK/etc/dtk/unresolved-deployment"
-T_SRC="$WORK/share/dtk-update-page"
-T_RUN="$WORK/run/dtk-update-page"
-T_LOCK="$WORK/run/dtk-update-page.lock"
+T_MARKER="$WORK/run/captua-update-page.wanted"
+T_FLAG="$WORK/etc/captua/unresolved-deployment"
+T_SRC="$WORK/share/captua-update-page"
+T_RUN="$WORK/run/captua-update-page"
+T_LOCK="$WORK/run/captua-update-page.lock"
 # prepare-projects works under the mounts root, also inside the work
 # directory, with no symlink on the way to it (the helper canonicalizes).
 T_MOUNTS="$(cd "$WORK" && pwd -P)/mounts"
-mkdir -p "$WORK/run" "$WORK/etc/dtk" "$T_SRC"
+mkdir -p "$WORK/run" "$WORK/etc/captua" "$T_SRC"
 cp "$(dirname "$HERE")/update-page/index.html" "$(dirname "$HERE")/update-page/serve.py" "$T_SRC/"
 
 make_copy() {   # make_copy <dest> <python3 path> <marker owner uid>
@@ -159,11 +159,11 @@ make_copy() {   # make_copy <dest> <python3 path> <marker owner uid>
     chmod +x "$1"
 }
 ME="$(id -u)"
-COPY="$WORK/dtk-system-helper"
+COPY="$WORK/captua-system-helper"
 make_copy "$COPY" /usr/bin/python3 "$ME"
-NOPY_COPY="$WORK/dtk-system-helper-nopython"
+NOPY_COPY="$WORK/captua-system-helper-nopython"
 make_copy "$NOPY_COPY" "$WORK/no-such-python3" "$ME"
-OTHER_COPY="$WORK/dtk-system-helper-otheruid"
+OTHER_COPY="$WORK/captua-system-helper-otheruid"
 make_copy "$OTHER_COPY" /usr/bin/python3 "$((ME + 1))"
 if grep -q "^readonly MOUNTS_ROOT=\"$T_MOUNTS\"\$" "$COPY"; then ok; else
     echo "FAIL [setup] the helper's MOUNTS_ROOT line was not found; prepare-projects would work under the real mounts root"
@@ -225,10 +225,10 @@ expect_calls()  {   # expect_calls <exact systemctl argument line, or empty for 
 # ── restart-backend ─────────────────────────────────────────────────────────
 case_() { CASE="$1"; }
 
-case_ "restart-backend restarts dtk without blocking, and nothing else"
+case_ "restart-backend restarts captua without blocking, and nothing else"
 run -- restart-backend
 expect_status 0
-expect_calls "--no-block restart dtk"
+expect_calls "--no-block restart captua"
 
 case_ "restart-backend refuses an argument"
 run -- restart-backend now
@@ -244,7 +244,7 @@ expect_calls ""
 case_ "restart-backend passes on systemctl's failure"
 run FAKE_SYSTEMCTL_STATUS=5 -- restart-backend
 expect_status 5
-expect_calls "--no-block restart dtk"
+expect_calls "--no-block restart captua"
 
 # ── The existing argument-less verbs keep their contract ────────────────────
 case_ "reboot"
@@ -268,13 +268,13 @@ case_ "--help lists restart-backend and exits 0"
 run -- --help
 expect_status 0
 expect_out "restart-backend"
-expect_out "usage: dtk-system-helper <verb> [args...]"
+expect_out "usage: captua-system-helper <verb> [args...]"
 expect_calls ""
 
 case_ "no verb is a usage error"
 run --
 expect_status 1
-expect_out "usage: dtk-system-helper <verb> [args...]"
+expect_out "usage: captua-system-helper <verb> [args...]"
 
 case_ "an unknown verb is refused"
 run -- restart
@@ -328,7 +328,7 @@ run -- update-page-start
 expect_status 0
 expect_state updating
 expect_page_copied
-expect_run_has --unit=dtk-update-page --collect --quiet \
+expect_run_has --unit=captua-update-page --collect --quiet \
     --property=DynamicUser=yes \
     --property=AmbientCapabilities=CAP_NET_BIND_SERVICE \
     --property=CapabilityBoundingSet=CAP_NET_BIND_SERVICE \
@@ -337,7 +337,7 @@ expect_run_has --unit=dtk-update-page --collect --quiet \
     --property=MemoryMax=64M --property=TasksMax=48 \
     /usr/bin/python3 -I -B "$T_SRC/serve.py" --root "$T_RUN" --port 80
 
-case_ "the page's unit has no tie to dtk.service, no restart, and is not detached"
+case_ "the page's unit has no tie to captua.service, no restart, and is not detached"
 for w in Conflicts Before After BindsTo PartOf Requires Wants Restart --no-block; do
     case "$(cat "$SYSTEMD_RUN_LOG" 2>/dev/null)" in
         *"$w"*) bad "systemd-run has '$w'" ;;
@@ -378,7 +378,7 @@ reset_page
 run -- update-page-start
 expect_status 0
 expect_state failed
-expect_run_has --unit=dtk-update-page
+expect_run_has --unit=captua-update-page
 
 case_ "the unresolved flag wins over the marker: state failed"
 reset_page
@@ -387,17 +387,17 @@ reset_page
 run -- update-page-start
 expect_state failed
 
-case_ "update-page-start starts the page only while dtk is inactive or failed"
+case_ "update-page-start starts the page only while captua is inactive or failed"
 for st in inactive failed; do
-    reset_page; : > "$T_MARKER"; echo "$st" > "$FAKE_STATE_DIR/dtk.service"
+    reset_page; : > "$T_MARKER"; echo "$st" > "$FAKE_STATE_DIR/captua.service"
     run -- update-page-start
-    if [ -s "$SYSTEMD_RUN_LOG" ]; then ok; else bad "dtk $st: the page was not started"; fi
+    if [ -s "$SYSTEMD_RUN_LOG" ]; then ok; else bad "captua $st: the page was not started"; fi
 done
 for st in activating active deactivating reloading error; do
-    reset_page; : > "$T_MARKER"; echo "$st" > "$FAKE_STATE_DIR/dtk.service"
+    reset_page; : > "$T_MARKER"; echo "$st" > "$FAKE_STATE_DIR/captua.service"
     run -- update-page-start
     expect_status 0
-    if [ ! -s "$SYSTEMD_RUN_LOG" ]; then ok; else bad "dtk $st: the page was started"; fi
+    if [ ! -s "$SYSTEMD_RUN_LOG" ]; then ok; else bad "captua $st: the page was started"; fi
 done
 
 case_ "update-page-start that cannot have the lock does nothing; update-page-stop stops the page anyway"
@@ -415,10 +415,10 @@ expect_no_run
 expect_state none
 run -- update-page-stop
 expect_status 0
-expect_calls "stop dtk-update-page.service"
+expect_calls "stop captua-update-page.service"
 : > "$HOLD/release"; wait "$HOLDER" 2>/dev/null
 
-case_ "a start held after its checks, a stop and a start of dtk meanwhile: the page is not started"
+case_ "a start held after its checks, a stop and a start of captua meanwhile: the page is not started"
 reset_page
 : > "$T_MARKER"
 HOLD="$WORK/hold"; rm -rf "$HOLD"; mkdir -p "$HOLD"
@@ -427,14 +427,14 @@ env -i SYSTEMCTL_LOG="$SYSTEMCTL_LOG" SYSTEMD_RUN_LOG="$SYSTEMD_RUN_LOG" FAKE_ST
     FAKE_SS_HOLD="$HOLD" /bin/bash "$COPY" update-page-start > "$WORK/start.out" 2>&1 &
 START_PID=$!
 if wait_for "$HOLD/reached" 50; then ok; else bad "the start never reached its port check"; fi
-# The updater's stop, then systemd's start of dtk: activating while its
+# The updater's stop, then systemd's start of captua: activating while its
 # ExecStartPre's stop waits for the lock the held start has.
 env -i SYSTEMCTL_LOG="$SYSTEMCTL_LOG" SYSTEMD_RUN_LOG="$SYSTEMD_RUN_LOG" FAKE_STATE_DIR="$FAKE_STATE_DIR" \
     /bin/bash "$COPY" update-page-stop > "$WORK/stop.out" 2>&1 &
 STOP_PID=$!
-echo activating > "$FAKE_STATE_DIR/dtk.service"
+echo activating > "$FAKE_STATE_DIR/captua.service"
 sleep 0.3
-if grep -qx 'stop dtk-update-page.service' "$SYSTEMCTL_LOG" 2>/dev/null; then
+if grep -qx 'stop captua-update-page.service' "$SYSTEMCTL_LOG" 2>/dev/null; then
     bad "the stop ran while the start held the lock"
 else ok; fi
 : > "$HOLD/release"
@@ -442,7 +442,7 @@ wait "$START_PID"; START_RC=$?
 wait "$STOP_PID"; STOP_RC=$?
 if [ "$START_RC" -eq 0 ] && [ "$STOP_RC" -eq 0 ]; then ok; else bad "start $START_RC, stop $STOP_RC"; fi
 expect_no_run
-if grep -qx 'stop dtk-update-page.service' "$SYSTEMCTL_LOG"; then ok; else bad "the stop never ran: $(cat "$SYSTEMCTL_LOG")"; fi
+if grep -qx 'stop captua-update-page.service' "$SYSTEMCTL_LOG"; then ok; else bad "the stop never ran: $(cat "$SYSTEMCTL_LOG")"; fi
 if [ ! -e "$T_RUN" ]; then ok; else bad "the runtime copy remains"; fi
 
 case_ "update-page-start when the page is already up rewrites the state and starts nothing"
@@ -451,15 +451,15 @@ reset_page
 run -- update-page-start
 expect_state updating
 : > "$T_FLAG"
-run FAKE_ACTIVE=dtk-update-page.service -- update-page-start
+run FAKE_ACTIVE=captua-update-page.service -- update-page-start
 expect_status 0
 expect_no_run
 expect_state failed
 
-case_ "update-page-start while dtk is running starts nothing"
+case_ "update-page-start while captua is running starts nothing"
 reset_page
 : > "$T_FLAG"
-run FAKE_ACTIVE=dtk.service -- update-page-start
+run FAKE_ACTIVE=captua.service -- update-page-start
 expect_status 0
 expect_no_run
 expect_state none
@@ -513,14 +513,14 @@ case_ "update-page-stop when nothing runs exits 0"
 reset_page
 run FAKE_SYSTEMCTL_STATUS=5 -- update-page-stop
 expect_status 0
-expect_calls "stop dtk-update-page.service"
+expect_calls "stop captua-update-page.service"
 
 case_ "update-page-stop stops the unit and removes the runtime copy"
 reset_page
 mkdir -p "$T_RUN"; : > "$T_RUN/index.html"
 run -- update-page-stop
 expect_status 0
-expect_calls "stop dtk-update-page.service"
+expect_calls "stop captua-update-page.service"
 if [ ! -e "$T_RUN" ]; then ok; else bad "$T_RUN was not removed"; fi
 
 fi   # PAGE_CASES
@@ -532,7 +532,7 @@ expect_out "usage: update-page-start"
 expect_no_run
 
 case_ "update-page-stop refuses an argument"
-run -- update-page-stop dtk
+run -- update-page-stop captua
 expect_status 1
 expect_out "usage: update-page-stop"
 expect_calls ""
@@ -543,8 +543,8 @@ expect_out "update-page-start"
 expect_out "update-page-stop"
 
 # ── prepare-projects ───────────────────────────────────────────────────────
-# A drive's projects folder is named dtk-projects or captua-projects, never
-# both. A drive with neither gets dtk-projects; captua-projects is accepted
+# A drive's projects folder is named captua-projects or dtk-projects, never
+# both. A drive with neither gets captua-projects; dtk-projects is accepted
 # only where it exists. The copy's mounts root is $T_MOUNTS. The owner passed
 # as sudo passes it is the uid running the test with a secondary group of
 # its (ALT_GID), while every fixture is made with the primary group, so a
@@ -575,21 +575,13 @@ expect_group()  {   # expect_group <path> <gid>, without following a symlink
 }
 HOOK="$WORK/prep-hook"
 
-case_ "prepare-projects creates dtk-projects on a drive with neither folder"
+case_ "prepare-projects creates captua-projects on a drive with neither folder"
 fresh_drive
-prep "$DRIVE/dtk-projects"
+prep "$DRIVE/captua-projects"
 expect_status 0
-expect_dir "$DRIVE/dtk-projects"
-expect_group "$DRIVE/dtk-projects" "$ALT_GID"
-expect_absent "$DRIVE/captua-projects"
-
-case_ "prepare-projects accepts an existing dtk-projects"
-fresh_drive; mkdir "$DRIVE/dtk-projects"
-prep "$DRIVE/dtk-projects"
-expect_status 0
-expect_dir "$DRIVE/dtk-projects"
-expect_group "$DRIVE/dtk-projects" "$ALT_GID"
-expect_absent "$DRIVE/captua-projects"
+expect_dir "$DRIVE/captua-projects"
+expect_group "$DRIVE/captua-projects" "$ALT_GID"
+expect_absent "$DRIVE/dtk-projects"
 
 case_ "prepare-projects accepts an existing captua-projects"
 fresh_drive; mkdir "$DRIVE/captua-projects"
@@ -599,26 +591,34 @@ expect_dir "$DRIVE/captua-projects"
 expect_group "$DRIVE/captua-projects" "$ALT_GID"
 expect_absent "$DRIVE/dtk-projects"
 
-case_ "prepare-projects does not create captua-projects on a drive with neither folder"
-fresh_drive; BEFORE="$(tree_of)"
-prep "$DRIVE/captua-projects"
-expect_status 1
-expect_out "dtk-projects"
-expect_tree "$BEFORE"
+case_ "prepare-projects accepts an existing dtk-projects"
+fresh_drive; mkdir "$DRIVE/dtk-projects"
+prep "$DRIVE/dtk-projects"
+expect_status 0
+expect_dir "$DRIVE/dtk-projects"
+expect_group "$DRIVE/dtk-projects" "$ALT_GID"
+expect_absent "$DRIVE/captua-projects"
 
-case_ "prepare-projects does not create dtk-projects beside a captua-projects"
-fresh_drive; mkdir "$DRIVE/captua-projects"; BEFORE="$(tree_of)"
+case_ "prepare-projects does not create dtk-projects on a drive with neither folder"
+fresh_drive; BEFORE="$(tree_of)"
 prep "$DRIVE/dtk-projects"
 expect_status 1
 expect_out "captua-projects"
 expect_tree "$BEFORE"
 
-for name in dtk-projects captua-projects; do
+case_ "prepare-projects does not create captua-projects beside a dtk-projects"
+fresh_drive; mkdir "$DRIVE/dtk-projects"; BEFORE="$(tree_of)"
+prep "$DRIVE/captua-projects"
+expect_status 1
+expect_out "dtk-projects"
+expect_tree "$BEFORE"
+
+for name in captua-projects dtk-projects; do
   case_ "prepare-projects $name refuses a drive that has both folders, and changes nothing"
-  fresh_drive; mkdir "$DRIVE/dtk-projects" "$DRIVE/captua-projects"; BEFORE="$(tree_of)"
+  fresh_drive; mkdir "$DRIVE/captua-projects" "$DRIVE/dtk-projects"; BEFORE="$(tree_of)"
   prep "$DRIVE/$name"
   expect_status 1
-  expect_out "both dtk-projects and captua-projects"
+  expect_out "both captua-projects and dtk-projects"
   expect_tree "$BEFORE"
 done
 
@@ -626,10 +626,10 @@ case_ "prepare-projects refuses any other name"
 fresh_drive; BEFORE="$(tree_of)"
 prep "$DRIVE/projects"
 expect_status 1
-expect_out "projects dir must be named dtk-projects or captua-projects"
+expect_out "projects dir must be named captua-projects or dtk-projects"
 expect_tree "$BEFORE"
 
-for name in dtk-projects captua-projects; do
+for name in captua-projects dtk-projects; do
   case_ "prepare-projects refuses a $name that is a symlink out of the mounts root"
   fresh_drive; ln -s "$OUTSIDE" "$DRIVE/$name"; BEFORE="$(tree_of)"
   prep "$DRIVE/$name"
@@ -645,35 +645,35 @@ for name in dtk-projects captua-projects; do
   expect_tree "$BEFORE"
 done
 
-case_ "prepare-projects refuses a captua-projects that is a symlink to the drive's dtk-projects"
-fresh_drive; mkdir "$DRIVE/dtk-projects"; ln -s "$DRIVE/dtk-projects" "$DRIVE/captua-projects"; BEFORE="$(tree_of)"
-prep "$DRIVE/captua-projects"
+case_ "prepare-projects refuses a dtk-projects that is a symlink to the drive's captua-projects"
+fresh_drive; mkdir "$DRIVE/captua-projects"; ln -s "$DRIVE/captua-projects" "$DRIVE/dtk-projects"; BEFORE="$(tree_of)"
+prep "$DRIVE/dtk-projects"
 expect_status 1
-expect_out "both dtk-projects and captua-projects"
+expect_out "both captua-projects and dtk-projects"
 expect_tree "$BEFORE"
 
-case_ "prepare-projects refuses when dtk-projects is replaced by a symlink right after its mkdir, and chowns nothing"
+case_ "prepare-projects refuses when captua-projects is replaced by a symlink right after its mkdir, and chowns nothing"
 fresh_drive
-printf '#!/bin/sh\nrmdir "%s" && ln -s "%s" "%s"\n' "$DRIVE/dtk-projects" "$VICTIM" "$DRIVE/dtk-projects" > "$HOOK"; chmod +x "$HOOK"
+printf '#!/bin/sh\nrmdir "%s" && ln -s "%s" "%s"\n' "$DRIVE/captua-projects" "$VICTIM" "$DRIVE/captua-projects" > "$HOOK"; chmod +x "$HOOK"
 PREP_ENV=(PREP_HOOK="$HOOK")
-prep "$DRIVE/dtk-projects"
+prep "$DRIVE/captua-projects"
 PREP_ENV=()
 expect_status 1
 expect_group "$VICTIM" "$ME_GID"
-if [ -L "$DRIVE/dtk-projects" ]; then ok; else bad "the replacement symlink was not left in place"; fi
-expect_group "$DRIVE/dtk-projects" "$ME_GID"
+if [ -L "$DRIVE/captua-projects" ]; then ok; else bad "the replacement symlink was not left in place"; fi
+expect_group "$DRIVE/captua-projects" "$ME_GID"
 
-case_ "prepare-projects removes its new dtk-projects and refuses when captua-projects appears right after the mkdir"
+case_ "prepare-projects removes its new captua-projects and refuses when dtk-projects appears right after the mkdir"
 fresh_drive
-printf '#!/bin/sh\nmkdir "%s"\n' "$DRIVE/captua-projects" > "$HOOK"; chmod +x "$HOOK"
+printf '#!/bin/sh\nmkdir "%s"\n' "$DRIVE/dtk-projects" > "$HOOK"; chmod +x "$HOOK"
 PREP_ENV=(PREP_HOOK="$HOOK")
-prep "$DRIVE/dtk-projects"
+prep "$DRIVE/captua-projects"
 PREP_ENV=()
 expect_status 1
-expect_out "both dtk-projects and captua-projects"
-expect_absent "$DRIVE/dtk-projects"
-expect_dir "$DRIVE/captua-projects"
-expect_group "$DRIVE/captua-projects" "$ME_GID"
+expect_out "both captua-projects and dtk-projects"
+expect_absent "$DRIVE/captua-projects"
+expect_dir "$DRIVE/dtk-projects"
+expect_group "$DRIVE/dtk-projects" "$ME_GID"
 
 # Nothing in the helper depends on translated text: its own LC_ALL=C comes
 # first, and the folder checks read no translated output even without it.
@@ -681,28 +681,28 @@ case_ "the helper's first command sets LC_ALL=C"
 FIRST="$(grep -vE '^[[:space:]]*(#|$)' "$HELPER" | head -n 1)"
 if [ "$FIRST" = "export LC_ALL=C" ]; then ok; else bad "first command is '$FIRST'"; fi
 
-case_ "prepare-projects creates dtk-projects when stat's file types are translated"
+case_ "prepare-projects creates captua-projects when stat's file types are translated"
 fresh_drive
-PREP_ENV=(FAKE_STAT_TRANSLATED=1)
-prep "$DRIVE/dtk-projects"
-PREP_ENV=()
-expect_status 0
-expect_dir "$DRIVE/dtk-projects"
-expect_group "$DRIVE/dtk-projects" "$ALT_GID"
-
-case_ "prepare-projects hands over an existing captua-projects when stat's file types are translated"
-fresh_drive; mkdir "$DRIVE/captua-projects"
 PREP_ENV=(FAKE_STAT_TRANSLATED=1)
 prep "$DRIVE/captua-projects"
 PREP_ENV=()
 expect_status 0
+expect_dir "$DRIVE/captua-projects"
 expect_group "$DRIVE/captua-projects" "$ALT_GID"
+
+case_ "prepare-projects hands over an existing dtk-projects when stat's file types are translated"
+fresh_drive; mkdir "$DRIVE/dtk-projects"
+PREP_ENV=(FAKE_STAT_TRANSLATED=1)
+prep "$DRIVE/dtk-projects"
+PREP_ENV=()
+expect_status 0
+expect_group "$DRIVE/dtk-projects" "$ALT_GID"
 
 case_ "prepare-projects still refuses a symlink swapped in after its mkdir when stat's file types are translated"
 fresh_drive
-printf '#!/bin/sh\nrmdir "%s" && ln -s "%s" "%s"\n' "$DRIVE/dtk-projects" "$VICTIM" "$DRIVE/dtk-projects" > "$HOOK"; chmod +x "$HOOK"
+printf '#!/bin/sh\nrmdir "%s" && ln -s "%s" "%s"\n' "$DRIVE/captua-projects" "$VICTIM" "$DRIVE/captua-projects" > "$HOOK"; chmod +x "$HOOK"
 PREP_ENV=(PREP_HOOK="$HOOK" FAKE_STAT_TRANSLATED=1)
-prep "$DRIVE/dtk-projects"
+prep "$DRIVE/captua-projects"
 PREP_ENV=()
 expect_status 1
 expect_group "$VICTIM" "$ME_GID"
@@ -736,5 +736,5 @@ else
 fi
 
 echo ""
-echo "dtk-system-helper tests: $PASS passed, $FAIL failed"
+echo "captua-system-helper tests: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

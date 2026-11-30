@@ -8,7 +8,7 @@
 
 1. Run the automated setup script:
 ```bash
-cd /home/pi/dtk/backend
+cd /home/pi/captua/backend
 ./scripts/setup_camera_backends.sh
 ```
 

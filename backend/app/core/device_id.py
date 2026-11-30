@@ -6,7 +6,7 @@ Crockford base-32 (ALPHABET, no i, l, o or u), drawn with `secrets`, which
 matches the contract's `^[a-z0-9-]{1,32}$`. It is not a secret.
 
 It lives in `device-id` in the data directory (CAPTUA_DATA_DIR,
-/var/lib/dtk on a unit, where the other state files are), mode 0644.
+/var/lib/captua on a unit, where the other state files are), mode 0644.
 The backend writes it once, at start-up beside unit_mode.initialise()
 (app.main), and never again:
 

@@ -1,0 +1,56 @@
+# Frontend: formatting (Prettier), type check (svelte-check) and unit tests (both vitest projects).
+# The e2e specs in frontend/e2e/ are not run here: they need a backend and database.
+name: Frontend
+
+on:
+  pull_request:
+    paths:
+      - "frontend/**"
+      - ".github/workflows/frontend.yml"
+  push:
+    branches: [dev, main]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/frontend.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: frontend
+
+jobs:
+  test:
+    name: frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # package.json declares no engines field; the Dockerfile uses Node 22.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+
+      # The client project runs in Chromium through @vitest/browser-playwright.
+      - run: npx playwright install --with-deps chromium
+
+      # Formatting only. ESLint is not run here: `npx eslint .` reports 156 errors
+      # on this code (NEH-372, NEH-400).
+      - name: Format check
+        run: npx prettier --check .
+
+      - name: Type check
+        run: npm run check
+
+      - name: Unit tests
+        run: npx vitest run

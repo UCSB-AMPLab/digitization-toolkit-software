@@ -9,12 +9,12 @@
 # update.sh is run whole, against a real git checkout built in a temporary
 # directory: one repository with backend/ and frontend/ as folders, a
 # deployed commit A and a newer commit B on the remote. The script under test is
-# committed into that fixture with /var/lib/dtk pointed at a temporary state
+# committed into that fixture with /var/lib/captua pointed at a temporary state
 # directory. Everything else it calls is a fake, first on PATH:
 #
 #   sudo       drops `-u <user>` and runs the command as the current user;
 #              a command named pixi goes to the fake below.
-#   systemctl  keeps the dtk unit's state in a file. `start dtk` records the
+#   systemctl  keeps the captua unit's state in a file. `start captua` records the
 #              VERSION file of the checkout it started (A or B), brings the
 #              db up and recreates the frontend container from the current tag.
 #   docker     keeps tags, the frontend container's image and whether db is
@@ -25,16 +25,16 @@
 #   curl       answers /health when the unit is active and the version
 #              started is one the case calls healthy.
 #   chown, sleep, ss   do nothing (ss reports the db port listening).
-#   dtk-system-helper  (the update page's verbs) records each call; systemctl
+#   captua-system-helper  (the update page's verbs) records each call; systemctl
 #              also logs "page-marker present" after any call made while
 #              update.sh's or rollback-update.sh's update-page marker exists.
 #   install    GNU-style install -D, which macOS lacks.
 #   pgrep      finds no backend process, unless a case says one is stuck.
 #
 # Each case states the failure it injects, through the fakes or through
-# update.sh's test-only DTK_UPDATE_FAIL_AT.
+# update.sh's test-only CAPTUA_UPDATE_FAIL_AT.
 #
-# Version: 0.3.2
+# Version: 0.3.3
 
 set -u
 
@@ -109,7 +109,7 @@ printf '#!/bin/sh\n[ "$1" = -D ] && shift\nmkdir -p "$(dirname "$2")" && cp "$1"
 cat > "$FAKEBIN/systemctl" <<'EOF'
 #!/bin/bash
 echo "systemctl $*" >> "$CASE_DIR/log"
-[ ! -e "$DTK_TEST_STATE/dtk-update-page.wanted" ] || echo "page-marker present" >> "$CASE_DIR/log"
+[ ! -e "$CAPTUA_TEST_STATE/captua-update-page.wanted" ] || echo "page-marker present" >> "$CASE_DIR/log"
 S="$CASE_DIR/sys"
 case "$1" in
     is-active) [ -f "$S/active" ] ;;
@@ -132,15 +132,15 @@ case "$1" in
         rm -f "$S/active"; exit 0 ;;
     start)
         # The drop-in's ConditionPathExists=!<flag>: systemd skips the start.
-        if [ -f "$DTK_TEST_STATE/systemd/dtk.service.d/unresolved.conf" ] \
-           && [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then
+        if [ -f "$CAPTUA_TEST_STATE/systemd/captua.service.d/unresolved.conf" ] \
+           && [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then
             echo "condition failed: start skipped" >> "$CASE_DIR/log"
             exit 0
         fi
-        echo "$(date +%s) Started dtk.service - Digitization Toolkit." >> "$CASE_DIR/journal"
+        echo "$(date +%s) Started captua.service - Digitization Toolkit." >> "$CASE_DIR/journal"
         cat "$PROJECT_ROOT/VERSION" >> "$S/started"
         touch "$S/active" "$CASE_DIR/docker/db_running"
-        cp "$CASE_DIR/docker/tag_dtk-frontend_latest" "$CASE_DIR/docker/frontend_container"
+        cp "$CASE_DIR/docker/tag_captua-frontend_latest" "$CASE_DIR/docker/frontend_container"
         exit 0 ;;
     *) exit 0 ;;
 esac
@@ -193,7 +193,7 @@ case "$1" in
             if [ -n "${FAKE_BLOCK_GUARD_ON_MIGRATE:-}" ]; then
                 # A file where the drop-in's directory goes: from here the
                 # start guard cannot be installed.
-                rm -rf "$DTK_TEST_STATE/systemd/dtk.service.d"; : > "$DTK_TEST_STATE/systemd/dtk.service.d"
+                rm -rf "$CAPTUA_TEST_STATE/systemd/captua.service.d"; : > "$CAPTUA_TEST_STATE/systemd/captua.service.d"
             fi
             if [ -n "${FAKE_LOCK_INDEX_ON_MIGRATE:-}" ]; then
                 touch "$PROJECT_ROOT/.git/index.lock"
@@ -230,9 +230,9 @@ if [ "$1" = compose ]; then
             # FAKE_NO_CONFIG_IMAGES: a Compose that gives no implicit name for
             # the build-only frontend; FAKE_NO_PROJECT_NAME: no name: line.
             if [ "${1:-}" = "--images" ]; then
-                [ -n "${FAKE_NO_CONFIG_IMAGES:-}" ] || echo "dtk-frontend"
+                [ -n "${FAKE_NO_CONFIG_IMAGES:-}" ] || echo "captua-frontend"
             else
-                [ -n "${FAKE_NO_PROJECT_NAME:-}" ] || echo "name: dtk"
+                [ -n "${FAKE_NO_PROJECT_NAME:-}" ] || echo "name: captua"
             fi ;;
         ps)
             case "$*" in
@@ -242,7 +242,7 @@ if [ "$1" = compose ]; then
             exit 0 ;;
         build)
             [ -z "${FAKE_BUILD_FAIL:-}" ] || { echo "npm ERR! network" >&2; exit 1; }
-            echo "$NEW_IMG" > "$D/tag_dtk-frontend_latest"; touch "$D/known_$NEW_IMG" ;;
+            echo "$NEW_IMG" > "$D/tag_captua-frontend_latest"; touch "$D/known_$NEW_IMG" ;;
         up) touch "$D/db_running" ;;
         down) rm -f "$D/db_running" "$D/frontend_container" ;;
         stop) rm -f "$D/db_running" ;;
@@ -260,7 +260,7 @@ if [ "$1" = compose ]; then
                     cat "$CASE_DIR/db_rows" 2>/dev/null
                     # The tables the stem guard reads, in pg_dump's order. Rows
                     # may name @STATE@ for the case's state directory.
-                    rows() { [ -z "$1" ] || printf '%b\n' "$1" | sed "s#@STATE@#$DTK_TEST_STATE#g"; }
+                    rows() { [ -z "$1" ] || printf '%b\n' "$1" | sed "s#@STATE@#$CAPTUA_TEST_STATE#g"; }
                     printf 'COPY public.collections (id, name, description, filename_stem, created_at) FROM stdin;\n'
                     rows "${FAKE_DUMP_COLLECTIONS:-}"
                     printf '\\.\n'
@@ -320,19 +320,19 @@ if [ "$1" = compose ]; then
 fi
 case "$1" in
     tag)
-        if [ -n "${FAKE_RETAG_FAIL:-}" ] && [ "$3" = dtk-frontend ]; then exit 1; fi
+        if [ -n "${FAKE_RETAG_FAIL:-}" ] && [ "$3" = captua-frontend ]; then exit 1; fi
         id="$(resolve "$2")"; [ -n "$id" ] || exit 1
         echo "$id" > "$D/$(norm "$3")" ;;
     image)
         case "$2" in
             inspect) id="$(resolve "${!#}")"; [ -n "$id" ] && echo "$id" || exit 1 ;;
-            ls) for f in "$D"/tag_dtk-frontend_*; do [ -e "$f" ] && echo "${f##*/tag_dtk-frontend_}"; done ;;
+            ls) for f in "$D"/tag_captua-frontend_*; do [ -e "$f" ] && echo "${f##*/tag_captua-frontend_}"; done ;;
             rm) rm -f "$D/$(norm "$3")" ;;
         esac ;;
     container)
         [ -f "$D/frontend_container" ] || exit 1
         case "$*" in
-            *Config.Image*) [ -z "${FAKE_NO_CONTAINER_NAME:-}" ] || exit 1; echo "dtk-frontend" ;;
+            *Config.Image*) [ -z "${FAKE_NO_CONTAINER_NAME:-}" ] || exit 1; echo "captua-frontend" ;;
             *) cat "$D/frontend_container" ;;
         esac ;;
     ps) exit 0 ;;
@@ -392,26 +392,31 @@ mkdir -p "$UP/super/backend" "$UP/super/frontend"
 echo "lock-A" > "$UP/super/backend/pixi.lock"
 echo "fe-A" > "$UP/super/frontend/app"
 
-STATE_DIR_T="$WORK/STATE"   # stand-in for /var/lib/dtk, per case (see run_case)
+STATE_DIR_T="$WORK/STATE"   # stand-in for /var/lib/captua, per case (see run_case)
 git init -q "$UP/super"
 mkdir -p "$UP/super/scripts"
-# /var/lib/dtk, /etc/dtk and /etc/systemd/system all point into the case's
+# /var/lib/captua, /etc/captua and /etc/systemd/system all point into the case's
 # state directory.
-TESTPATHS='s#/var/lib/dtk#$DTK_TEST_STATE#g; s#/etc/dtk#$DTK_TEST_STATE/etc-dtk#g; s#/etc/systemd/system#$DTK_TEST_STATE/systemd#g; s#/run/dtk-update.lock#$DTK_TEST_STATE/dtk-update.lock#g; s#/run/dtk-update-page.wanted#$DTK_TEST_STATE/dtk-update-page.wanted#g'
+TESTPATHS='s#/var/lib/captua#$CAPTUA_TEST_STATE#g; s#/etc/captua#$CAPTUA_TEST_STATE/etc-captua#g; s#/etc/systemd/system#$CAPTUA_TEST_STATE/systemd#g; s#/run/captua-update.lock#$CAPTUA_TEST_STATE/captua-update.lock#g; s#/run/dtk-update.lock#$CAPTUA_TEST_STATE/dtk-update.lock#g; s#/run/captua-update-page.wanted#$CAPTUA_TEST_STATE/captua-update-page.wanted#g'
 # The update page's helper: a fake that records each call.
-TESTPATHS="$TESTPATHS; s#/usr/local/bin/dtk-system-helper#$FAKEBIN/dtk-system-helper#g"
-printf '#!/bin/sh\necho "helper $*" >> "$CASE_DIR/log"\nexit 0\n' > "$FAKEBIN/dtk-system-helper"
-chmod +x "$FAKEBIN/dtk-system-helper"
+TESTPATHS="$TESTPATHS; s#/usr/local/bin/captua-system-helper#$FAKEBIN/captua-system-helper#g"
+printf '#!/bin/sh\necho "helper $*" >> "$CASE_DIR/log"\nexit 0\n' > "$FAKEBIN/captua-system-helper"
+chmod +x "$FAKEBIN/captua-system-helper"
 sed "$TESTPATHS" "$SCRIPTS/update.sh" > "$UP/super/scripts/update.sh"
+sed "$TESTPATHS" "$SCRIPTS/captua-rename.sh" > "$UP/super/scripts/captua-rename.sh"
 sed "$TESTPATHS" "$SCRIPTS/rollback-update.sh" > "$UP/super/scripts/rollback-update.sh"
 cp "$SCRIPTS/captua-env.sh" "$UP/super/scripts/captua-env.sh"
+# captua-names.sh with its new names through the same paths, and its old
+# names (but the old update lock) under the case's state directory, where
+# none exists, so the rename phase finds nothing to do.
+sed "s/'/\"/g; /|\/run\/dtk-update.lock|/!s#^\(    \"[a-z-]*|\)/#\1@OLD@#; $TESTPATHS; s#@OLD@#\$CAPTUA_TEST_STATE/old-names/#" "$SCRIPTS/captua-names.sh" > "$UP/super/scripts/captua-names.sh"
 printf '#!/bin/sh\nexit 0\n' > "$UP/super/scripts/provision-chdk-usb.sh"
 printf '#!/bin/sh\nexit 0\n' > "$UP/super/scripts/provision-rclone.sh"
 printf '#!/bin/sh\nexit 0\n' > "$UP/super/scripts/install-network-permissions.sh"
 printf '#!/bin/sh\nexit 0\n' > "$UP/super/scripts/install-system-helper.sh"
 # Records its calls. The switch writes what the real one writes inside the
 # unit's reach: HOST_IP in the checkout's .env (when there is one) and the
-# record in /etc/dtk, both places a restore or rollback works in, so a
+# record in /etc/captua, both places a restore or rollback works in, so a
 # restore that put either back would show.
 # FAKE_SWITCH_FAIL: the switch exits 1, as it would not under --advisory.
 cat > "$UP/super/scripts/provision-hostname.sh" <<'EOF'
@@ -424,8 +429,8 @@ case " $* " in
             sed 's/^HOST_IP=.*/HOST_IP=captua.local/' "$PROJECT_ROOT/.env" > "$PROJECT_ROOT/.env.new" \
                 && mv "$PROJECT_ROOT/.env.new" "$PROJECT_ROOT/.env"
         fi
-        mkdir -p "$DTK_TEST_STATE/etc-dtk"
-        printf 'state=done\nfrom=digitool\nto=captua\n' > "$DTK_TEST_STATE/etc-dtk/hostname-switch" ;;
+        mkdir -p "$CAPTUA_TEST_STATE/etc-captua"
+        printf 'state=done\nfrom=digitool\nto=captua\n' > "$CAPTUA_TEST_STATE/etc-captua/hostname-switch" ;;
 esac
 exit 0
 EOF
@@ -457,7 +462,7 @@ g -C "$UP/super" checkout -q dev
 # and whether another process can take the update lock.
 STEP_FILE="$WORK/new-step.sh"
 cat > "$STEP_FILE" <<'EOF'
-echo "new step ran: restore=$RESTORE_SHA yes=$ASSUME_YES pid=$$ lockpid=$(head -n 1 "$DTK_LOCK_FILE") lock=$(perl -e 'use Fcntl qw(:flock); open(my $f, "+<", $ARGV[0]) or exit 2; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)' "$DTK_LOCK_FILE" && echo free || echo held)" >> "$CASE_DIR/log"
+echo "new step ran: restore=$RESTORE_SHA yes=$ASSUME_YES pid=$$ lockpid=$(head -n 1 "$CAPTUA_LOCK_FILE") lock=$(perl -e 'use Fcntl qw(:flock); open(my $f, "+<", $ARGV[0]) or exit 2; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)' "$CAPTUA_LOCK_FILE" && echo free || echo held)" >> "$CASE_DIR/log"
 EOF
 # branch_with <branch> <from> <filter...>: a commit on a new <branch> from
 # <from>, whose update.sh is this release's with the step, passed through
@@ -503,7 +508,7 @@ run_case() {
     CASE_DIR="$WORK/cases/$(echo "$CASE" | tr ' /' '__')"
     mkdir -p "$CASE_DIR/sys" "$CASE_DIR/docker"
     export CASE_DIR
-    PROJECT_ROOT="$CASE_DIR/dtk"
+    PROJECT_ROOT="$CASE_DIR/captua"
     export PROJECT_ROOT
     cp -R "$TEMPLATE" "$PROJECT_ROOT"
     # FAKE_UNIT_AT: the unit runs that commit; FAKE_UPSTREAM: its branch
@@ -512,18 +517,18 @@ run_case() {
     [ -z "${FAKE_UPSTREAM:-}" ] || g -C "$PROJECT_ROOT" branch --set-upstream-to="origin/$FAKE_UPSTREAM"
     [ -z "${FAKE_BREAK_ORIGIN:-}" ] || g -C "$PROJECT_ROOT" remote set-url origin "$WORK/nonexistent"
     [ -z "${FAKE_DOTENV:-}" ] || printf '%s\n' "$FAKE_DOTENV" > "$PROJECT_ROOT/.env"
-    export DTK_TEST_STATE="$CASE_DIR/state"
-    mkdir -p "$DTK_TEST_STATE/backups"
-    echo "${FAKE_UNIT_AT:-$SHA_A}" > "$DTK_TEST_STATE/backups/last-deployed-SHA"
-    printf 'sha: %s\nimage: %s\n' "${FAKE_UNIT_AT:-$SHA_A}" "$OLD_IMG" > "$DTK_TEST_STATE/backups/last-deployed-frontend"
+    export CAPTUA_TEST_STATE="$CASE_DIR/state"
+    mkdir -p "$CAPTUA_TEST_STATE/backups"
+    echo "${FAKE_UNIT_AT:-$SHA_A}" > "$CAPTUA_TEST_STATE/backups/last-deployed-SHA"
+    printf 'sha: %s\nimage: %s\n' "${FAKE_UNIT_AT:-$SHA_A}" "$OLD_IMG" > "$CAPTUA_TEST_STATE/backups/last-deployed-frontend"
     # The previous version is running: unit active, db up, frontend on the old image.
     touch "$CASE_DIR/sys/active" "$CASE_DIR/docker/db_running" "$CASE_DIR/docker/known_$OLD_IMG"
-    echo "$OLD_IMG" > "$CASE_DIR/docker/tag_dtk-frontend_latest"
+    echo "$OLD_IMG" > "$CASE_DIR/docker/tag_captua-frontend_latest"
     echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
     echo "A" > "$CASE_DIR/sys/started"
     echo "lock-A" > "$CASE_DIR/pixi_env"
     echo "schema-A" > "$CASE_DIR/db_state"
-    OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" DTK_UPDATE_HEALTH_TIMEOUT=0 \
+    OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" CAPTUA_UPDATE_HEALTH_TIMEOUT=0 \
         bash "$PROJECT_ROOT/scripts/update.sh" "$@" 2>&1 </dev/null)"
     RC=$?
     echo "$OUT" > "$CASE_DIR/out"
@@ -537,25 +542,25 @@ unlogged(){ if grep -qF -- "$1" "$CASE_DIR/log" 2>/dev/null; then fail "ran: $1"
 head_is() { eq "$(git -C "$PROJECT_ROOT" rev-parse HEAD)" "$1" "checkout is on $2"; }
 # backend_is <version>: backend/ holds that version's files.
 backend_is() { eq "$(cat "$PROJECT_ROOT/backend/pixi.lock" 2>/dev/null)" "lock-$1" "backend/ is $1's"; }
-tag_is()  { eq "$(cat "$CASE_DIR/docker/tag_dtk-frontend_latest")" "$1" "dtk-frontend points at $2"; }
+tag_is()  { eq "$(cat "$CASE_DIR/docker/tag_captua-frontend_latest")" "$1" "captua-frontend points at $2"; }
 db_is()   { eq "$(cat "$CASE_DIR/db_state")" "$1" "database is $1"; }
 started() { eq "$(tr '\n' ' ' < "$CASE_DIR/sys/started")" "$1" "versions started: $1"; }
-active()  { if [ -f "$CASE_DIR/sys/active" ]; then ok "dtk is active"; else fail "dtk is not active"; fi; }
-inactive(){ if [ -f "$CASE_DIR/sys/active" ]; then fail "dtk is active"; else ok "dtk is not active"; fi; }
+active()  { if [ -f "$CASE_DIR/sys/active" ]; then ok "captua is active"; else fail "captua is not active"; fi; }
+inactive(){ if [ -f "$CASE_DIR/sys/active" ]; then fail "captua is active"; else ok "captua is not active"; fi; }
 # run_again <script> [args...]: run another script in the current case's
 # unit, with the same fakes; replaces OUT and RC.
 run_again() {
     local script="$1"; shift
     : > "$CASE_DIR/log"
-    OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" DTK_UPDATE_HEALTH_TIMEOUT=0 \
+    OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" CAPTUA_UPDATE_HEALTH_TIMEOUT=0 \
         bash "$script" "$@" 2>&1 </dev/null)"
     RC=$?
     echo "$OUT" >> "$CASE_DIR/out"
 }
 MARKER_REL="backups/unresolved-deployment"
-marker_has() { if grep -qxF -- "$1" "$DTK_TEST_STATE/$MARKER_REL" 2>/dev/null; then ok "marker records: $1"; else fail "marker does not record: $1"; fi; }
-no_marker() { if [ -e "$DTK_TEST_STATE/$MARKER_REL" ]; then fail "an unresolved-deployment marker exists"; else ok "no unresolved-deployment marker"; fi; }
-dump_name() { ls "$DTK_TEST_STATE/backups"/pre-update-*.sql.gz 2>/dev/null | head -n 1; }
+marker_has() { if grep -qxF -- "$1" "$CAPTUA_TEST_STATE/$MARKER_REL" 2>/dev/null; then ok "marker records: $1"; else fail "marker does not record: $1"; fi; }
+no_marker() { if [ -e "$CAPTUA_TEST_STATE/$MARKER_REL" ]; then fail "an unresolved-deployment marker exists"; else ok "no unresolved-deployment marker"; fi; }
+dump_name() { ls "$CAPTUA_TEST_STATE/backups"/pre-update-*.sql.gz 2>/dev/null | head -n 1; }
 # line_of <text>: the first log line holding it.
 line_of() { grep -n -F -- "$1" "$CASE_DIR/log" | head -n 1 | cut -d: -f1; }
 before()  {  # before <a> <b>: a is logged, b is logged, a first
@@ -564,17 +569,17 @@ before()  {  # before <a> <b>: a is logged, b is logged, a first
 }
 
 # page_checks <stopped|failed> [after-stop]: the update page across the run.
-# The marker first appears at update.sh's (or the rollback's) stop of dtk;
-# the page is asked for after the stack is torn down; every start of dtk
+# The marker first appears at update.sh's (or the rollback's) stop of captua;
+# the page is asked for after the stack is torn down; every start of captua
 # after that is preceded, immediately, by update-page-stop; at the end the
 # page is stopped, or (failed) its last call is update-page-start; and the
-# marker is gone. With after-stop the run did not stop an active dtk (its
+# marker is gone. With after-stop the run did not stop an active captua (its
 # stop is a no-op), so only the order after the stop is checked.
 page_checks() {
     local stop down first l prev last bad=0
-    stop="$(line_of "systemctl stop dtk")"
+    stop="$(line_of "systemctl stop captua")"
     if [ "${2:-}" != after-stop ]; then
-        eq "$(line_of "page-marker present")" "$(( ${stop:-0} + 1 ))" "the page marker first exists at the stop of dtk"
+        eq "$(line_of "page-marker present")" "$(( ${stop:-0} + 1 ))" "the page marker first exists at the stop of captua"
     fi
     down="$(awk -v s="${stop:-0}" 'NR > s && /compose .*down/ { print NR; exit }' "$CASE_DIR/log")"
     first="$(grep -n -x 'helper update-page-start' "$CASE_DIR/log" | head -n 1 | cut -d: -f1)"
@@ -583,18 +588,18 @@ page_checks() {
     else
         fail "page start at ${first:-none}, stop at ${stop:-none}, teardown at ${down:-none}"
     fi
-    for l in $(grep -n '^systemctl start dtk' "$CASE_DIR/log" | cut -d: -f1); do
+    for l in $(grep -n '^systemctl start captua' "$CASE_DIR/log" | cut -d: -f1); do
         [ "$l" -gt "${stop:-0}" ] || continue
         prev="$(sed -n "$((l - 1))p" "$CASE_DIR/log")"
-        [ "$prev" = "helper update-page-stop" ] || { bad=1; fail "start of dtk at line $l follows '$prev', not update-page-stop"; }
+        [ "$prev" = "helper update-page-stop" ] || { bad=1; fail "start of captua at line $l follows '$prev', not update-page-stop"; }
     done
-    [ "$bad" -eq 1 ] || ok "every start of dtk follows update-page-stop"
+    [ "$bad" -eq 1 ] || ok "every start of captua follows update-page-stop"
     last="$(grep '^helper ' "$CASE_DIR/log" | tail -n 1)"
     case "$1" in
         stopped) eq "$last" "helper update-page-stop" "the page is stopped at the end" ;;
         failed)  eq "$last" "helper update-page-start" "the page is left up, in its failed state" ;;
     esac
-    if [ -e "$DTK_TEST_STATE/dtk-update-page.wanted" ]; then fail "the page marker remains"; else ok "no page marker"; fi
+    if [ -e "$CAPTUA_TEST_STATE/captua-update-page.wanted" ]; then fail "the page marker remains"; else ok "no page marker"; fi
 }
 no_page() {
     unlogged "helper update-page"
@@ -620,12 +625,12 @@ hasnt "UPDATE FAILED"
 hasnt "Restored to the previous version"
 no_marker
 page_checks stopped
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_B" "last-deployed-SHA names B"
-eq "$(sed -n 's/^image: //p' "$DTK_TEST_STATE/backups/last-deployed-frontend")" "$NEW_IMG" "last-deployed-frontend names the new image"
-eq "$(cat "$CASE_DIR/docker/tag_dtk-frontend_pre-update-"* 2>/dev/null)" "$OLD_IMG" "the old image is kept under a pre-update tag"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_B" "last-deployed-SHA names B"
+eq "$(sed -n 's/^image: //p' "$CAPTUA_TEST_STATE/backups/last-deployed-frontend")" "$NEW_IMG" "last-deployed-frontend names the new image"
+eq "$(cat "$CASE_DIR/docker/tag_captua-frontend_pre-update-"* 2>/dev/null)" "$OLD_IMG" "the old image is kept under a pre-update tag"
 eq "$(cat "$CASE_DIR/dumps")" 2 "two dumps taken: the trial and the one with the backend stopped"
-eq "$(ls "$DTK_TEST_STATE/backups"/pre-update-*.sql.gz | wc -l | tr -d ' ')" 1 "only the stopped-backend dump is kept"
-eq "$(sed -n 's/^dump: //p' "$DTK_TEST_STATE/backups/pre-update-ref")" "$(basename "$(dump_name)")" "pre-update-ref names it"
+eq "$(ls "$CAPTUA_TEST_STATE/backups"/pre-update-*.sql.gz | wc -l | tr -d ' ')" 1 "only the stopped-backend dump is kept"
+eq "$(sed -n 's/^dump: //p' "$CAPTUA_TEST_STATE/backups/pre-update-ref")" "$(basename "$(dump_name)")" "pre-update-ref names it"
 if gunzip -c "$(dump_name)" | grep -q "^-- dump 2 "; then ok "the kept dump is the second"; else fail "the kept dump is not the second"; fi
 
 # ── Failure in the frontend build (before the stop) ─────────────────────────
@@ -651,37 +656,37 @@ hasnt "Nothing changed."
 hasnt "back online"
 
 # ── Failure after a successful build (before the stop) ──────────────────────
-DTK_UPDATE_FAIL_AT=build run_case "fail after build" --yes
+CAPTUA_UPDATE_FAIL_AT=build run_case "fail after build" --yes
 eq "$RC" 1 "exit status"
 head_is "$SHA_A" A
 tag_is "$OLD_IMG" "the old image again"
-logged "docker tag $OLD_IMG dtk-frontend"
+logged "docker tag $OLD_IMG captua-frontend"
 db_is schema-A
 started "A "
 active
 unlogged "systemctl stop"
-has "frontend image: dtk-frontend is $OLD_IMG again"
+has "frontend image: captua-frontend is $OLD_IMG again"
 
 # ── rollback-update.sh keeps the record unless code AND database came back ──
 FAKE_HEALTHY_VERSIONS="A" run_case "rollback without a recorded commit" --yes
-rm -f "$DTK_TEST_STATE/backups/pre-update-SHA"
+rm -f "$CAPTUA_TEST_STATE/backups/pre-update-SHA"
 CASE="rollback without a recorded commit: the rollback"
-run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 1 "exit status"
 head_is "$SHA_B" "B (no commit to return to)"
 db_is migrated
 has "this rollback would return it to"
 inactive
-if [ -e "$DTK_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
+if [ -e "$CAPTUA_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
 
 FAKE_HEALTHY_VERSIONS="A" run_case "rollback whose code move fails" --yes
 printf '#!/bin/sh\nexit 1\n' > "$PROJECT_ROOT/.git/hooks/post-checkout"; chmod +x "$PROJECT_ROOT/.git/hooks/post-checkout"
 CASE="rollback whose code move fails: the rollback"
-run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 1 "exit status"
 has "The code could not be moved"
 db_is migrated
-if [ -e "$DTK_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
+if [ -e "$CAPTUA_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
 
 # ── Resolving forward after a started-then-failed update ────────────────────
 FAKE_HEALTHY_VERSIONS="A" run_case "resolve forward" --yes
@@ -691,8 +696,8 @@ FAKE_ALEMBIC_HEAD=rev-C run_again "$PROJECT_ROOT/scripts/update.sh" --resolve-fo
 eq "$RC" 1 "exit status"
 has "Database revision: rev-B; backend head: rev-C"
 has "not at the migration head"
-if [ -e "$DTK_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA still names A"
+if [ -e "$CAPTUA_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA still names A"
 inactive
 
 CASE="resolve forward: checkout not on the failed commit"
@@ -700,28 +705,28 @@ g -C "$PROJECT_ROOT" checkout -q "$SHA_A"
 run_again "$PROJECT_ROOT/scripts/update.sh" --resolve-forward
 eq "$RC" 1 "exit status"
 has "not on the recorded version"
-if [ -e "$DTK_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
+if [ -e "$CAPTUA_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
 g -C "$PROJECT_ROOT" checkout -q dev
 
 CASE="resolve forward: accepted"
 FAKE_KIOSK=1 run_again "$PROJECT_ROOT/scripts/update.sh" --resolve-forward
 eq "$RC" 0 "exit status"
-before "helper update-page-stop" "systemctl start dtk"
-eq "$(sed -n "$(( $(line_of "systemctl start dtk") - 1 ))p" "$CASE_DIR/log")" "helper update-page-stop" "the page is stopped right before the start"
+before "helper update-page-stop" "systemctl start captua"
+eq "$(sed -n "$(( $(line_of "systemctl start captua") - 1 ))p" "$CASE_DIR/log")" "helper update-page-stop" "the page is stopped right before the start"
 has "Recorded $SHA_B as the deployed version"
 has "online on $SHA_B"
-before "systemctl start dtk" "pkill -u $(whoami) -x cage"
+before "systemctl start captua" "pkill -u $(whoami) -x cage"
 has "Relaunched the kiosk on this version's address."
 no_marker
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_B" "last-deployed-SHA names B"
-eq "$(sed -n 's/^sha: //p' "$DTK_TEST_STATE/backups/last-deployed-frontend")" "$SHA_B" "last-deployed-frontend names B"
-eq "$(sed -n 's/^image: //p' "$DTK_TEST_STATE/backups/last-deployed-frontend")" "$NEW_IMG" "last-deployed-frontend names B's running image"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_B" "last-deployed-SHA names B"
+eq "$(sed -n 's/^sha: //p' "$CAPTUA_TEST_STATE/backups/last-deployed-frontend")" "$SHA_B" "last-deployed-frontend names B"
+eq "$(sed -n 's/^image: //p' "$CAPTUA_TEST_STATE/backups/last-deployed-frontend")" "$NEW_IMG" "last-deployed-frontend names B's running image"
 head_is "$SHA_B" B
 active
 unlogged "DROP DATABASE"
 
 CASE="resolve forward: a later failed update restores to B"
-DTK_UPDATE_FAIL_AT=build run_again "$PROJECT_ROOT/scripts/update.sh" --yes
+CAPTUA_UPDATE_FAIL_AT=build run_again "$PROJECT_ROOT/scripts/update.sh" --yes
 eq "$RC" 1 "exit status"
 head_is "$SHA_B" B
 has "code: still on $SHA_B"
@@ -750,9 +755,9 @@ CASE="restore-failed record: --resolve-forward refuses"
 run_again "$PROJECT_ROOT/scripts/update.sh" --resolve-forward
 eq "$RC" 1 "exit status"
 has "cannot resolve this record (kind: restore-failed)"
-if [ -e "$DTK_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
+if [ -e "$CAPTUA_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
 CASE="restore-failed record: the rollback clears it"
-FAKE_KIOSK=1 run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+FAKE_KIOSK=1 run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 0 "exit status"
 logged "pkill -u $(whoami) -x cage"
 has "Relaunched the kiosk on the restored version's address."
@@ -762,18 +767,18 @@ no_marker
 active
 
 # ── The frontend image name, when Compose does not report it ────────────────
-FAKE_NO_CONFIG_IMAGES=1 DTK_UPDATE_FAIL_AT=build run_case "name from the running container" --yes
+FAKE_NO_CONFIG_IMAGES=1 CAPTUA_UPDATE_FAIL_AT=build run_case "name from the running container" --yes
 tag_is "$OLD_IMG" "the old image again"
-logged "docker tag $OLD_IMG dtk-frontend"
+logged "docker tag $OLD_IMG captua-frontend"
 logged "--format {{.Config.Image}}"
 hasnt "COULD NOT BE KEPT"
 
-FAKE_NO_CONFIG_IMAGES=1 FAKE_NO_CONTAINER_NAME=1 DTK_UPDATE_FAIL_AT=build run_case "name from the project" --yes
+FAKE_NO_CONFIG_IMAGES=1 FAKE_NO_CONTAINER_NAME=1 CAPTUA_UPDATE_FAIL_AT=build run_case "name from the project" --yes
 tag_is "$OLD_IMG" "the old image again"
-has "kept as dtk-frontend:pre-update-"
+has "kept as captua-frontend:pre-update-"
 hasnt "COULD NOT BE KEPT"
 
-FAKE_NO_CONFIG_IMAGES=1 FAKE_NO_CONTAINER_NAME=1 FAKE_NO_PROJECT_NAME=1 DTK_UPDATE_FAIL_AT=build run_case "no name at all" --yes
+FAKE_NO_CONFIG_IMAGES=1 FAKE_NO_CONTAINER_NAME=1 FAKE_NO_PROJECT_NAME=1 CAPTUA_UPDATE_FAIL_AT=build run_case "no name at all" --yes
 eq "$RC" 1 "exit status"
 head_is "$SHA_A" A
 tag_is "$NEW_IMG" "the new build (could not be put back)"
@@ -783,7 +788,7 @@ has "frontend image: no image was recorded before the rebuild"
 FAKE_HEALTHY_VERSIONS="A" run_case "rollback with no frontend name" --yes
 CASE="rollback with no frontend name: the rollback"
 FAKE_NO_CONFIG_IMAGES=1 FAKE_NO_CONTAINER_NAME=1 FAKE_NO_PROJECT_NAME=1 \
-    run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+    run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 0 "exit status"
 head_is "$SHA_A" A
 has "THE FRONTEND IMAGE WAS NOT PUT BACK: Compose did not give the frontend image's name"
@@ -791,7 +796,7 @@ tag_is "$NEW_IMG" "the new build (not put back)"
 no_marker
 
 # ── Failure after pixi reinstalled (before the stop) ────────────────────────
-DTK_UPDATE_FAIL_AT=pixi run_case "fail after pixi" --yes
+CAPTUA_UPDATE_FAIL_AT=pixi run_case "fail after pixi" --yes
 eq "$RC" 1 "exit status"
 head_is "$SHA_A" A
 tag_is "$OLD_IMG" "the old image"
@@ -803,7 +808,7 @@ unlogged "systemctl stop"
 has "pixi environment: reinstalled for the restored backend/pixi.lock"
 
 # ── Failure right after the fast-forward ────────────────────────────────────
-DTK_UPDATE_FAIL_AT=fetched run_case "fail after fetch" --yes
+CAPTUA_UPDATE_FAIL_AT=fetched run_case "fail after fetch" --yes
 eq "$RC" 1 "exit status"
 head_is "$SHA_A" A
 backend_is A
@@ -851,19 +856,19 @@ started_failure_checks() {
     started "A B "
     inactive
     has "UPDATE FAILED after the new version was started"
-    has "dtk service: STOPPED, with no backend process left running"
+    has "captua service: STOPPED, with no backend process left running"
     has "database: migrated for the new version, NOT restored"
     has "rollback-update.sh --project-root="
     has "--yes $(dump_name)"
     has "DISCARDS"
     has "writes the new version"
     hasnt "back online"
-    eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA still names A"
+    eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA still names A"
     marker_has "failed-commit: $SHA_B"
     marker_has "restore-target: $SHA_A"
     marker_has "migrated-revision: rev-B"
     marker_has "dump: $(dump_name)"
-    eq "$(stat -c %a "$DTK_TEST_STATE/$MARKER_REL" 2>/dev/null || stat -f %Lp "$DTK_TEST_STATE/$MARKER_REL")" 600 "marker is mode 600"
+    eq "$(stat -c %a "$CAPTUA_TEST_STATE/$MARKER_REL" 2>/dev/null || stat -f %Lp "$CAPTUA_TEST_STATE/$MARKER_REL")" 600 "marker is mode 600"
     has "update.sh refuses to run"
 }
 FAKE_HEALTHY_VERSIONS="A" run_case "health fails after start" --yes
@@ -886,12 +891,12 @@ unlogged "systemctl"
 db_is migrated
 
 CASE="then a rollback that fails"
-FAKE_RESTORE_FAIL=1 run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+FAKE_RESTORE_FAIL=1 run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 1 "exit status"
-if [ -e "$DTK_TEST_STATE/$MARKER_REL" ]; then ok "the marker is kept"; else fail "the marker was removed by a failed rollback"; fi
+if [ -e "$CAPTUA_TEST_STATE/$MARKER_REL" ]; then ok "the marker is kept"; else fail "the marker was removed by a failed rollback"; fi
 
 CASE="then the rollback"
-run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 0 "exit status"
 head_is "$SHA_A" A
 db_is restored
@@ -908,10 +913,10 @@ eq "$RC" 0 "exit status"
 head_is "$SHA_B" B
 no_marker
 
-DTK_UPDATE_FAIL_AT=started run_case "fails right after start" --yes
+CAPTUA_UPDATE_FAIL_AT=started run_case "fails right after start" --yes
 started_failure_checks
 
-DTK_UPDATE_FAIL_AT=served run_case "fails after serving" --yes
+CAPTUA_UPDATE_FAIL_AT=served run_case "fails after serving" --yes
 started_failure_checks
 has "answered /health, and the update"
 
@@ -958,7 +963,7 @@ has "has NOT been started"
 has "rollback-update.sh --project-root="
 has "--yes $(dump_name)"
 hasnt "back online"
-if [ -x "$DTK_TEST_STATE/rollback-update.sh" ] && cmp -s "$DTK_TEST_STATE/rollback-update.sh" "$UP/super/scripts/rollback-update.sh"; then
+if [ -x "$CAPTUA_TEST_STATE/rollback-update.sh" ] && cmp -s "$CAPTUA_TEST_STATE/rollback-update.sh" "$UP/super/scripts/rollback-update.sh"; then
     ok "rollback-update.sh copied outside the checkout"
 else
     fail "rollback-update.sh not copied outside the checkout"
@@ -974,23 +979,23 @@ has "the code was not moved back"
 has "--resolve-forward"
 unlogged "git"
 CASE="code restore refused: the rollback refuses the modified checkout and keeps the record"
-run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 1 "exit status"
 has "has local changes"
-if [ -e "$DTK_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
+if [ -e "$CAPTUA_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
 CASE="code restore refused: a rollback from another dump keeps the record"
 g -C "$PROJECT_ROOT" checkout -- README
-OTHER_DUMP="$DTK_TEST_STATE/backups/pre-update-19990101-000000.sql.gz"
+OTHER_DUMP="$CAPTUA_TEST_STATE/backups/pre-update-19990101-000000.sql.gz"
 cp "$(dump_name)" "$OTHER_DUMP"; touch -t 199901010000 "$OTHER_DUMP"
-REAL_DUMP="$(ls -t "$DTK_TEST_STATE/backups"/pre-update-*.sql.gz | head -n 1)"
-run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$OTHER_DUMP"
+REAL_DUMP="$(ls -t "$CAPTUA_TEST_STATE/backups"/pre-update-*.sql.gz | head -n 1)"
+run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$OTHER_DUMP"
 eq "$RC" 1 "exit status"
 has "names the backup to restore"
 db_is migrated
 inactive
-if [ -e "$DTK_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
+if [ -e "$CAPTUA_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
 CASE="code restore refused: the rollback from the named dump clears it"
-run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$REAL_DUMP"
+run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$REAL_DUMP"
 eq "$RC" 0 "exit status"
 head_is "$SHA_A" A
 db_is restored
@@ -1015,7 +1020,7 @@ no_marker
 # back on A_OLD.
 CASE_DIR="$WORK/cases/old-update-script"
 mkdir -p "$CASE_DIR/sys" "$CASE_DIR/docker"; export CASE_DIR
-PROJECT_ROOT="$CASE_DIR/dtk"; export PROJECT_ROOT
+PROJECT_ROOT="$CASE_DIR/captua"; export PROJECT_ROOT
 cp -R "$TEMPLATE" "$PROJECT_ROOT"
 g -C "$PROJECT_ROOT" fetch origin
 # B's tree as a child of A_OLD, so that A_OLD is an ancestor of what is
@@ -1023,17 +1028,17 @@ g -C "$PROJECT_ROOT" fetch origin
 g -C "$PROJECT_ROOT" checkout -q -B dev "$SHA_A_OLD"
 g -C "$PROJECT_ROOT" checkout "$SHA_B" -- .
 g -C "$PROJECT_ROOT" commit -qm "B on top of A_OLD"
-export DTK_TEST_STATE="$CASE_DIR/state"
-mkdir -p "$DTK_TEST_STATE/backups"
-echo "$SHA_A_OLD" > "$DTK_TEST_STATE/backups/last-deployed-SHA"
+export CAPTUA_TEST_STATE="$CASE_DIR/state"
+mkdir -p "$CAPTUA_TEST_STATE/backups"
+echo "$SHA_A_OLD" > "$CAPTUA_TEST_STATE/backups/last-deployed-SHA"
 touch "$CASE_DIR/sys/active" "$CASE_DIR/docker/db_running" "$CASE_DIR/docker/known_$OLD_IMG"
-echo "$OLD_IMG" > "$CASE_DIR/docker/tag_dtk-frontend_latest"
+echo "$OLD_IMG" > "$CASE_DIR/docker/tag_captua-frontend_latest"
 echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
 echo "A" > "$CASE_DIR/sys/started"
 echo "schema-A" > "$CASE_DIR/db_state"
 CASE="restored update.sh predates the record"
 : > "$CASE_DIR/log"
-OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" DTK_UPDATE_HEALTH_TIMEOUT=0 FAKE_MIGRATE_FAIL=1 FAKE_RESTORE_FAIL=1 \
+OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" CAPTUA_UPDATE_HEALTH_TIMEOUT=0 FAKE_MIGRATE_FAIL=1 FAKE_RESTORE_FAIL=1 \
     bash "$PROJECT_ROOT/scripts/update.sh" --no-pull --yes 2>&1 </dev/null)"
 RC=$?
 echo "$OUT" > "$CASE_DIR/out"
@@ -1064,35 +1069,35 @@ no_marker
 
 FAKE_MIGRATE_FAIL=1 FAKE_KILL_ON_DROP=1 run_case "killed right after the DROP" --yes
 marker_has "kind: restore-failed"
-if [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then ok "the start flag exists"; else fail "no start flag"; fi
+if [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then ok "the start flag exists"; else fail "no start flag"; fi
 
 FAKE_KILL_ON_MIGRATE=1 run_case "killed during the migration" --yes
 marker_has "kind: migrated-not-restored"
-if [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then ok "the start flag exists"; else fail "no start flag"; fi
+if [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then ok "the start flag exists"; else fail "no start flag"; fi
 CASE="killed during the migration: update.sh refuses"
 run_again "$PROJECT_ROOT/scripts/update.sh" --yes
 eq "$RC" 1 "exit status"
 has "An earlier update was left unresolved"
 
 # ── The start flag and drop-in ───────────────────────────────────────────
-FAKE_HEALTHY_VERSIONS="A" run_case "the flag keeps dtk from starting" --yes
-if [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then ok "the start flag exists"; else fail "no start flag"; fi
-eq "$(cat "$DTK_TEST_STATE/systemd/dtk.service.d/unresolved.conf" 2>/dev/null | grep ConditionPathExists)" \
-   "ConditionPathExists=!$DTK_TEST_STATE/etc-dtk/unresolved-deployment" "drop-in names the flag"
+FAKE_HEALTHY_VERSIONS="A" run_case "the flag keeps captua from starting" --yes
+if [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then ok "the start flag exists"; else fail "no start flag"; fi
+eq "$(cat "$CAPTUA_TEST_STATE/systemd/captua.service.d/unresolved.conf" 2>/dev/null | grep ConditionPathExists)" \
+   "ConditionPathExists=!$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" "drop-in names the flag"
 logged "systemctl daemon-reload"
-CASE="the flag keeps dtk from starting: a reboot's start"
+CASE="the flag keeps captua from starting: a reboot's start"
 : > "$CASE_DIR/log"
-PATH="$FAKEBIN:$PATH" systemctl start dtk
+PATH="$FAKEBIN:$PATH" systemctl start captua
 inactive
 logged "condition failed: start skipped"
-CASE="the flag keeps dtk from starting: refusal says whether dtk started since"
+CASE="the flag keeps captua from starting: refusal says whether captua started since"
 run_again "$PROJECT_ROOT/scripts/update.sh" --yes
 has "old."
-has "dtk has not been started since it was written"
-CASE="the flag keeps dtk from starting: the rollback clears it"
-run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+has "captua has not been started since it was written"
+CASE="the flag keeps captua from starting: the rollback clears it"
+run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 0 "exit status"
-if [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then fail "the start flag remains"; else ok "the start flag is removed"; fi
+if [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then fail "the start flag remains"; else ok "the start flag is removed"; fi
 active
 no_marker
 
@@ -1100,45 +1105,45 @@ FAKE_HEALTHY_VERSIONS="A" run_case "resolve forward clears the flag" --yes
 CASE="resolve forward clears the flag: resolve"
 run_again "$PROJECT_ROOT/scripts/update.sh" --resolve-forward
 eq "$RC" 0 "exit status"
-if [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then fail "the start flag remains"; else ok "the start flag is removed"; fi
+if [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then fail "the start flag remains"; else ok "the start flag is removed"; fi
 active
 
 CASE="the drop-in update.sh writes is the one install-service.sh installs"
-eq "$(cat "$DTK_TEST_STATE/systemd/dtk.service.d/unresolved.conf")" \
-   "$(sed "$TESTPATHS" "$SCRIPTS/dtk-unresolved.conf" | sed "s#\$DTK_TEST_STATE#$DTK_TEST_STATE#g")" "same content"
+eq "$(cat "$CAPTUA_TEST_STATE/systemd/captua.service.d/unresolved.conf")" \
+   "$(sed "$TESTPATHS" "$SCRIPTS/captua-unresolved.conf" | sed "s#\$CAPTUA_TEST_STATE#$CAPTUA_TEST_STATE#g")" "same content"
 for f in install-service.sh; do
-    if grep -q 'dtk-unresolved.conf' "$SCRIPTS/$f"; then ok "$f installs it"; else fail "$f does not install it"; fi
+    if grep -q 'captua-unresolved.conf' "$SCRIPTS/$f"; then ok "$f installs it"; else fail "$f does not install it"; fi
 done
-if grep -q 'dtk.service.d/unresolved.conf' "$SCRIPTS/uninstall-service.sh" && grep -q 'rm -rf /etc/dtk' "$SCRIPTS/uninstall-service.sh"; then
-    ok "uninstall-service.sh removes it and /etc/dtk"
+if grep -q 'captua.service.d/unresolved.conf' "$SCRIPTS/uninstall-service.sh" && grep -q 'rm -rf /etc/captua' "$SCRIPTS/uninstall-service.sh"; then
+    ok "uninstall-service.sh removes it and /etc/captua"
 else
-    fail "uninstall-service.sh does not remove it and /etc/dtk"
+    fail "uninstall-service.sh does not remove it and /etc/captua"
 fi
 
 run_case "success leaves no flag" --yes
-if [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then fail "a start flag remains"; else ok "no start flag"; fi
+if [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then fail "a start flag remains"; else ok "no start flag"; fi
 no_marker
 
 # ── --no-pull with no usable deploy record: no restore target ────────────
 setup_no_pull_case() {  # setup_no_pull_case <dir-name> [last-deployed-SHA content]
     CASE_DIR="$WORK/cases/$1"
     mkdir -p "$CASE_DIR/sys" "$CASE_DIR/docker"; export CASE_DIR
-    PROJECT_ROOT="$CASE_DIR/dtk"; export PROJECT_ROOT
+    PROJECT_ROOT="$CASE_DIR/captua"; export PROJECT_ROOT
     cp -R "$TEMPLATE" "$PROJECT_ROOT"
     g -C "$PROJECT_ROOT" fetch origin
     g -C "$PROJECT_ROOT" merge --ff-only origin/dev
-        export DTK_TEST_STATE="$CASE_DIR/state"
-    mkdir -p "$DTK_TEST_STATE/backups"
-    [ -z "${2:-}" ] || echo "$2" > "$DTK_TEST_STATE/backups/last-deployed-SHA"
+        export CAPTUA_TEST_STATE="$CASE_DIR/state"
+    mkdir -p "$CAPTUA_TEST_STATE/backups"
+    [ -z "${2:-}" ] || echo "$2" > "$CAPTUA_TEST_STATE/backups/last-deployed-SHA"
     touch "$CASE_DIR/sys/active" "$CASE_DIR/docker/db_running" "$CASE_DIR/docker/known_$OLD_IMG"
-    echo "$OLD_IMG" > "$CASE_DIR/docker/tag_dtk-frontend_latest"
+    echo "$OLD_IMG" > "$CASE_DIR/docker/tag_captua-frontend_latest"
     echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
     echo "A" > "$CASE_DIR/sys/started"
     echo "schema-A" > "$CASE_DIR/db_state"
     : > "$CASE_DIR/log"
 }
 run_no_pull() {  # run_no_pull [more update.sh args...]
-    OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" DTK_UPDATE_HEALTH_TIMEOUT=0 \
+    OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" CAPTUA_UPDATE_HEALTH_TIMEOUT=0 \
         bash "$PROJECT_ROOT/scripts/update.sh" --no-pull --yes "$@" 2>&1 </dev/null)"
     RC=$?
     echo "$OUT" > "$CASE_DIR/out"
@@ -1151,7 +1156,7 @@ for rec in "" "unknown"; do
     head_is "$SHA_B" "B (as put in place)"
     has "There is no record of which version this unit is running"
     hasnt "The update failed; restoring"
-    has "sudo tee $DTK_TEST_STATE/backups/last-deployed-SHA"
+    has "sudo tee $CAPTUA_TEST_STATE/backups/last-deployed-SHA"
     unlogged "build frontend"
     unlogged "systemctl stop"
     unlogged "docker tag"
@@ -1160,20 +1165,20 @@ for rec in "" "unknown"; do
 done
 setup_no_pull_case "no-pull-record-full" "$SHA_A"
 CASE="--no-pull, a deploy record as older update.sh writes it (full SHA)"
-DTK_UPDATE_FAIL_AT=build run_no_pull
+CAPTUA_UPDATE_FAIL_AT=build run_no_pull
 head_is "$SHA_A" A
 has "code: $SHA_A (the last deployed version)"
 
 # ── rollback-update.sh refusals ────────────────────────────────────────
 FAKE_HEALTHY_VERSIONS="A" run_case "rollback with a backend that will not stop" --yes
 CASE="rollback with a backend that will not stop: the rollback"
-FAKE_PGREP_STUCK=1 run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+FAKE_PGREP_STUCK=1 run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 1 "exit status"
 has "The backend did not stop"
 unlogged "psql DROP"
 db_is migrated
 head_is "$SHA_B" "B (nothing moved)"
-if [ -e "$DTK_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
+if [ -e "$CAPTUA_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
 
 FAKE_MIGRATE_FAIL=1 FAKE_PGREP_STUCK_AFTER_MIGRATE=1 run_case "update.sh restore with a backend running" --yes
 eq "$RC" 1 "exit status"
@@ -1196,7 +1201,7 @@ eq "$RC" 1 "exit status"
 has "the code was not moved back"
 CASE="code restore blocked: the rollback, once the lock is gone"
 rm -f "$PROJECT_ROOT/.git/index.lock"
-run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 0 "exit status"
 head_is "$SHA_A" A
 db_is restored
@@ -1209,7 +1214,7 @@ CASE="resolve forward with a backend process left: resolve"
 FAKE_PGREP_STUCK=1 run_again "$PROJECT_ROOT/scripts/update.sh" --resolve-forward
 eq "$RC" 1 "exit status"
 has "a backend process is running"
-if [ -e "$DTK_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
+if [ -e "$CAPTUA_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
 
 FAKE_HEALTHY_VERSIONS="A" run_case "resolve forward with a staged change" --yes
 echo "staged edit" >> "$PROJECT_ROOT/README"
@@ -1227,10 +1232,10 @@ FAKE_KILL_ON_DROP=1 run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "
 marker_has "kind: restore-failed"
 marker_has "code-commit: $SHA_A"
 marker_has "dump-to-restore: $(dump_name)"
-if [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then ok "the start flag exists"; else fail "no start flag"; fi
+if [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then ok "the start flag exists"; else fail "no start flag"; fi
 CASE="rollback killed after its DROP: a reboot's start"
 rm -f "$CASE_DIR/sys/active"; : > "$CASE_DIR/log"
-PATH="$FAKEBIN:$PATH" systemctl start dtk
+PATH="$FAKEBIN:$PATH" systemctl start captua
 inactive
 CASE="rollback killed after its DROP: update.sh refuses"
 run_again "$PROJECT_ROOT/scripts/update.sh" --yes
@@ -1238,11 +1243,11 @@ eq "$RC" 1 "exit status"
 has "An earlier update was left unresolved"
 has "A rollback dropped the database and did not finish loading its backup"
 CASE="rollback killed after its DROP: a second rollback completes"
-run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 0 "exit status"
 db_is restored
 no_marker
-if [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then fail "the start flag remains"; else ok "the start flag is removed"; fi
+if [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then fail "the start flag remains"; else ok "the start flag is removed"; fi
 active
 
 run_case "rollback whose load fails" --yes
@@ -1251,13 +1256,13 @@ FAKE_RESTORE_FAIL=1 run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "
 eq "$RC" 1 "exit status"
 marker_has "kind: restore-failed"
 page_checks failed
-has "update.sh refuses to run and dtk will"
+has "update.sh refuses to run and captua will"
 inactive
 CASE="rollback whose load fails: update.sh refuses"
 run_again "$PROJECT_ROOT/scripts/update.sh" --yes
 eq "$RC" 1 "exit status"
 CASE="rollback whose load fails: the retry"
-run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 0 "exit status"
 no_marker
 active
@@ -1268,13 +1273,13 @@ run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "$(dump_name)"
 eq "$RC" 0 "exit status"
 page_checks stopped
 no_marker
-if [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then fail "a start flag remains"; else ok "no start flag"; fi
+if [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then fail "a start flag remains"; else ok "no start flag"; fi
 active
 
 # ── After step 8 starts B: the record says so, flag or not ───────────────
 FAKE_KILL_ON_HEALTH=1 run_case "power cut while waiting for health" --yes
 marker_has "kind: started-failed"
-if [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then fail "a start flag exists"; else ok "no start flag (B was started)"; fi
+if [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then fail "a start flag exists"; else ok "no start flag (B was started)"; fi
 CASE="power cut while waiting for health: update.sh refuses"
 run_again "$PROJECT_ROOT/scripts/update.sh" --yes
 eq "$RC" 1 "exit status"
@@ -1283,24 +1288,24 @@ has "may have taken writes"
 hasnt "The unit was left stopped."
 
 CASE_DIR="$WORK/cases/pipe-closes"; mkdir -p "$CASE_DIR/sys" "$CASE_DIR/docker"; export CASE_DIR
-PROJECT_ROOT="$CASE_DIR/dtk"; export PROJECT_ROOT; cp -R "$TEMPLATE" "$PROJECT_ROOT"
-export DTK_TEST_STATE="$CASE_DIR/state"; mkdir -p "$DTK_TEST_STATE/backups"
-echo "$SHA_A" > "$DTK_TEST_STATE/backups/last-deployed-SHA"
+PROJECT_ROOT="$CASE_DIR/captua"; export PROJECT_ROOT; cp -R "$TEMPLATE" "$PROJECT_ROOT"
+export CAPTUA_TEST_STATE="$CASE_DIR/state"; mkdir -p "$CAPTUA_TEST_STATE/backups"
+echo "$SHA_A" > "$CAPTUA_TEST_STATE/backups/last-deployed-SHA"
 touch "$CASE_DIR/sys/active" "$CASE_DIR/docker/db_running" "$CASE_DIR/docker/known_$OLD_IMG"
-echo "$OLD_IMG" > "$CASE_DIR/docker/tag_dtk-frontend_latest"; echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
+echo "$OLD_IMG" > "$CASE_DIR/docker/tag_captua-frontend_latest"; echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
 echo A > "$CASE_DIR/sys/started"; echo schema-A > "$CASE_DIR/db_state"
 CASE="output closes after B fails health"
-PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" DTK_UPDATE_HEALTH_TIMEOUT=0 FAKE_HEALTHY_VERSIONS=A \
+PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" CAPTUA_UPDATE_HEALTH_TIMEOUT=0 FAKE_HEALTHY_VERSIONS=A \
     bash -c 'bash "$PROJECT_ROOT/scripts/update.sh" --yes </dev/null 2>&1; echo $? > "$CASE_DIR/rc"' \
     | awk '/did not come up/ {exit}'
 for i in $(seq 1 50); do [ -s "$CASE_DIR/rc" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
 eq "$(cat "$CASE_DIR/rc")" 1 "exit status (not killed by SIGPIPE)"
 marker_has "kind: started-failed"
-eq "$(grep -cv '^[a-z-]*: ' "$DTK_TEST_STATE/$MARKER_REL")" 0 "the record holds only its fields (no output leaked into it)"
-if [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then ok "the start flag exists"; else fail "no start flag"; fi
+eq "$(grep -cv '^[a-z-]*: ' "$CAPTUA_TEST_STATE/$MARKER_REL")" 0 "the record holds only its fields (no output leaked into it)"
+if [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then ok "the start flag exists"; else fail "no start flag"; fi
 inactive
-if ls "$DTK_TEST_STATE/backups"/update-failure-*.log >/dev/null 2>&1 \
-   && grep -q "UPDATE FAILED after the new version was started" "$DTK_TEST_STATE/backups"/update-failure-*.log; then
+if ls "$CAPTUA_TEST_STATE/backups"/update-failure-*.log >/dev/null 2>&1 \
+   && grep -q "UPDATE FAILED after the new version was started" "$CAPTUA_TEST_STATE/backups"/update-failure-*.log; then
     ok "the trap's output is in the failure log"
 else
     fail "no failure log with the trap's output"
@@ -1308,41 +1313,41 @@ fi
 
 # ── A flag without a record ──────────────────────────────────────────────
 CASE_DIR="$WORK/cases/record_cannot_be_written_before_the_migration"; mkdir -p "$CASE_DIR"
-export DTK_TEST_STATE="$CASE_DIR/state"
-mkdir -p "$DTK_TEST_STATE/backups/unresolved-deployment.tmp"   # blocks the record's write
+export CAPTUA_TEST_STATE="$CASE_DIR/state"
+mkdir -p "$CAPTUA_TEST_STATE/backups/unresolved-deployment.tmp"   # blocks the record's write
 run_case "record cannot be written before the migration" --yes
 eq "$RC" 1 "exit status"
 has "not migrating without them"
 unlogged "pixi run db-upgrade"
-if [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then fail "the start flag remains"; else ok "the start flag is removed"; fi
+if [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then fail "the start flag remains"; else ok "the start flag is removed"; fi
 started "A A "
 active
 has "back online on the previous version"
-rmdir "$DTK_TEST_STATE/backups/unresolved-deployment.tmp"
+rmdir "$CAPTUA_TEST_STATE/backups/unresolved-deployment.tmp"
 
 run_case "flag without a record" --yes
-mkdir -p "$DTK_TEST_STATE/etc-dtk"; : > "$DTK_TEST_STATE/etc-dtk/unresolved-deployment"
+mkdir -p "$CAPTUA_TEST_STATE/etc-captua"; : > "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment"
 CASE="flag without a record: update.sh refuses"
 run_again "$PROJECT_ROOT/scripts/update.sh" --yes
 eq "$RC" 1 "exit status"
 has "exists without its record"
-has "sudo rm $DTK_TEST_STATE/etc-dtk/unresolved-deployment"
+has "sudo rm $CAPTUA_TEST_STATE/etc-captua/unresolved-deployment"
 unlogged "git"
 
 # ── The pull path with no deploy record: the rollback target is recorded ─
 CASE_DIR="$WORK/cases/pull-no-record"; mkdir -p "$CASE_DIR/sys" "$CASE_DIR/docker"; export CASE_DIR
-PROJECT_ROOT="$CASE_DIR/dtk"; export PROJECT_ROOT; cp -R "$TEMPLATE" "$PROJECT_ROOT"
-export DTK_TEST_STATE="$CASE_DIR/state"; mkdir -p "$DTK_TEST_STATE/backups"
+PROJECT_ROOT="$CASE_DIR/captua"; export PROJECT_ROOT; cp -R "$TEMPLATE" "$PROJECT_ROOT"
+export CAPTUA_TEST_STATE="$CASE_DIR/state"; mkdir -p "$CAPTUA_TEST_STATE/backups"
 touch "$CASE_DIR/sys/active" "$CASE_DIR/docker/db_running" "$CASE_DIR/docker/known_$OLD_IMG"
-echo "$OLD_IMG" > "$CASE_DIR/docker/tag_dtk-frontend_latest"; echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
+echo "$OLD_IMG" > "$CASE_DIR/docker/tag_captua-frontend_latest"; echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
 echo A > "$CASE_DIR/sys/started"; echo schema-A > "$CASE_DIR/db_state"
 CASE="pull path, no deploy record, migration and restore fail"
 FAKE_MIGRATE_FAIL=1 FAKE_RESTORE_FAIL=1 run_again "$PROJECT_ROOT/scripts/update.sh" --yes
 eq "$RC" 1 "exit status"
-eq "$(cat "$DTK_TEST_STATE/backups/pre-update-SHA" 2>/dev/null)" "$SHA_A" "pre-update-SHA names the commit restored to"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/pre-update-SHA" 2>/dev/null)" "$SHA_A" "pre-update-SHA names the commit restored to"
 marker_has "kind: restore-failed"
 CASE="pull path, no deploy record: the rollback completes"
-run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 0 "exit status"
 head_is "$SHA_A" A
 db_is restored
@@ -1372,8 +1377,8 @@ no_marker
 inactive
 unlogged "systemctl start"
 unlogged "pkill"
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_B" "last-deployed-SHA names B"
-if [ -e "$DTK_TEST_STATE/backups/last-deployed-frontend" ]; then fail "a frontend record remains"; else ok "no frontend record for an unstarted version"; fi
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_B" "last-deployed-SHA names B"
+if [ -e "$CAPTUA_TEST_STATE/backups/last-deployed-frontend" ]; then fail "a frontend record remains"; else ok "no frontend record for an unstarted version"; fi
 has "Deploy the fixed version"
 CASE="resolve forward without starting: an ordinary update then runs"
 run_again "$PROJECT_ROOT/scripts/update.sh" --yes
@@ -1385,7 +1390,7 @@ run_again "$PROJECT_ROOT/scripts/update.sh" --no-start
 eq "$RC" 2 "exit status"
 
 # ── The start guard cannot be put in place: no migration, no DROP ──────────
-for blocker in etc-dtk systemd/dtk.service.d; do
+for blocker in etc-captua systemd/captua.service.d; do
     name="guard blocked by $blocker"
     CASE_DIR="$WORK/cases/$(echo "$name" | tr ' /' '__')"; mkdir -p "$CASE_DIR/state/$(dirname "$blocker")"
     : > "$CASE_DIR/state/$blocker"      # a file where a directory must go
@@ -1403,11 +1408,11 @@ done
 
 # The drop-in's directory blocked only once the migration has run.
 CASE_DIR="$WORK/cases/guard-at-drop"; mkdir -p "$CASE_DIR/sys" "$CASE_DIR/docker"; export CASE_DIR
-PROJECT_ROOT="$CASE_DIR/dtk"; export PROJECT_ROOT; cp -R "$TEMPLATE" "$PROJECT_ROOT"
-export DTK_TEST_STATE="$CASE_DIR/state"; mkdir -p "$DTK_TEST_STATE/backups"
-echo "$SHA_A" > "$DTK_TEST_STATE/backups/last-deployed-SHA"
+PROJECT_ROOT="$CASE_DIR/captua"; export PROJECT_ROOT; cp -R "$TEMPLATE" "$PROJECT_ROOT"
+export CAPTUA_TEST_STATE="$CASE_DIR/state"; mkdir -p "$CAPTUA_TEST_STATE/backups"
+echo "$SHA_A" > "$CAPTUA_TEST_STATE/backups/last-deployed-SHA"
 touch "$CASE_DIR/sys/active" "$CASE_DIR/docker/db_running" "$CASE_DIR/docker/known_$OLD_IMG"
-echo "$OLD_IMG" > "$CASE_DIR/docker/tag_dtk-frontend_latest"; echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
+echo "$OLD_IMG" > "$CASE_DIR/docker/tag_captua-frontend_latest"; echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
 echo A > "$CASE_DIR/sys/started"; echo schema-A > "$CASE_DIR/db_state"
 CASE="guard fails at the restore's DROP"
 FAKE_MIGRATE_FAIL=1 FAKE_BLOCK_GUARD_ON_MIGRATE=1 run_again "$PROJECT_ROOT/scripts/update.sh" --yes
@@ -1422,18 +1427,18 @@ inactive
 # ── The restore target when last-deployed-SHA does not resolve ──────────────
 FAKE_HEALTHY_VERSIONS="A" run_case "deploy record that is not a commit" --yes   # builds the case
 rm -rf "$CASE_DIR"; mkdir -p "$CASE_DIR/sys" "$CASE_DIR/docker"
-cp -R "$TEMPLATE" "$PROJECT_ROOT"; mkdir -p "$DTK_TEST_STATE/backups"
-echo "0000000000000000000000000000000000000000" > "$DTK_TEST_STATE/backups/last-deployed-SHA"
+cp -R "$TEMPLATE" "$PROJECT_ROOT"; mkdir -p "$CAPTUA_TEST_STATE/backups"
+echo "0000000000000000000000000000000000000000" > "$CAPTUA_TEST_STATE/backups/last-deployed-SHA"
 touch "$CASE_DIR/sys/active" "$CASE_DIR/docker/db_running" "$CASE_DIR/docker/known_$OLD_IMG"
-echo "$OLD_IMG" > "$CASE_DIR/docker/tag_dtk-frontend_latest"; echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
+echo "$OLD_IMG" > "$CASE_DIR/docker/tag_captua-frontend_latest"; echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
 echo A > "$CASE_DIR/sys/started"; echo schema-A > "$CASE_DIR/db_state"
 CASE="deploy record that is not a commit: started-failed"
 FAKE_HEALTHY_VERSIONS="A" run_again "$PROJECT_ROOT/scripts/update.sh" --yes
 eq "$RC" 1 "exit status"
 marker_has "restore-target: $SHA_A"
-eq "$(cat "$DTK_TEST_STATE/backups/pre-update-SHA")" "$SHA_A" "pre-update-SHA agrees with the record"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/pre-update-SHA")" "$SHA_A" "pre-update-SHA agrees with the record"
 CASE="deploy record that is not a commit: the rollback accepts the record"
-run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 0 "exit status"
 head_is "$SHA_A" A
 no_marker
@@ -1442,7 +1447,7 @@ no_marker
 # Restore target A is already checked out (--no-pull, a redeploy), but a
 # change to backend/pixi.lock is staged during the pixi install: the restore
 # must not certify "still on A".
-FAKE_STAGE_ON_INSTALL=1 DTK_UPDATE_FAIL_AT=pixi run_case "staged change at the restore" --no-pull --yes
+FAKE_STAGE_ON_INSTALL=1 CAPTUA_UPDATE_FAIL_AT=pixi run_case "staged change at the restore" --no-pull --yes
 eq "$RC" 1 "exit status"
 hasnt "code: still on $SHA_A"
 has "code: the checkout has modified tracked files"
@@ -1456,28 +1461,28 @@ run_again "$PROJECT_ROOT/scripts/update.sh" --resolve-forward
 eq "$RC" 1 "exit status"
 has "The checkout has modified tracked files"
 hasnt "Recorded $SHA_B as the deployed version"
-if [ -e "$DTK_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA still names A"
+if [ -e "$CAPTUA_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA still names A"
 
 FAKE_HEALTHY_VERSIONS="A" run_case "rollback with a staged change" --yes
 echo "staged edit" >> "$PROJECT_ROOT/backend/pixi.lock"; g -C "$PROJECT_ROOT" add backend/pixi.lock
 git -C "$PROJECT_ROOT" show HEAD:backend/pixi.lock > "$PROJECT_ROOT/backend/pixi.lock"
 CASE="rollback with a staged change: the rollback"
-run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 1 "exit status"
 has "has local changes"
 unlogged "psql DROP"
-if [ -e "$DTK_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
+if [ -e "$CAPTUA_TEST_STATE/$MARKER_REL" ]; then ok "the record stays"; else fail "the record was removed"; fi
 
 # ── A rollback from an external dump on a unit with no backups directory ───
 # setup_bare_unit <dir-name>: a unit at A, running, whose state directory has
 # no backups/ at all (never updated by a script that creates it).
 setup_bare_unit() {
     CASE_DIR="$WORK/cases/$1"; mkdir -p "$CASE_DIR/sys" "$CASE_DIR/docker"; export CASE_DIR
-    PROJECT_ROOT="$CASE_DIR/dtk"; export PROJECT_ROOT; cp -R "$TEMPLATE" "$PROJECT_ROOT"
-    export DTK_TEST_STATE="$CASE_DIR/state"; mkdir -p "$DTK_TEST_STATE"
+    PROJECT_ROOT="$CASE_DIR/captua"; export PROJECT_ROOT; cp -R "$TEMPLATE" "$PROJECT_ROOT"
+    export CAPTUA_TEST_STATE="$CASE_DIR/state"; mkdir -p "$CAPTUA_TEST_STATE"
     touch "$CASE_DIR/sys/active" "$CASE_DIR/docker/db_running" "$CASE_DIR/docker/known_$OLD_IMG"
-    echo "$OLD_IMG" > "$CASE_DIR/docker/tag_dtk-frontend_latest"; echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
+    echo "$OLD_IMG" > "$CASE_DIR/docker/tag_captua-frontend_latest"; echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
     echo A > "$CASE_DIR/sys/started"; echo schema-A > "$CASE_DIR/db_state"
     { echo "-- an external dump of the database at schema A"; seq 1 300; } | gzip > "$CASE_DIR/external.sql.gz"
     : > "$CASE_DIR/log"
@@ -1488,14 +1493,14 @@ run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "$CASE_DIR/external.s
 eq "$RC" 0 "exit status"
 db_is restored
 if grep -q "an external dump" "$CASE_DIR/restored.sql" 2>/dev/null; then ok "the external dump was loaded"; else fail "the external dump was not loaded"; fi
-if [ -d "$DTK_TEST_STATE/backups" ]; then ok "backups directory created"; else fail "no backups directory"; fi
-eq "$(stat -c %a "$DTK_TEST_STATE/backups" 2>/dev/null || stat -f %Lp "$DTK_TEST_STATE/backups")" 700 "backups directory is mode 700, as update.sh makes it"
+if [ -d "$CAPTUA_TEST_STATE/backups" ]; then ok "backups directory created"; else fail "no backups directory"; fi
+eq "$(stat -c %a "$CAPTUA_TEST_STATE/backups" 2>/dev/null || stat -f %Lp "$CAPTUA_TEST_STATE/backups")" 700 "backups directory is mode 700, as update.sh makes it"
 no_marker
-if [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then fail "a start flag remains"; else ok "no start flag"; fi
+if [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then fail "a start flag remains"; else ok "no start flag"; fi
 active
 
 setup_bare_unit external-dump-backups-blocked
-: > "$DTK_TEST_STATE/backups"        # a file where the directory must go
+: > "$CAPTUA_TEST_STATE/backups"        # a file where the directory must go
 CASE="external dump, backups directory cannot be created"
 run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "$CASE_DIR/external.sql.gz"
 eq "$RC" 1 "exit status"
@@ -1504,7 +1509,7 @@ unlogged "systemctl stop"
 unlogged "psql DROP"
 db_is schema-A
 active
-if [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then fail "a start flag was created"; else ok "no start flag"; fi
+if [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then fail "a start flag was created"; else ok "no start flag"; fi
 
 # ── --no-pull checks the checkout before anything changes ──────────────────
 # nothing_changed: the refusal came before 0a's tag, the build, the stop, any
@@ -1562,7 +1567,7 @@ for flag in assume-unchanged skip-worktree; do
 done
 
 run_case "--no-pull downgrade" --no-pull --yes   # builds the case: unit at A
-echo "$SHA_B" > "$DTK_TEST_STATE/backups/last-deployed-SHA"
+echo "$SHA_B" > "$CAPTUA_TEST_STATE/backups/last-deployed-SHA"
 DB_BEFORE="$(cat "$CASE_DIR/db_state")"
 CASE="--no-pull downgrade: run"
 run_again "$PROJECT_ROOT/scripts/update.sh" --no-pull --yes
@@ -1602,7 +1607,7 @@ STEMS_FILE_REL="backups/rollback-stems-at-risk"
 # environment shape the dump.
 stem_case() {
     run_case "$1" --yes
-    mkdir -p "$DTK_TEST_STATE/projects/libro-7/captures"
+    mkdir -p "$CAPTUA_TEST_STATE/projects/libro-7/captures"
     DB_BEFORE="$(cat "$CASE_DIR/db_state")"
 }
 STEMMED_7='7\tLibro 7\tlibro-7'
@@ -1611,10 +1616,10 @@ stems_untouched() {
     unlogged "psql DROP"
     db_is "$DB_BEFORE"
     no_marker
-    if [ -e "$DTK_TEST_STATE/etc-dtk/unresolved-deployment" ]; then fail "a start flag exists"; else ok "no start flag"; fi
+    if [ -e "$CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" ]; then fail "a start flag exists"; else ok "no start flag"; fi
     active
 }
-list_has() { if grep -qxF -e "$(printf '%b' "$1")" "$DTK_TEST_STATE/$STEMS_FILE_REL" 2>/dev/null; then ok "the list file has: $1"; else fail "the list file lacks: $1"; fi; }
+list_has() { if grep -qxF -e "$(printf '%b' "$1")" "$CAPTUA_TEST_STATE/$STEMS_FILE_REL" 2>/dev/null; then ok "the list file has: $1"; else fail "the list file lacks: $1"; fi; }
 # Volume 7 in the dump with its stem, one record, and images as given.
 DUMP_7='7\tLibro 7\t\\N\tlibro-7\t2026-10-01 00:00:00'
 RECORDS_7='70\tFolio 1\t7\tsingle'
@@ -1627,28 +1632,28 @@ NEW_PATH='@STATE@/projects/libro-7/captures/libro-7-img_0001.jpg'
 FAKE_DUMP_COLLECTIONS="$DUMP_7" FAKE_DUMP_RECORDS="$RECORDS_7" \
 FAKE_DUMP_RECORD_IMAGES="700\t70\tlibro-7-img_0001.jpg\t$OLD_PATH\tjpg\tt\t\\N\t\\N" \
     stem_case "backup from before the layout move, same stem"
-mkdir -p "$DTK_TEST_STATE/projects/libro-7/captures"; : > "$DTK_TEST_STATE/projects/libro-7/captures/libro-7-img_0001.jpg"
+mkdir -p "$CAPTUA_TEST_STATE/projects/libro-7/captures"; : > "$CAPTUA_TEST_STATE/projects/libro-7/captures/libro-7-img_0001.jpg"
 CASE="backup from before the layout move, same stem: the rollback"
 FAKE_STEMMED="$STEMMED_7" run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "$(dump_name)"
 eq "$RC" 1 "exit status"
 has "✗ Restoring this backup may cut volumes off from their files:"
-has "id 7  \"Libro 7\"  stem libro-7: 1 of 1 images not on disk, e.g. $DTK_TEST_STATE/projects/rionegro/libro-7/images/main/libro-7-img_0001.jpg"
+has "id 7  \"Libro 7\"  stem libro-7: 1 of 1 images not on disk, e.g. $CAPTUA_TEST_STATE/projects/rionegro/libro-7/images/main/libro-7-img_0001.jpg"
 has "--accept-lost-stems"
 hasnt "some of them may be safe"
 stems_untouched
-eq "$(stat -c %a "$DTK_TEST_STATE/$STEMS_FILE_REL" 2>/dev/null || stat -f %Lp "$DTK_TEST_STATE/$STEMS_FILE_REL")" 600 "the list file is mode 600"
+eq "$(stat -c %a "$CAPTUA_TEST_STATE/$STEMS_FILE_REL" 2>/dev/null || stat -f %Lp "$CAPTUA_TEST_STATE/$STEMS_FILE_REL")" 600 "the list file is mode 600"
 list_has "id\tname\tfilename_stem\timages_missing\timages_total\texample"
-list_has "7\tLibro 7\tlibro-7\t1\t1\t$DTK_TEST_STATE/projects/rionegro/libro-7/images/main/libro-7-img_0001.jpg"
-if grep -qx "# accepted: no" "$DTK_TEST_STATE/$STEMS_FILE_REL"; then ok "the list file says not accepted"; else fail "the list file does not say not accepted"; fi
-if grep -qx "# dump: $(dump_name)" "$DTK_TEST_STATE/$STEMS_FILE_REL"; then ok "the list file names the dump"; else fail "the list file does not name the dump"; fi
-if grep -qx "# dump-check: per image" "$DTK_TEST_STATE/$STEMS_FILE_REL"; then ok "the list file says per image"; else fail "the list file does not say per image"; fi
+list_has "7\tLibro 7\tlibro-7\t1\t1\t$CAPTUA_TEST_STATE/projects/rionegro/libro-7/images/main/libro-7-img_0001.jpg"
+if grep -qx "# accepted: no" "$CAPTUA_TEST_STATE/$STEMS_FILE_REL"; then ok "the list file says not accepted"; else fail "the list file does not say not accepted"; fi
+if grep -qx "# dump: $(dump_name)" "$CAPTUA_TEST_STATE/$STEMS_FILE_REL"; then ok "the list file names the dump"; else fail "the list file does not name the dump"; fi
+if grep -qx "# dump-check: per image" "$CAPTUA_TEST_STATE/$STEMS_FILE_REL"; then ok "the list file says per image"; else fail "the list file does not say per image"; fi
 
 CASE="backup from before the layout move, same stem: accepted"
 FAKE_STEMMED="$STEMMED_7" run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes --accept-lost-stems "$(dump_name)"
 eq "$RC" 0 "exit status"
 has "--accept-lost-stems: rolling back anyway"
 db_is restored
-if grep -qx "# accepted: yes (--accept-lost-stems)" "$DTK_TEST_STATE/$STEMS_FILE_REL"; then ok "the list file says accepted"; else fail "the list file does not say accepted"; fi
+if grep -qx "# accepted: yes (--accept-lost-stems)" "$CAPTUA_TEST_STATE/$STEMS_FILE_REL"; then ok "the list file says accepted"; else fail "the list file does not say accepted"; fi
 active
 
 FAKE_DUMP_COLLECTIONS="$DUMP_7" FAKE_DUMP_RECORDS="$RECORDS_7" \
@@ -1657,13 +1662,13 @@ FAKE_DUMP_RECORD_IMAGES="700\t70\tlibro-7-img_0001.jpg\t$OLD_PATH\tjpg\tt\t\\N\t
 CASE="accepted, killed after the DROP: the rollback"
 FAKE_STEMMED="$STEMMED_7" FAKE_KILL_ON_DROP=1 run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes --accept-lost-stems "$(dump_name)"
 marker_has "kind: restore-failed"
-marker_has "lost-stems-accepted: $DTK_TEST_STATE/$STEMS_FILE_REL"
+marker_has "lost-stems-accepted: $CAPTUA_TEST_STATE/$STEMS_FILE_REL"
 
 # Every image the backup records is where it says: nothing at risk.
 FAKE_DUMP_COLLECTIONS="$DUMP_7" FAKE_DUMP_RECORDS="$RECORDS_7" \
 FAKE_DUMP_RECORD_IMAGES="700\t70\tlibro-7-img_0001.jpg\t$NEW_PATH\tjpg\tt\t\\N\t\\N" \
     stem_case "backup whose paths all exist"
-: > "$DTK_TEST_STATE/projects/libro-7/captures/libro-7-img_0001.jpg"
+: > "$CAPTUA_TEST_STATE/projects/libro-7/captures/libro-7-img_0001.jpg"
 CASE="backup whose paths all exist: the rollback"
 FAKE_STEMMED="$STEMMED_7" run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "$(dump_name)"
 eq "$RC" 0 "exit status"
@@ -1676,16 +1681,16 @@ FAKE_DUMP_COLLECTIONS="$DUMP_7\n8\tLibro 8\t\\N\tlibro-8\t2026-10-01 00:00:00" \
 FAKE_DUMP_RECORDS="$RECORDS_7\n80\tFolio 1\t8\tsingle\n81\tFolio 2\t8\tsingle\n90\tLoose\t\\N\tsingle" \
 FAKE_DUMP_RECORD_IMAGES="700\t70\ta.jpg\t$NEW_PATH\tjpg\tt\t\\N\t\\N\n701\t70\tb.jpg\t@STATE@/projects/libro-7/captures/freed.jpg\tjpg\tt\t2026-10-02 00:00:00\t12345\n800\t80\tc.jpg\t@STATE@/projects/libro-8/captures/c.jpg\tjpg\tt\t\\N\t\\N\n801\t81\td.jpg\t@STATE@/projects/old/libro-8/d.jpg\tjpg\tt\t\\N\t\\N\n802\t81\te.jpg\t@STATE@/projects/old/libro-8/e.jpg\tjpg\tf\t\\N\t\\N\n900\t90\tf.jpg\t@STATE@/projects/loose/f.jpg\tjpg\tt\t\\N\t\\N" \
     stem_case "mixed volumes"
-: > "$DTK_TEST_STATE/projects/libro-7/captures/libro-7-img_0001.jpg"
-mkdir -p "$DTK_TEST_STATE/projects/libro-8/captures"; : > "$DTK_TEST_STATE/projects/libro-8/captures/c.jpg"
+: > "$CAPTUA_TEST_STATE/projects/libro-7/captures/libro-7-img_0001.jpg"
+mkdir -p "$CAPTUA_TEST_STATE/projects/libro-8/captures"; : > "$CAPTUA_TEST_STATE/projects/libro-8/captures/c.jpg"
 CASE="mixed volumes: the rollback"
 FAKE_STEMMED="$STEMMED_7\n8\tLibro 8\tlibro-8" run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "$(dump_name)"
 eq "$RC" 1 "exit status"
-has "id 8  \"Libro 8\"  stem libro-8: 2 of 3 images not on disk, e.g. $DTK_TEST_STATE/projects/old/libro-8/d.jpg"
-has "no volume: 1 of 1 images not on disk, e.g. $DTK_TEST_STATE/projects/loose/f.jpg"
+has "id 8  \"Libro 8\"  stem libro-8: 2 of 3 images not on disk, e.g. $CAPTUA_TEST_STATE/projects/old/libro-8/d.jpg"
+has "no volume: 1 of 1 images not on disk, e.g. $CAPTUA_TEST_STATE/projects/loose/f.jpg"
 hasnt "id 7  \"Libro 7\""
-list_has "8\tLibro 8\tlibro-8\t2\t3\t$DTK_TEST_STATE/projects/old/libro-8/d.jpg"
-list_has "-\t(no volume)\t-\t1\t1\t$DTK_TEST_STATE/projects/loose/f.jpg"
+list_has "8\tLibro 8\tlibro-8\t2\t3\t$CAPTUA_TEST_STATE/projects/old/libro-8/d.jpg"
+list_has "-\t(no volume)\t-\t1\t1\t$CAPTUA_TEST_STATE/projects/loose/f.jpg"
 stems_untouched
 
 # A dump from an older schema, without master_freed_at: its paths are still
@@ -1704,12 +1709,12 @@ stem_case "volume the backup does not have"
 CASE="volume the backup does not have: the rollback"
 FAKE_STEMMED="$STEMMED_7" run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "$(dump_name)"
 eq "$RC" 1 "exit status"
-has "id 7  \"Libro 7\"  stem libro-7: not in the backup; its files are in $DTK_TEST_STATE/projects/libro-7"
-list_has "7\tLibro 7\tlibro-7\tnot-in-backup\t-\t$DTK_TEST_STATE/projects/libro-7"
+has "id 7  \"Libro 7\"  stem libro-7: not in the backup; its files are in $CAPTUA_TEST_STATE/projects/libro-7"
+list_has "7\tLibro 7\tlibro-7\tnot-in-backup\t-\t$CAPTUA_TEST_STATE/projects/libro-7"
 stems_untouched
 
 stem_case "volume the backup does not have, directory absent"
-rm -rf "$DTK_TEST_STATE/projects/libro-7"
+rm -rf "$CAPTUA_TEST_STATE/projects/libro-7"
 CASE="volume the backup does not have, directory absent: the rollback"
 FAKE_STEMMED="$STEMMED_7" run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "$(dump_name)"
 eq "$RC" 0 "exit status"
@@ -1717,9 +1722,9 @@ hasnt "may cut volumes off"
 db_is restored
 
 stem_case "volume the backup does not have, under the storage override"
-rm -rf "$DTK_TEST_STATE/projects/libro-7"
+rm -rf "$CAPTUA_TEST_STATE/projects/libro-7"
 mkdir -p "$CASE_DIR/drive/libro-7"
-printf '{\n  "projects_root": "%s"\n}\n' "$CASE_DIR/drive" > "$DTK_TEST_STATE/storage-override.json"
+printf '{\n  "projects_root": "%s"\n}\n' "$CASE_DIR/drive" > "$CAPTUA_TEST_STATE/storage-override.json"
 CASE="volume the backup does not have, under the storage override: the rollback"
 FAKE_STEMMED="$STEMMED_7" run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "$(dump_name)"
 eq "$RC" 1 "exit status"
@@ -1732,11 +1737,11 @@ stems_untouched
 # uses, and is placed there to show it is not the one found.
 for rel in projects-root data-dir override; do
     stem_case "volume the backup does not have, relative $rel"
-    rm -rf "$DTK_TEST_STATE/projects/libro-7"
+    rm -rf "$CAPTUA_TEST_STATE/projects/libro-7"
     case "$rel" in
         projects-root) printf 'PROJECTS_ROOT=rel/projects\n' > "$PROJECT_ROOT/.env"; found="$PROJECT_ROOT/backend/rel/projects/libro-7" ;;
-        data-dir)      printf 'DTK_DATA_DIR=rel/data\n' > "$PROJECT_ROOT/.env"; found="$PROJECT_ROOT/backend/rel/data/projects/libro-7" ;;
-        override)      printf '{\n  "projects_root": "rel/drive"\n}\n' > "$DTK_TEST_STATE/storage-override.json"; found="$PROJECT_ROOT/backend/rel/drive/libro-7" ;;
+        data-dir)      printf 'CAPTUA_DATA_DIR=rel/data\n' > "$PROJECT_ROOT/.env"; found="$PROJECT_ROOT/backend/rel/data/projects/libro-7" ;;
+        override)      printf '{\n  "projects_root": "rel/drive"\n}\n' > "$CAPTUA_TEST_STATE/storage-override.json"; found="$PROJECT_ROOT/backend/rel/drive/libro-7" ;;
     esac
     mkdir -p "$found"
     # The script names it from its own normalised project root.
@@ -1759,16 +1764,16 @@ CASE="dump without readable images: the rollback"
 FAKE_STEMMED="$STEMMED_7" run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "$(dump_name)"
 eq "$RC" 1 "exit status"
 has "some of them may be safe"
-has "id 7  \"Libro 7\"  stem libro-7: its files are in $DTK_TEST_STATE/projects/libro-7"
-if grep -qx "# dump-check: not possible; every volume with a stem directory is listed" "$DTK_TEST_STATE/$STEMS_FILE_REL"; then ok "the list file says the dump could not be checked"; else fail "the list file does not say so"; fi
-list_has "7\tLibro 7\tlibro-7\tunknown\t-\t$DTK_TEST_STATE/projects/libro-7"
+has "id 7  \"Libro 7\"  stem libro-7: its files are in $CAPTUA_TEST_STATE/projects/libro-7"
+if grep -qx "# dump-check: not possible; every volume with a stem directory is listed" "$CAPTUA_TEST_STATE/$STEMS_FILE_REL"; then ok "the list file says the dump could not be checked"; else fail "the list file does not say so"; fi
+list_has "7\tLibro 7\tlibro-7\tunknown\t-\t$CAPTUA_TEST_STATE/projects/libro-7"
 stems_untouched
 
 # A current database from before the stem migration, no filename_stem.
 FAKE_DUMP_COLLECTIONS="$DUMP_7" FAKE_DUMP_RECORDS="$RECORDS_7" \
 FAKE_DUMP_RECORD_IMAGES="700\t70\tlibro-7-img_0001.jpg\t$NEW_PATH\tjpg\tt\t\\N\t\\N" \
     stem_case "current database without filename_stem, paths present"
-: > "$DTK_TEST_STATE/projects/libro-7/captures/libro-7-img_0001.jpg"
+: > "$CAPTUA_TEST_STATE/projects/libro-7/captures/libro-7-img_0001.jpg"
 CASE="current database without filename_stem, paths present: the rollback"
 FAKE_NO_STEM_COLUMN=1 run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "$(dump_name)"
 eq "$RC" 0 "exit status"
@@ -1823,7 +1828,7 @@ CASE="database removed by an interrupted restore: the rollback killed at its DRO
 FAKE_KILL_ON_DROP=1 run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "$(dump_name)"
 marker_has "kind: restore-failed"
 CASE="database removed by an interrupted restore: the retry"
-FAKE_STEMMED="$STEMMED_7" FAKE_DB_ABSENT=1 run_again "$DTK_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+FAKE_STEMMED="$STEMMED_7" FAKE_DB_ABSENT=1 run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 0 "exit status"
 has "does not exist: an interrupted restore removed it."
 has "It holds no volume, so none can lose its files."
@@ -1840,7 +1845,7 @@ active
 run_tty() {
     local answer="$1"; shift
     : > "$CASE_DIR/log"
-    OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" DTK_UPDATE_HEALTH_TIMEOUT=0 python3 -I -c '
+    OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" CAPTUA_UPDATE_HEALTH_TIMEOUT=0 python3 -I -c '
 import os, pty, sys, select, time
 answer = sys.argv[1]; argv = sys.argv[2:]
 pid, fd = pty.fork()
@@ -1898,21 +1903,21 @@ active
 run_case "two runs at once" --yes   # builds the case; reset to A below
 rm -rf "$CASE_DIR"; mkdir -p "$CASE_DIR/sys" "$CASE_DIR/docker"
 cp -R "$TEMPLATE" "$PROJECT_ROOT"
-mkdir -p "$DTK_TEST_STATE/backups"; echo "$SHA_A" > "$DTK_TEST_STATE/backups/last-deployed-SHA"
+mkdir -p "$CAPTUA_TEST_STATE/backups"; echo "$SHA_A" > "$CAPTUA_TEST_STATE/backups/last-deployed-SHA"
 touch "$CASE_DIR/sys/active" "$CASE_DIR/docker/db_running" "$CASE_DIR/docker/known_$OLD_IMG"
-echo "$OLD_IMG" > "$CASE_DIR/docker/tag_dtk-frontend_latest"; echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
+echo "$OLD_IMG" > "$CASE_DIR/docker/tag_captua-frontend_latest"; echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
 echo A > "$CASE_DIR/sys/started"; echo schema-A > "$CASE_DIR/db_state"
-( PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" DTK_UPDATE_HEALTH_TIMEOUT=0 FAKE_SLOW_INSTALL=1 \
+( PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" CAPTUA_UPDATE_HEALTH_TIMEOUT=0 FAKE_SLOW_INSTALL=1 \
     bash "$PROJECT_ROOT/scripts/update.sh" --yes > "$CASE_DIR/out1" 2>&1 </dev/null; echo $? > "$CASE_DIR/rc1" ) &
 FIRST=$!
-for i in $(seq 1 50); do [ -s "$DTK_TEST_STATE/dtk-update.lock" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
+for i in $(seq 1 50); do [ -s "$CAPTUA_TEST_STATE/captua-update.lock" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
 CASE="two runs at once: the second update.sh"
 run_again "$PROJECT_ROOT/scripts/update.sh" --yes
 eq "$RC" 1 "exit status"
 has "Another update or rollback is running (pid"
 unlogged "pixi run db-upgrade"
 CASE="two runs at once: a rollback meanwhile"
-run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "$DTK_TEST_STATE/backups/none.sql.gz"
+run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --yes "$CAPTUA_TEST_STATE/backups/none.sql.gz"
 eq "$RC" 1 "exit status"
 has "Another update or rollback is running"
 wait "$FIRST"
@@ -1936,7 +1941,7 @@ no_marker
 # The database and last-deployed-SHA still name A and A is what runs; only the
 # checkout is B. No record: a retry is the repair, since its restore target A
 # matches the database, and its step 0b sets the modification aside.
-FAKE_DIRTY_ON_PIXI_INSTALL=1 DTK_UPDATE_FAIL_AT=pixi run_case "code not restored before the stop" --yes
+FAKE_DIRTY_ON_PIXI_INSTALL=1 CAPTUA_UPDATE_FAIL_AT=pixi run_case "code not restored before the stop" --yes
 eq "$RC" 1 "exit status"
 head_is "$SHA_B" "B (left in the checkout)"
 db_is schema-A
@@ -1944,17 +1949,17 @@ active
 unlogged "systemctl stop"
 has "The checkout is NOT on the version that is running"
 no_marker
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA still names A, which is running"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA still names A, which is running"
 CASE="code not restored before the stop: a retry"
 run_again "$PROJECT_ROOT/scripts/update.sh" --yes
 eq "$RC" 0 "exit status"
 has "locally modified files"
 head_is "$SHA_B" B
 db_is migrated
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_B" "last-deployed-SHA names B"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_B" "last-deployed-SHA names B"
 
 # ── After the stop, before any migration, the code cannot be moved back ─────
-FAKE_DIRTY_ON_STOP=1 DTK_UPDATE_FAIL_AT=stopped run_case "code not restored after the stop" --yes
+FAKE_DIRTY_ON_STOP=1 CAPTUA_UPDATE_FAIL_AT=stopped run_case "code not restored after the stop" --yes
 eq "$RC" 1 "exit status"
 head_is "$SHA_B" "B (left in the checkout)"
 db_is schema-A
@@ -1966,7 +1971,7 @@ run_again "$PROJECT_ROOT/scripts/update.sh" --yes
 eq "$RC" 0 "exit status"
 head_is "$SHA_B" B
 active
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_B" "last-deployed-SHA names B"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_B" "last-deployed-SHA names B"
 
 # ── After a migration, the frontend image cannot be put back ────────────────
 FAKE_MIGRATE_FAIL=1 FAKE_RETAG_FAIL=1 run_case "frontend not put back after the stop" --yes
@@ -1974,9 +1979,9 @@ eq "$RC" 1 "exit status"
 head_is "$SHA_A" A
 db_is restored
 active
-if [ -e "$DTK_TEST_STATE/backups/last-deployed-frontend" ]; then fail "last-deployed-frontend still names A's image"; else ok "last-deployed-frontend removed"; fi
+if [ -e "$CAPTUA_TEST_STATE/backups/last-deployed-frontend" ]; then fail "last-deployed-frontend still names A's image"; else ok "last-deployed-frontend removed"; fi
 has "frontend record:"
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA names A"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA names A"
 no_marker
 
 # ── Restore fails: the database restore fails ───────────────────────────────
@@ -2002,20 +2007,20 @@ has "pixi environment: reinstall for the restored lock FAILED"
 CASE_DIR="$WORK/cases/no-pull"
 mkdir -p "$CASE_DIR/sys" "$CASE_DIR/docker"
 export CASE_DIR
-PROJECT_ROOT="$CASE_DIR/dtk"; export PROJECT_ROOT
+PROJECT_ROOT="$CASE_DIR/captua"; export PROJECT_ROOT
 cp -R "$TEMPLATE" "$PROJECT_ROOT"
 g -C "$PROJECT_ROOT" fetch origin
 g -C "$PROJECT_ROOT" merge --ff-only origin/dev
-export DTK_TEST_STATE="$CASE_DIR/state"
-mkdir -p "$DTK_TEST_STATE/backups"
-echo "$SHA_A" > "$DTK_TEST_STATE/backups/last-deployed-SHA"
+export CAPTUA_TEST_STATE="$CASE_DIR/state"
+mkdir -p "$CAPTUA_TEST_STATE/backups"
+echo "$SHA_A" > "$CAPTUA_TEST_STATE/backups/last-deployed-SHA"
 touch "$CASE_DIR/sys/active" "$CASE_DIR/docker/db_running" "$CASE_DIR/docker/known_$OLD_IMG"
-echo "$OLD_IMG" > "$CASE_DIR/docker/tag_dtk-frontend_latest"
+echo "$OLD_IMG" > "$CASE_DIR/docker/tag_captua-frontend_latest"
 echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
 echo "A" > "$CASE_DIR/sys/started"
 echo "schema-A" > "$CASE_DIR/db_state"
 CASE="no-pull, fail after stop"
-OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" DTK_UPDATE_HEALTH_TIMEOUT=0 DTK_UPDATE_FAIL_AT=stopped \
+OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" CAPTUA_UPDATE_HEALTH_TIMEOUT=0 CAPTUA_UPDATE_FAIL_AT=stopped \
     bash "$PROJECT_ROOT/scripts/update.sh" --no-pull --yes 2>&1 </dev/null)"
 RC=$?
 echo "$OUT" > "$CASE_DIR/out"
@@ -2032,19 +2037,19 @@ if grep -q "fetch" "$CASE_DIR/log" 2>/dev/null; then fail "--no-pull fetched"; e
 
 # ── The rename (6b): in the stopped window, and kept by a restore ──────────
 FAKE_DOTENV="$(printf 'HOST_IP=digitool.local\nAPP_ENV=production')" \
-    DTK_UPDATE_FAIL_AT=dumped run_case "fails after the rename" --yes
+    CAPTUA_UPDATE_FAIL_AT=dumped run_case "fails after the rename" --yes
 eq "$RC" 1 "exit status"
 head_is "$SHA_A" A
 db_is schema-A
 started "A A "
 active
-before "provision-hostname --prepare --advisory" "systemctl stop dtk"
-before "systemctl stop dtk" "provision-hostname --switch --advisory"
-before "provision-hostname --switch --advisory" "systemctl start dtk"
+before "provision-hostname --prepare --advisory" "systemctl stop captua"
+before "systemctl stop captua" "provision-hostname --switch --advisory"
+before "provision-hostname --switch --advisory" "systemctl start captua"
 unlogged "--offline"
 eq "$(grep '^HOST_IP=' "$PROJECT_ROOT/.env" 2>/dev/null)" "HOST_IP=captua.local" "the restore leaves .env as the rename wrote it"
 eq "$(grep -c . "$PROJECT_ROOT/.env" 2>/dev/null)" 2 "and keeps its other line"
-eq "$(sed -n 's/^state=//p' "$DTK_TEST_STATE/etc-dtk/hostname-switch" 2>/dev/null)" done "the restore leaves the record of the rename"
+eq "$(sed -n 's/^state=//p' "$CAPTUA_TEST_STATE/etc-captua/hostname-switch" 2>/dev/null)" done "the restore leaves the record of the rename"
 has "back online on the previous version"
 
 FAKE_SWITCH_FAIL=1 run_case "rename fails" --yes
@@ -2097,8 +2102,8 @@ head_is "$SHA_STEP" "the step commit"
 started "A B "
 active
 has "Update complete!"
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_STEP" "last-deployed-SHA names the step commit"
-eq "$(cat "$DTK_TEST_STATE/backups/pre-update-SHA")" "$SHA_A" "pre-update-SHA names A"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_STEP" "last-deployed-SHA names the step commit"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/pre-update-SHA")" "$SHA_A" "pre-update-SHA names A"
 CASE="hand-over: what the new update.sh receives"
 eq "$(step_field restore)" "$SHA_A" "the restore target is A"
 eq "$(step_field yes)" 1 "--yes reached it"
@@ -2107,10 +2112,10 @@ eq "$(step_field lockpid)" "$(step_field pid)" "the lock file names the process 
 eq "$(count_logged "git fetch origin")" 1 "one fetch"
 eq "$(count_logged "git merge --ff-only origin/step")" 1 "one fast-forward"
 eq "$(printf '%s\n' "$OUT" | grep -c 'Recorded what is running')" 1 "what is running is recorded once"
-eq "$(ls "$CASE_DIR/docker" | grep -c '^tag_dtk-frontend_pre-update-')" 1 "one pre-update tag of the old image"
+eq "$(ls "$CASE_DIR/docker" | grep -c '^tag_captua-frontend_pre-update-')" 1 "one pre-update tag of the old image"
 no_marker
 
-FAKE_UPSTREAM=step DTK_UPDATE_FAIL_AT=build run_case "hand-over: the new update.sh fails before the stop" --yes
+FAKE_UPSTREAM=step CAPTUA_UPDATE_FAIL_AT=build run_case "hand-over: the new update.sh fails before the stop" --yes
 eq "$RC" 1 "exit status"
 has "Handing over to the new version's update.sh"
 head_is "$SHA_A" A
@@ -2134,7 +2139,7 @@ db_is restored
 started "A A "
 active
 no_marker
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA still names A"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA still names A"
 
 FAKE_UPSTREAM=nosupport run_case "hand-over: the new update.sh does not take one" --yes
 eq "$RC" 0 "exit status"
@@ -2144,7 +2149,7 @@ head_is "$SHA_NOSUP" "the commit without hand-over support"
 started "A B "
 has "Update complete!"
 eq "$(count_logged "git fetch origin")" 1 "one fetch"
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_NOSUP" "last-deployed-SHA names it"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_NOSUP" "last-deployed-SHA names it"
 
 FAKE_UNIT_AT="$SHA_A2" FAKE_UPSTREAM=v2 run_case "hand-over: an unknown marker version" --yes
 eq "$RC" 1 "exit status"
@@ -2175,15 +2180,15 @@ active
 # are bound to B.
 run_case "redeploy" --yes
 eq "$RC" 0 "exit status"
-eq "$(cat "$DTK_TEST_STATE/backups/pre-update-SHA")" "$SHA_A" "the first run records A"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/pre-update-SHA")" "$SHA_A" "the first run records A"
 CASE="redeploy: the second run"
 perl -e 'select(undef,undef,undef,1.1)'
 run_again "$PROJECT_ROOT/scripts/update.sh" --yes
 eq "$RC" 0 "exit status"
 has "Update complete!"
 has "Rollback target recorded: $SHA_B"
-eq "$(cat "$DTK_TEST_STATE/backups/pre-update-SHA")" "$SHA_B" "pre-update-SHA names B"
-case "$(sed -n 's/^dump: //p' "$DTK_TEST_STATE/backups/pre-update-ref")" in
+eq "$(cat "$CAPTUA_TEST_STATE/backups/pre-update-SHA")" "$SHA_B" "pre-update-SHA names B"
+case "$(sed -n 's/^dump: //p' "$CAPTUA_TEST_STATE/backups/pre-update-ref")" in
     *".for-$SHA_B.sql.gz") ok "pre-update-ref names this run's dump, bound to B" ;;
     *) fail "pre-update-ref does not name this run's dump" ;;
 esac
@@ -2197,10 +2202,10 @@ rm -rf "$CASE_DIR"; mkdir -p "$CASE_DIR/sys" "$CASE_DIR/docker"
 cp -R "$TEMPLATE" "$PROJECT_ROOT"
 g -C "$PROJECT_ROOT" branch --set-upstream-to=origin/step
 g -C "$PROJECT_ROOT" merge --ff-only origin/step
-mkdir -p "$DTK_TEST_STATE/backups"; echo "$SHA_A" > "$DTK_TEST_STATE/backups/last-deployed-SHA"
-printf 'sha: %s\nimage: %s\n' "$SHA_A" "$OLD_IMG" > "$DTK_TEST_STATE/backups/last-deployed-frontend"
+mkdir -p "$CAPTUA_TEST_STATE/backups"; echo "$SHA_A" > "$CAPTUA_TEST_STATE/backups/last-deployed-SHA"
+printf 'sha: %s\nimage: %s\n' "$SHA_A" "$OLD_IMG" > "$CAPTUA_TEST_STATE/backups/last-deployed-frontend"
 touch "$CASE_DIR/sys/active" "$CASE_DIR/docker/db_running" "$CASE_DIR/docker/known_$OLD_IMG"
-echo "$OLD_IMG" > "$CASE_DIR/docker/tag_dtk-frontend_latest"; echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
+echo "$OLD_IMG" > "$CASE_DIR/docker/tag_captua-frontend_latest"; echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
 echo A > "$CASE_DIR/sys/started"; echo lock-A > "$CASE_DIR/pixi_env"; echo schema-A > "$CASE_DIR/db_state"
 CASE="after a hand-over cut off: the next run"
 run_again "$PROJECT_ROOT/scripts/update.sh" --yes
@@ -2211,12 +2216,12 @@ logged "new step ran"
 eq "$(step_field restore)" "$SHA_A" "the restore target is A"
 head_is "$SHA_STEP" "the step commit"
 started "A B "
-eq "$(cat "$DTK_TEST_STATE/backups/pre-update-SHA")" "$SHA_A" "pre-update-SHA names A"
-eq "$(cat "$DTK_TEST_STATE/backups/last-deployed-SHA")" "$SHA_STEP" "last-deployed-SHA names the step commit"
-eq "$(ls "$DTK_TEST_STATE/backups" | grep -c "\.for-$SHA_A\.sql\.gz\$")" 1 "the dump is bound to A"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/pre-update-SHA")" "$SHA_A" "pre-update-SHA names A"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_STEP" "last-deployed-SHA names the step commit"
+eq "$(ls "$CAPTUA_TEST_STATE/backups" | grep -c "\.for-$SHA_A\.sql\.gz\$")" 1 "the dump is bound to A"
 
 # ── The test-only switch refuses an unknown point ───────────────────────────
-DTK_UPDATE_FAIL_AT=nowhere run_case "unknown failure point" --yes
+CAPTUA_UPDATE_FAIL_AT=nowhere run_case "unknown failure point" --yes
 eq "$RC" 2 "exit status"
 head_is "$SHA_A" A
 has "is not a failure point"

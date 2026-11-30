@@ -305,7 +305,7 @@ describe('Configuración card', () => {
 			body({
 				last_verified_at: ago(48 * HOUR),
 				object: 'catalogue-2026-10-20.sql.gz',
-				detail: 'verified at remote:dtk: 1024 bytes gzipped'
+				detail: 'verified at remote:captua: 1024 bytes gzipped'
 			})
 		);
 		const screen = render(Card);

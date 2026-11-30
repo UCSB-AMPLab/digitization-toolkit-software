@@ -132,7 +132,6 @@ describe('Settings > Language', () => {
 		expect(setLanguage).not.toHaveBeenCalled();
 		expect(document.cookie).toContain('captua_locale=es');
 		document.cookie = 'captua_locale=; path=/; max-age=0';
-		document.cookie = 'dtk_locale=; path=/; max-age=0';
 	});
 
 	it('a language answer that arrives after the section is gone is not applied', async () => {

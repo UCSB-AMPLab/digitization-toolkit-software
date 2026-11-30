@@ -1,6 +1,6 @@
 #!/bin/bash
 # Tests for the permissions of the pre-update backups that scripts/update.sh
-# writes under /var/lib/dtk/backups, and for one line of rollback-update.sh's
+# writes under /var/lib/captua/backups, and for one line of rollback-update.sh's
 # summary.
 #
 #   bash scripts/tests/update-backups.test.sh
@@ -82,7 +82,7 @@ load() {  # load <script> <function>...
 
 fresh() {  # fresh <case name>: a new BACKUP_DIR under WORK, not yet created
     CASE="$1"
-    BACKUP_DIR="$WORK/$(echo "$1" | tr -c 'a-z0-9' '-')/var/lib/dtk/backups"
+    BACKUP_DIR="$WORK/$(echo "$1" | tr -c 'a-z0-9' '-')/var/lib/captua/backups"
     mkdir -p "$(dirname "$BACKUP_DIR")"
 }
 
@@ -226,11 +226,11 @@ else
 fi
 
 CASE="setup.sh"
-if grep -E '^install -d .*-o root .*-m 0700 .*/var/lib/dtk/backups' "$SETUP" >/dev/null \
-        || grep -E '^install -d .*-m 0700 .*-o root .*/var/lib/dtk/backups' "$SETUP" >/dev/null; then
-    ok "creates /var/lib/dtk/backups as root, 0700"
+if grep -E '^install -d .*-o root .*-m 0700 .*/var/lib/captua/backups' "$SETUP" >/dev/null \
+        || grep -E '^install -d .*-m 0700 .*-o root .*/var/lib/captua/backups' "$SETUP" >/dev/null; then
+    ok "creates /var/lib/captua/backups as root, 0700"
 else
-    fail "setup.sh does not create /var/lib/dtk/backups as root 0700: $(grep -n 'var/lib/dtk/backups' "$SETUP" | head -n 1)"
+    fail "setup.sh does not create /var/lib/captua/backups as root 0700: $(grep -n 'var/lib/captua/backups' "$SETUP" | head -n 1)"
 fi
 
 # ── Rollback summary ────────────────────────────────────────────────────────

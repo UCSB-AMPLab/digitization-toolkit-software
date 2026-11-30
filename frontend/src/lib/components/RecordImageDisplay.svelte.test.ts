@@ -15,7 +15,7 @@ import { recordsApi, type Record as ApiRecord, type RecordImage } from '$lib/api
 import GalleryModal from '../../routes/(dashboard)/dashboard/projects/[projectId]/collections/[collectionId]/ImageViewerModal.svelte';
 import LiveModal from '../../routes/live-preview/ImageViewerModal.svelte';
 
-const FILE_URL = 'http://dtk.invalid/records/images/1/file';
+const FILE_URL = 'http://captua.invalid/records/images/1/file';
 // Two different undecodable URLs: an <img> whose src is set to the value it
 // already has does not fire a second error.
 const BROKEN = 'data:image/png;base64,AAAA';
@@ -103,7 +103,7 @@ describe.each(modals)('%s — RAW images (NEH-139)', (_name, renderModal) => {
 	beforeEach(() => {
 		fileSpy = vi
 			.spyOn(recordsApi, 'getImageFileUrl')
-			.mockImplementation((id: number) => `http://dtk.invalid/records/images/${id}/file`);
+			.mockImplementation((id: number) => `http://captua.invalid/records/images/${id}/file`);
 		previewSpy = vi.spyOn(recordsApi, 'getImagePreviewUrl').mockReturnValue(PREVIEW_URL);
 		thumbSpy = vi.spyOn(recordsApi, 'getImageThumbnailUrl').mockReturnValue(THUMB_URL);
 		fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 200 }));
@@ -321,7 +321,7 @@ describe.each(modals)('%s — images freed from the card (NEH-248)', (_name, ren
 	beforeEach(() => {
 		fileSpy = vi
 			.spyOn(recordsApi, 'getImageFileUrl')
-			.mockImplementation((id: number) => `http://dtk.invalid/records/images/${id}/file`);
+			.mockImplementation((id: number) => `http://captua.invalid/records/images/${id}/file`);
 		// The <img> cannot load the freed preview; fetch reads its 410.
 		previewSpy = vi.spyOn(recordsApi, 'getImagePreviewUrl').mockReturnValue(BROKEN);
 		thumbSpy = vi.spyOn(recordsApi, 'getImageThumbnailUrl').mockReturnValue(THUMB_URL);

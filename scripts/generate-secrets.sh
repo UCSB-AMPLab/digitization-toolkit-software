@@ -6,8 +6,8 @@
 # data directory — is cloned bit-for-bit onto every unit. So SECRET_KEY and
 # DATABASE_PASSWORD must be generated per unit, AFTER cloning, not at setup.
 #
-# This script runs as a systemd oneshot (dtk-secrets.service) before
-# dtk.service on every boot and decides, cheaply, whether this machine needs
+# This script runs as a systemd oneshot (captua-secrets.service) before
+# captua.service on every boot and decides, cheaply, whether this machine needs
 # fresh secrets. Provenance is tracked by recording the Pi's hardware serial
 # in a marker file — a cloned card carries the donor's marker, so the serial
 # mismatch is what detects "this is a copy" even though the golden master was
@@ -32,11 +32,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 ENV_FILE="$PROJECT_ROOT/.env"
-MARKER=/var/lib/dtk/secrets-provenance
+MARKER=/var/lib/captua/secrets-provenance
 COMPOSE="docker compose -f $PROJECT_ROOT/docker-compose.yml -f $PROJECT_ROOT/docker-compose.pi.yml"
-PG_DATA=/var/lib/dtk/db/postgres
+PG_DATA=/var/lib/captua/db/postgres
 
-log() { echo "dtk-secrets: $*"; }
+log() { echo "captua-secrets: $*"; }
 
 # ── Hardware identity ───────────────────────────────────────────────────────
 # /etc/machine-id is useless here: a full-disk clone copies it too. The SoC
@@ -62,7 +62,7 @@ if [ ! -f "$ENV_FILE" ]; then
 fi
 
 # Assert the mode on every boot (NEH-269). setup.sh creates .env with
-# `install -m 600 -o $DTK_USER`, but a hand-edit with a tool that recreates
+# `install -m 600 -o $CAPTUA_USER`, but a hand-edit with a tool that recreates
 # the file under the default umask loosens the mode, and every secret written
 # below would inherit it. Asserting it here also covers the run that decides
 # it has nothing to do, so a unit whose secrets are already its own does not
@@ -71,7 +71,7 @@ fi
 # Ownership comes FIRST, and the mode is only tightened when it is safe to.
 # Tightening alone is not: a `.env` that is root-owned and 644 — which a hand
 # `sudo cp` produces, the very scenario above — is readable by `pi` today, and
-# chmod 600 would make it root-only while dtk.service runs as User=pi. That
+# chmod 600 would make it root-only while captua.service runs as User=pi. That
 # turns a world-readable file into an appliance that cannot start. The service
 # user is taken to be the owner of the checkout, which is what setup.sh
 # provisioned `.env` as; where no non-root owner can be established the mode
@@ -91,7 +91,7 @@ if [ -z "$ENV_OWNER" ] || [ "$ENV_OWNER" = "root" ]; then
     ENV_FORCE_600=0
     log "WARNING: $ENV_FILE is owned by ${ENV_OWNER:-an unknown user} and no"
     log "         non-root owner could be established, so its mode is left as"
-    log "         ${ENV_MODE:-unknown}. 600 here would stop the dtk service reading it."
+    log "         ${ENV_MODE:-unknown}. 600 here would stop the captua service reading it."
     log "         Fix by hand:  chown pi:pi $ENV_FILE && chmod 600 $ENV_FILE"
 elif [ "$ENV_MODE" != "600" ]; then
     chmod 600 "$ENV_FILE"
@@ -208,7 +208,7 @@ if [ -f "$PG_DATA/PG_VERSION" ]; then
     # password through (NEH-214 class). If we started it, we stop it below.
     # A probe failure must NOT read as "db not running" — that would make the
     # cleanup below stop a database this script did not start. Failing the
-    # oneshot blocks dtk.service (Requires=), which is the designed loud
+    # oneshot blocks captua.service (Requires=), which is the designed loud
     # failure: if docker is broken the app cannot run anyway.
     if ! RUNNING_SERVICES="$($COMPOSE ps --services --status running 2>/dev/null)"; then
         log "ERROR: cannot determine container state (docker compose ps failed); leaving secrets untouched"

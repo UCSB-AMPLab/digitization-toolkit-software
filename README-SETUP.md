@@ -28,7 +28,7 @@ Ambas funcionan igual de bien para este proyecto — la diferencia es solo de co
 1. Elige el dispositivo: **Raspberry Pi 5**.
 2. Elige el sistema operativo: una de las dos opciones "Legacy, 64-bit" mencionadas arriba (busca en la lista completa, no en la entrada genérica de arriba).
 3. En **opciones avanzadas** (ícono de engranaje ⚙️):
-   - **Usuario:** `pi` (obligatorio — los scripts de servicio e instalación de kiosko tienen hardcodeado `User=pi` y `/home/pi/dtk`)
+   - **Usuario:** `pi` (obligatorio — los scripts de servicio e instalación de kiosko tienen hardcodeado `User=pi` y `/home/pi/captua`)
    - **Habilitar SSH** (si vas a hacer provisión headless)
 4. Flashea la microSD.
 
@@ -213,8 +213,8 @@ Hi <tu-usuario>! You've successfully authenticated, but GitHub does not provide 
 ## 6. Clonar el repositorio en `dev`
 
 ```bash
-git clone --recurse-submodules -b dev https://github.com/UCSB-AMPLab/digitization-toolkit-software.git ~/dtk
-cd ~/dtk
+git clone --recurse-submodules -b dev https://github.com/UCSB-AMPLab/captua.git ~/captua
+cd ~/captua
 ```
 
 Si por algún motivo el clonado de submódulos falla con `Permission denied (publickey)`, confirma que el paso 5 se completó correctamente y corre:
@@ -250,14 +250,14 @@ pixi run setup-camera-link
 **Contenedores** (Postgres + Nginx, overlay de producción para Pi):
 
 ```bash
-cd ~/dtk
+cd ~/captua
 docker compose -f docker-compose.yml -f docker-compose.pi.yml up -d --pull never
 ```
 
 **Backend nativo** (obligatorio para acceso a cámaras — depende de `libcamera`/`picamera2`, específicas de Raspberry Pi), en otra terminal o sesión SSH:
 
 ```bash
-cd ~/dtk/backend
+cd ~/captua/backend
 pixi run start
 ```
 
@@ -297,5 +297,5 @@ revisa la tabla de troubleshooting del paso 3 — casi siempre es un problema de
 ## Notas finales
 
 - **No ejecutes todavía** `./scripts/install-service.sh` ni `./scripts/install-kiosk-service.sh` — son para el arranque automático en modo kiosko de producción final, no para desarrollo/pruebas sobre `dev`.
-- El overlay `docker-compose.pi.yml` es requerido en Pi: bind-mountea Postgres en `/var/lib/dtk/db/postgres` (en vez del volumen nombrado `postgres_data` de la compose base) y agrega el reverse proxy de Nginx.
+- El overlay `docker-compose.pi.yml` es requerido en Pi: bind-mountea Postgres en `/var/lib/captua/db/postgres` (en vez del volumen nombrado `postgres_data` de la compose base) y agrega el reverse proxy de Nginx.
 - Si reflasheas la microSD en el futuro, la llave SSH se pierde junto con todo lo demás — deberás repetir el paso 5 (generar una nueva y agregarla a GitHub), o respaldar `~/.ssh` a otra máquina antes de reflashear si prefieres reutilizar la misma.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Unit tests for storage mount/umount/activate (NEH-69): they shell out through
-the single privileged helper /usr/local/bin/dtk-system-helper, never through
+the single privileged helper /usr/local/bin/captua-system-helper, never through
 raw sudo mount/umount/mkdir/chown.
 
 These assert the exact argv passed to subprocess.run, so a raw sudo call (or a

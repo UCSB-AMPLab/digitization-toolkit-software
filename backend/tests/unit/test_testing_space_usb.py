@@ -111,7 +111,7 @@ class Drives:
         self.calls.append(list(args))
         verb = args[0]
         if verb in self.fail:
-            return False, f"dtk-system-helper: {verb} failed"
+            return False, f"captua-system-helper: {verb} failed"
         # The drive's files are kept in a directory of its own while it is unmounted, and the
         # mountpoint directory exists only while it is mounted, as the helper creates and removes it.
         if verb == "mount":
@@ -556,13 +556,13 @@ def test_the_helper_is_called_through_sudo_with_its_verbs(monkeypatch):
     seen = []
 
     class Done:
-        returncode, stdout, stderr = 1, "", "dtk-system-helper: mount failed"
+        returncode, stdout, stderr = 1, "", "captua-system-helper: mount failed"
 
     monkeypatch.setattr(usb_copy.subprocess, "run", lambda cmd, **kw: seen.append((cmd, kw)) or Done())
-    assert usb_copy._run_helper(["mount", "/dev/sda1", "/var/lib/dtk/mounts/STICK"]) == (
-        False, "dtk-system-helper: mount failed")
+    assert usb_copy._run_helper(["mount", "/dev/sda1", "/var/lib/captua/mounts/STICK"]) == (
+        False, "captua-system-helper: mount failed")
     (cmd, kw), = seen
-    assert cmd == ["sudo", HELPER, "mount", "/dev/sda1", "/var/lib/dtk/mounts/STICK"]
+    assert cmd == ["sudo", HELPER, "mount", "/dev/sda1", "/var/lib/captua/mounts/STICK"]
     assert kw["stdin"] is usb_copy.subprocess.DEVNULL and kw["timeout"]
 
 
@@ -1394,8 +1394,8 @@ def test_with_no_copy_the_administrator_mounts_activates_and_unmounts_as_before(
     drive.mkdir()
     resp = _admin_storage(unit, "POST", "/system/storage/activate", {"path": str(drive)})
     assert resp.status_code == 200, resp.text
-    assert resp.json()["projects_path"] == str(drive / "dtk-projects")
-    assert storage_routes["override"] == [str(drive / "dtk-projects")]
+    assert resp.json()["projects_path"] == str(drive / "captua-projects")
+    assert storage_routes["override"] == [str(drive / "captua-projects")]
     resp = _admin_storage(unit, "DELETE", "/system/storage/mount", {"mountpoint": str(mountpoint)})
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"message": "Device unmounted successfully.", "override_cleared": False}

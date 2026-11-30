@@ -3,12 +3,12 @@
 
 From the moment an update stops the stack until nginx is back, nothing else
 listens on port 80, and a browser on the unit or on the network would get a
-connection error. dtk-system-helper's update-page-start runs this script, as
+connection error. captua-system-helper's update-page-start runs this script, as
 a transient systemd unit with a dynamic user, over a root-owned copy of the
-page in /run/dtk-update-page; update-page-stop ends it, and update.sh and
-rollback-update.sh call that before every start of dtk.
+page in /run/captua-update-page; update-page-stop ends it, and update.sh and
+rollback-update.sh call that before every start of captua.
 
-    python3 -I -B serve.py --root /run/dtk-update-page --port 80
+    python3 -I -B serve.py --root /run/captua-update-page --port 80
 
 Every path answers with index.html, so a browser left on any page of the
 interface reloads into it. The exceptions: a regular file that sits inside
@@ -99,7 +99,7 @@ class DeadlineReader:
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    server_version = "dtk-update-page"
+    server_version = "captua-update-page"
     sys_version = ""
     # HTTP/1.0: the connection closes after every response, so an idle client
     # cannot keep a slot between requests.
@@ -326,10 +326,10 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=80)
     args = parser.parse_args(argv)
     if not os.path.isfile(os.path.join(args.root, "index.html")):
-        sys.stderr.write("dtk-update-page: no index.html in %s\n" % args.root)
+        sys.stderr.write("captua-update-page: no index.html in %s\n" % args.root)
         return 2
     server = make_server(args.root, args.host, args.port)
-    sys.stderr.write("dtk-update-page: serving %s on port %d\n"
+    sys.stderr.write("captua-update-page: serving %s on port %d\n"
                      % (server.root, server.server_address[1]))
     try:
         server.serve_forever()

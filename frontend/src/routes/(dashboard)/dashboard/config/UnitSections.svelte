@@ -738,7 +738,7 @@
 				<div class="row-info">
 					<span class="row-label">{$m.config_tmp_files}</span>
 					<span class="row-desc">
-						{$m.config_tmp_files_desc_p1}<code class="inline-code">dtk_preview_c*.jpg</code
+						{$m.config_tmp_files_desc_p1}<code class="inline-code">captua_preview_c*.jpg</code
 						>{$m.config_tmp_files_desc_p2}<code class="inline-code">/tmp</code
 						>{$m.config_tmp_files_desc_p3}
 					</span>
