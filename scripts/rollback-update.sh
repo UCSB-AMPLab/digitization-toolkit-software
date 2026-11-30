@@ -45,12 +45,16 @@
 #      failure here is retryable from the same backup.
 #   4b. Puts back the frontend image recorded for the restored version, when
 #      update.sh's record names it unambiguously and it is still on the unit.
+#   4c. Installs the pixi environment for the restored backend/pixi.lock when
+#      it differs from the one the update installed (NEH-428), as the update
+#      installs it; this needs the network for packages missing from pixi's
+#      cache.
 #   5. Restarts the service and reports what happened, component by component:
-#      the database and the code are restored; the pixi environment is NOT
-#      rebuilt (that needs the registries), so the summary says whether it and
-#      the frontend image correspond to the restored version, using the
-#      pre-update-state-* record update.sh writes (NEH-218). A successful
-#      rollback also removes update.sh's unresolved-deployment record.
+#      the database and the code are restored, and the summary says whether
+#      the pixi environment and the frontend image correspond to the restored
+#      version, using the pre-update-state-* record update.sh writes (NEH-218).
+#      The frontend image is never rebuilt here. A successful rollback also
+#      removes update.sh's unresolved-deployment record.
 #
 # On a unit that its update to 0.3.3 moved to the captua names (the rename
 # record, /var/lib/captua-rename), a rollback to the version from before the
@@ -75,7 +79,7 @@
 #
 # WARNING: restoring a dump DISCARDS any data written since that dump was taken.
 #
-# Version: 0.3.3
+# Version: 0.4.0
 
 set -e
 
@@ -2463,6 +2467,26 @@ if [ -e "$UNRESOLVED_FILE" ] || [ -e "$UNRESOLVED_FLAG" ]; then
     exit 1
 fi
 
+# The environment the restored backend/pixi.lock describes (NEH-428). When
+# the lock differs from the one the update installed, it is installed as the
+# update installs it, before the start. Going back from the captua names,
+# the reverse environment row has installed it already.
+PIXI_INSTALL=""
+if [ "$RB" -ne 1 ] && [ -n "$STATE_RECORD" ]; then
+    REC_LOCK="$(state_field installing-pixi-lock-sha256 "$STATE_RECORD")"
+    NOW_LOCK="$(file_digest "$PROJECT_ROOT/backend/pixi.lock" || true)"
+    if [ -n "$REC_LOCK" ] && [ -n "$NOW_LOCK" ] && [ "$REC_LOCK" != "$NOW_LOCK" ]; then
+        echo "→ Installing the pixi environment for the restored backend/pixi.lock..."
+        if install_backend_env; then
+            PIXI_INSTALL=done
+        else
+            PIXI_INSTALL=failed
+            echo "  ✗ pixi install failed. It needs the network when packages are missing"
+            echo "    from pixi's cache."
+        fi
+    fi
+fi
+
 if [ "$RB" -eq 1 ]; then
     rb_rows service
 fi
@@ -2489,11 +2513,9 @@ fi
 # ---------------------------------------------------------------------------
 # What does NOT correspond to the restored version?
 #    Steps 3-4 restore the git checkout and the database; 4b retags the
-#    frontend image when the record allows. The pixi environment was rebuilt
-#    by update.sh for the NEW code and is not rebuilt here (that needs the
-#    registries, and rollback is when a remote unit may be offline). Read what
-#    update.sh recorded and say, per component, whether it still matches — or
-#    that we cannot tell.
+#    frontend image when the record allows, and 4c installs the environment
+#    for a restored lock that differs. Read what update.sh recorded and say,
+#    per component, whether it matches, or that we cannot tell.
 # ---------------------------------------------------------------------------
 # Pixi environment. The lock digest says what the update installed against,
 # not what is installed now: start.sh runs "pixi run start", which can
@@ -2509,6 +2531,12 @@ if [ -n "$STATE_RECORD" ]; then
     elif [ "$REC_LOCK" = "$NOW_LOCK" ]; then
         PIXI_STATUS="corresponds"
         PIXI_DETAIL="backend/pixi.lock is identical in both versions"
+    elif [ "$PIXI_INSTALL" = done ]; then
+        PIXI_STATUS="corresponds"
+        PIXI_DETAIL="installed again for the restored backend/pixi.lock"
+    elif [ "$PIXI_INSTALL" = failed ]; then
+        PIXI_STATUS="differs"
+        PIXI_DETAIL="the install for the restored backend/pixi.lock failed; it needs the network when packages are missing from pixi's cache"
     else
         PIXI_STATUS="lockdiffers"
         PIXI_DETAIL="backend/pixi.lock differs from the one the update installed. The environment may still be the newer one, or may already have been reinstalled for the restored lock when the service started; this script does not check which"
@@ -2525,7 +2553,8 @@ if [ -n "$STATE_RECORD" ]; then
     REC_IMG="$(state_field previously-deployed-frontend-image "$STATE_RECORD")"
     NOW_IMG="$(frontend_image_id || true)"
     if [ -z "$REC_IMG" ]; then
-        IMG_DETAIL="no record of which image was serving when $TARGET_SHA was deployed"
+        IMG_STATUS="norecord"
+        IMG_DETAIL="no record of which image was serving when $TARGET_SHA was deployed; the image was left as it is"
     elif [ -z "$NOW_IMG" ]; then
         IMG_DETAIL="the running frontend container's image could not be read"
     elif [ "$REC_IMG" = "$NOW_IMG" ]; then
@@ -2547,6 +2576,7 @@ report_component() {
         lockdiffers)
             printf '  %-10s NOT CONFIRMED: %s.\n' "$1" "$3"
             echo "      To make sure: $4" ;;
+        norecord) printf '  %-10s %s.\n' "$1" "$3" ;;
         *)
             printf '  %-10s UNKNOWN: %s.\n' "$1" "$3"
             echo "      Cannot confirm it matches the restored version. If in doubt: $4" ;;

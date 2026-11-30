@@ -34,7 +34,7 @@
 # Each case states the failure it injects, through the fakes or through
 # update.sh's test-only CAPTUA_UPDATE_FAIL_AT.
 #
-# Version: 0.3.3
+# Version: 0.4.0
 
 set -u
 
@@ -794,6 +794,46 @@ head_is "$SHA_A" A
 has "THE FRONTEND IMAGE WAS NOT PUT BACK: Compose did not give the frontend image's name"
 tag_is "$NEW_IMG" "the new build (not put back)"
 no_marker
+
+# ── An ordinary rollback: the environment the restored lock describes ───────
+# A's backend/pixi.lock differs from B's, which the update installed: the
+# rollback, run from the checkout as after any completed update, installs
+# A's before it starts the unit, and says so (NEH-428).
+run_case "rollback after an update" --yes
+CASE="rollback after an update: the rollback"
+run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+eq "$RC" 0 "exit status"
+head_is "$SHA_A" A
+logged "pixi install --locked lock=lock-A"
+eq "$(cat "$CASE_DIR/pixi_env")" "lock-A" "pixi environment is A's again"
+before "pixi install --locked lock=lock-A" "systemctl start captua"
+has "Pixi env:  corresponds to the restored version (installed again for the restored backend/pixi.lock)"
+hasnt "NOT CONFIRMED"
+
+run_case "rollback after an update, offline" --yes
+CASE="rollback after an update, offline: the rollback"
+FAKE_PIXI_FAIL_LOCK=lock-A \
+    run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+head_is "$SHA_A" A
+logged "pixi install --locked lock=lock-A"
+has "Pixi env:  does NOT correspond: the install for the restored backend/pixi.lock failed; it needs the network when packages are missing from pixi's cache."
+# The checkout path as the script resolves it, which on macOS is under /private.
+has "/backend && pixi install --locked"
+has "      To fix: cd "
+hasnt "NOT CONFIRMED"
+
+# No record of the image that served A: one plain line, and no rebuild.
+run_case "rollback with no image recorded" --yes
+NO_IMG_STATE="$CAPTUA_TEST_STATE/backups/$(sed -n 's/^state: //p' "$CAPTUA_TEST_STATE/backups/pre-update-ref")"
+sed -i.bak 's/^previously-deployed-frontend-image:.*/previously-deployed-frontend-image: /' "$NO_IMG_STATE"
+rm -f "$NO_IMG_STATE.bak"
+CASE="rollback with no image recorded: the rollback"
+run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+eq "$RC" 0 "exit status"
+has "Frontend:  no record of which image was serving when $SHA_A was deployed; the image was left as it is."
+hasnt "Frontend:  UNKNOWN"
+hasnt "If in doubt"
+unlogged "build frontend"
 
 # ── Failure after pixi reinstalled (before the stop) ────────────────────────
 CAPTUA_UPDATE_FAIL_AT=pixi run_case "fail after pixi" --yes

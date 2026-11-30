@@ -88,7 +88,7 @@
 #             names, the names in them mapped back; the new ones removed.
 #   service   the old units enabled as the record's enabled line says.
 #
-# Version: 0.3.3
+# Version: 0.4.0
 
 RENAME_RECORD="/var/lib/captua-rename"
 RENAME_ROWS="service docker checkout environment state volatile settings database paths systemd files kiosk boot origin finish"
@@ -1164,6 +1164,14 @@ rename_back_checkout() {
     rename_safe_directory "$root" "$n" "$o" || { echo "✗ Could not update git's safe.directory for root."; return 1; }
     rename_safe_directory "$owner" "$n" "$o" run_as_repo_owner || { echo "✗ Could not update git's safe.directory for the checkout's owner."; return 1; }
 }
+# The backend's environment installed from the lockfile of the code checked
+# out, as the checkout's owner, as an update installs it: this reverse row,
+# and an ordinary rollback whose restored lock differs from the one the
+# update installed (rollback-update.sh). It needs the network for any
+# package missing from pixi's cache.
+install_backend_env() {
+    ( cd "$PROJECT_ROOT/backend" && run_as_user "$PIXI_BIN" install --locked )
+}
 # The environment installed again from the lockfile of the code checked out
 # (the version before the phase), with what the record says it held beyond
 # the lockfile: the same commands as scripts/provision-backend-env.sh, which
@@ -1174,8 +1182,7 @@ rename_back_environment() {
         rm -rf "$envs" || { echo "✗ Could not remove $envs."; return 1; }
     fi
     echo "    installing the backend's environment at $PROJECT_ROOT/backend..."
-    ( cd "$PROJECT_ROOT/backend" && run_as_user "$PIXI_BIN" install --locked ) \
-        || { echo "✗ pixi install failed at $PROJECT_ROOT/backend."; return 1; }
+    install_backend_env || { echo "✗ pixi install failed at $PROJECT_ROOT/backend."; return 1; }
     if [ "$RENAME_ENV_PTH" = yes ]; then
         ( cd "$PROJECT_ROOT/backend" && run_as_user "$PIXI_BIN" run setup-camera-link ) \
             || { echo "✗ Could not link the system camera libraries into the environment."; return 1; }
