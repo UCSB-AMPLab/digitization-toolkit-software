@@ -53,9 +53,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/tests/captua-env.test.sh
 
-      - name: dtk-system-helper
+      - name: captua-system-helper
         if: ${{ !cancelled() }}
-        run: bash scripts/tests/dtk-system-helper.test.sh
+        run: bash scripts/tests/captua-system-helper.test.sh
 
       - name: env-example
         if: ${{ !cancelled() }}
@@ -77,6 +77,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/tests/rollback-across-merge.test.sh
 
+      - name: rollback-rename
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/rollback-rename.test.sh
+
       - name: update-backups
         if: ${{ !cancelled() }}
         run: bash scripts/tests/update-backups.test.sh
@@ -88,6 +92,10 @@ jobs:
       - name: update-page
         if: ${{ !cancelled() }}
         run: bash scripts/tests/update-page.test.sh
+
+      - name: update-rename
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/update-rename.test.sh
 
       - name: update-restore
         if: ${{ !cancelled() }}
@@ -109,3 +117,7 @@ jobs:
 
       - name: restore-data-check
         run: bash scripts/tests/restore-data-check.test.sh
+
+      - name: rename-paths-sql
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/rename-paths-sql.test.sh
