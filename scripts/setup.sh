@@ -16,7 +16,7 @@
 # Usage: sudo ./scripts/setup.sh
 #        sudo CAPTUA_HOSTNAME=captua-2 ./scripts/setup.sh   (a second unit at a site)
 #
-# Version: 0.3.0
+# Version: 0.4.0
 
 set -e
 
@@ -253,6 +253,13 @@ if sudo apt install -y fake-hwclock chrony; then
 else
     echo "  clock services not available in apt — skipping"
 fi
+# On Trixie, fake-hwclock restores the clock with fake-hwclock-load.service, a
+# oneshot unit without RemainAfterExit, so every later transaction that
+# includes sysinit.target starts it again until systemd marks it failed with
+# start-limit-hit. provision-clock.sh adds RemainAfterExit=yes where that unit
+# exists, and writes nothing on Bookworm, whose unit is fake-hwclock.service.
+# Shared with update.sh, the way provision-chdk-usb.sh is.
+"$SCRIPT_DIR/provision-clock.sh"
 echo ""
 # Pi 5 hardware RTC (optional, done manually): fit a cell on the RTC header and
 # enable trickle charge by adding 'dtparam=rtc_bbat_vchg=3000000' to

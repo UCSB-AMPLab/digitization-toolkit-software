@@ -460,7 +460,7 @@ cp "$SCRIPTS/captua-env.sh" "$UP/super/scripts/captua-env.sh"
 # names (but the old update lock) under the case's state directory, where
 # none exists, so the rename phase finds nothing to do.
 sed "s/'/\"/g; /|\/run\/dtk-update.lock|/!s#^\(    \"[a-z-]*|\)/#\1@OLD@#; $TESTPATHS; s#@OLD@#\$CAPTUA_TEST_STATE/old-names/#" "$SCRIPTS/captua-names.sh" > "$UP/super/scripts/captua-names.sh"
-for s in provision-chdk-usb provision-rclone install-network-permissions install-system-helper; do
+for s in provision-chdk-usb provision-rclone install-network-permissions install-system-helper provision-clock; do
     printf '#!/bin/sh\nexit 0\n' > "$UP/super/scripts/$s.sh"
 done
 printf '#!/bin/sh\necho "provision-hostname $*" >> "$CASE_DIR/log"\nexit 0\n' > "$UP/super/scripts/provision-hostname.sh"

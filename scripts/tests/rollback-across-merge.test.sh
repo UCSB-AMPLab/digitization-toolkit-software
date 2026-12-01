@@ -30,7 +30,7 @@
 # compares bridge-update.sh with that commit's scripts/update.sh; without it
 # the check prints SKIP.
 #
-# Version: 0.3.1
+# Version: 0.4.0
 
 set -u
 
@@ -650,7 +650,7 @@ chmod +x "$FAKEBIN/dtk-system-helper"
 # log their name and the VERSION of the checkout they are in.
 fake_scripts() {
     local s
-    for s in provision-chdk-usb provision-rclone install-network-permissions install-system-helper provision-hostname; do
+    for s in provision-chdk-usb provision-rclone install-network-permissions install-system-helper provision-hostname provision-clock; do
         printf '#!/bin/sh\necho "%s $(cat "$(dirname "$0")/../VERSION") $*" >> "$CASE_DIR/log"\n[ "${FAKE_FAIL_SCRIPT:-}" != "%s" ]\n' "$s" "$s" > "$1/scripts/$s.sh"
     done
     chmod +x "$1/scripts/"*.sh

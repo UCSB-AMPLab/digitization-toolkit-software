@@ -34,7 +34,7 @@
 #   sudo, flock, chown, sleep, ss, pkill, pgrep, journalctl  as in
 #              update-restore.test.sh.
 #
-# Version: 0.3.3
+# Version: 0.4.0
 
 set -u
 
@@ -518,7 +518,7 @@ old_source() {
         sed 's/captua/dtk/g' "$SCRIPTS/$(echo "$1" | sed 's/^dtk/captua/')"
     fi
 }
-for s in provision-chdk-usb.sh provision-rclone.sh provision-hostname.sh install-network-permissions.sh install-system-helper.sh; do
+for s in provision-chdk-usb.sh provision-rclone.sh provision-hostname.sh install-network-permissions.sh install-system-helper.sh provision-clock.sh; do
     stub "$UP/super/scripts/$s"
 done
 printf 'name: dtk\nservices: {}\n' > "$UP/super/docker-compose.yml"

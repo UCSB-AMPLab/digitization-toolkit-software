@@ -4720,6 +4720,21 @@ echo ""
 echo ""
 
 # ---------------------------------------------------------------------------
+# 4g. Clock restore on Trixie: the drop-in that gives fake-hwclock-load.service
+#     RemainAfterExit=yes. That unit is a oneshot without it, so every later
+#     transaction that includes sysinit.target starts it again until systemd
+#     marks it failed with start-limit-hit. setup.sh runs once, at first
+#     provisioning, so a unit already installed on Trixie receives the drop-in
+#     from update.sh. Shared with setup.sh via scripts/provision-clock.sh.
+#     Idempotent, needs no network, restarts nothing, and writes nothing where
+#     the unit does not exist (Bookworm). Advisory: a drop-in that cannot be
+#     written leaves the unit marked failed after a boot, with the clock
+#     restored, and is no reason to stop an update.
+# ---------------------------------------------------------------------------
+"$SCRIPT_DIR/provision-clock.sh" || echo "  ⚠ The clock drop-in could not be written; the update goes on."
+echo ""
+
+# ---------------------------------------------------------------------------
 # 5. Trial backup, while the old stack is STILL RUNNING. pg_dump takes one
 #    transactional snapshot, so this is safe on a live database, and a backup
 #    that cannot be written (no space, a broken pg_dump) then aborts the update

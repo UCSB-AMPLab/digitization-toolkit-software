@@ -82,6 +82,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/tests/kiosk-browser.test.sh
 
+      - name: provision-clock
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/provision-clock.test.sh
+
       - name: provision-rclone
         if: ${{ !cancelled() }}
         run: bash scripts/tests/provision-rclone.test.sh
