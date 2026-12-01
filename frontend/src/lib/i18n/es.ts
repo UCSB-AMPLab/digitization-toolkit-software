@@ -2812,6 +2812,8 @@ export const es = {
 	fisqua_link_last_outcome: (text: string) => `Último intento: ${text}`,
 	fisqua_link_offsite_job_running:
 		'Captua está liberando espacio en la tarjeta o restaurando archivos en ella. Vincula el equipo cuando termine.',
+	fisqua_link_offsite_save_running:
+		'Captua está guardando la configuración de la copia externa. Vincula el equipo cuando termine.',
 	fisqua_link_finishing_offsite_jobs:
 		'Código aprobado. Antes de vincular el equipo, Captua está terminando de liberar espacio en la tarjeta o de restaurar archivos en ella. Puede tardar unos minutos.',
 	fisqua_link_offsite_jobs_still_running:

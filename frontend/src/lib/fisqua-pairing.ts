@@ -279,6 +279,8 @@ export function pairingRefusalText(code: string | null, msgs: Messages): string 
 			return msgs.fisqua_link_restart_required;
 		case 'offsite_job_running':
 			return msgs.fisqua_link_offsite_job_running;
+		case 'offsite_save_running':
+			return msgs.fisqua_link_offsite_save_running;
 		case 'device_id_missing':
 		case 'device_id_unreadable':
 			return msgs.fisqua_link_device_id_invalid;

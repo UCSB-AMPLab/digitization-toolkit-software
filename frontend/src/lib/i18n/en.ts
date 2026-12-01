@@ -2636,6 +2636,8 @@ export const en: Messages = {
 	fisqua_link_last_outcome: (text: string) => `Last attempt: ${text}`,
 	fisqua_link_offsite_job_running:
 		'Captua is freeing space on the SD card or restoring files to it. Link the unit once that has finished.',
+	fisqua_link_offsite_save_running:
+		'Captua is saving the offsite settings. Link the unit once that has finished.',
 	fisqua_link_finishing_offsite_jobs:
 		'Code approved. Before it links the unit, Captua is finishing freeing space on the SD card or restoring files to it. This can take a few minutes.',
 	fisqua_link_offsite_jobs_still_running:
