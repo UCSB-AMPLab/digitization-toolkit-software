@@ -316,7 +316,7 @@ def _register(payload, request, credentials, bootstrap_token, background_tasks, 
     if payload.email is not None:
         conflict_filter = conflict_filter | (User.email == payload.email)
     if db.query(User).filter(conflict_filter).first():
-        raise HTTPException(status_code=409, detail="Username or email already exists")
+        raise HTTPException(status_code=409, detail=_refusal(USERNAME_OR_EMAIL_EXISTS))
 
     # First user becomes admin (bootstrap); all subsequent users start as reviewer.
     # Role is never taken from the request payload - use PATCH /auth/users/{id}/role to elevate.
@@ -342,6 +342,29 @@ def _register(payload, request, credentials, bootstrap_token, background_tasks, 
               actor=actor, subject=user.username)
     _operators_changed(background_tasks)
     return UserRead.model_validate(user)
+
+
+# The refusals of the user routes (NEH-451), answered {code, message}. Each
+# message is the English text the route sent before it had a code, which an
+# older frontend shows as it is; the Users page shows its own words for the
+# code. USER_NOT_FOUND is defined with PUT /auth/users/{user_id}/password.
+USERNAME_OR_EMAIL_EXISTS = "username_or_email_exists"
+OWN_ROLE_CHANGE = "own_role_change"
+OWN_DEACTIVATION = "own_deactivation"
+OWN_DELETION = "own_deletion"
+LAST_ACTIVE_ADMIN = "last_active_admin"
+_REFUSAL_MESSAGES = {
+    USERNAME_OR_EMAIL_EXISTS: "Username or email already exists",
+    OWN_ROLE_CHANGE: "Admins cannot change their own role",
+    OWN_DEACTIVATION: "Admins cannot deactivate their own account",
+    OWN_DELETION: "Admins cannot delete their own account",
+    LAST_ACTIVE_ADMIN: "Cannot delete the last active admin",
+}
+
+
+def _refusal(code: str, message: Optional[str] = None) -> dict:
+    """The {code, message} detail of a refusal; the message is the code's own unless given."""
+    return {"code": code, "message": message if message is not None else _REFUSAL_MESSAGES[code]}
 
 
 def _refuse_testing_account(user: User, status: int = 409) -> None:
@@ -762,7 +785,7 @@ def get_user(
     """Get a user by ID. Admin only."""
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=404, detail=_refusal(USER_NOT_FOUND, "User not found"))
     return UserRead.model_validate(user)
 
 
@@ -781,10 +804,10 @@ def update_user_role(
     """
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=404, detail=_refusal(USER_NOT_FOUND, "User not found"))
     _refuse_testing_account(user)
     if user.id == current_user.id:
-        raise HTTPException(status_code=400, detail="Admins cannot change their own role")
+        raise HTTPException(status_code=400, detail=_refusal(OWN_ROLE_CHANGE))
     user.role = payload.role
     db.add(user)
     db.commit()
@@ -809,10 +832,10 @@ def set_user_active(
     """
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=404, detail=_refusal(USER_NOT_FOUND, "User not found"))
     _refuse_testing_account(user)
     if user.id == current_user.id:
-        raise HTTPException(status_code=400, detail="Admins cannot deactivate their own account")
+        raise HTTPException(status_code=400, detail=_refusal(OWN_DEACTIVATION))
     if is_active:
         user.is_active = True
         db.add(user)
@@ -890,11 +913,11 @@ def delete_user(
 ) -> dict:
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=404, detail=_refusal(USER_NOT_FOUND, "User not found"))
     # The testing account is managed through the unit's testing settings only.
     _refuse_testing_account(user)
     if user.id == current_user.id:
-        raise HTTPException(status_code=400, detail="Admins cannot delete their own account")
+        raise HTTPException(status_code=400, detail=_refusal(OWN_DELETION))
     # Refuse to remove the last active admin: a headless appliance with no active
     # admin can't manage users/storage/logs and can't mint a new admin (register
     # needs an admin token once users exist) — an unrecoverable lockout (NEH-57).
@@ -903,7 +926,7 @@ def delete_user(
             User.role == "admin", User.is_active == True, User.id != user.id
         ).count()
         if other_active_admins == 0:
-            raise HTTPException(status_code=400, detail="Cannot delete the last active admin")
+            raise HTTPException(status_code=400, detail=_refusal(LAST_ACTIVE_ADMIN))
     deleted_username = user.username
     db.delete(user)
     db.commit()

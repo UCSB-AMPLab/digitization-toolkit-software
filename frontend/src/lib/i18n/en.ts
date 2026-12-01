@@ -514,6 +514,18 @@ export const en: Messages = {
 	users_delete_title: 'Delete user?',
 	users_delete_confirm_pre: 'Are you sure you want to delete ',
 	users_delete_btn: 'Yes, delete',
+	// Refusals of the edit, create and delete forms (NEH-451), by the backend's code.
+	users_err_delete: 'Captua could not delete the user. Try again.',
+	users_err_exists: 'A user with this username or email already exists.',
+	users_err_own_role: 'You cannot change your own role. Another administrator can.',
+	users_err_own_deactivation: 'You cannot deactivate your own account. Another administrator can.',
+	users_err_own_deletion: 'You cannot delete your own account. Another administrator can.',
+	users_err_last_admin:
+		'This is the last active administrator. Make another user an administrator before you delete this one.',
+	users_err_testing_account:
+		'This is the testing account. You change it in Settings, under Testing.',
+	users_own_account_note:
+		'This is your account. Another administrator can change its role and status.',
 	users_password_action: 'Set password',
 	users_password_title: (name: string) => `New password for ${name}`,
 	users_password_new_label: 'New password',

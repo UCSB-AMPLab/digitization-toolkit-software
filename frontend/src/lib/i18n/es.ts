@@ -548,6 +548,18 @@ export const es = {
 	// when the account has an email address, and the "?" comes last.
 	users_delete_confirm_pre: '¿Estás seguro que quieres eliminar a ',
 	users_delete_btn: 'Sí, eliminar',
+	// Refusals of the edit, create and delete forms (NEH-451), by the backend's code.
+	users_err_delete: 'Captua no pudo eliminar al usuario. Intenta de nuevo.',
+	users_err_exists: 'Ya existe un usuario con ese nombre de usuario o ese correo.',
+	users_err_own_role: 'No puedes cambiar tu propio rol. Otro administrador sí puede.',
+	users_err_own_deactivation: 'No puedes desactivar tu propia cuenta. Otro administrador sí puede.',
+	users_err_own_deletion: 'No puedes eliminar tu propia cuenta. Otro administrador sí puede.',
+	users_err_last_admin:
+		'Este es el último administrador activo. Antes de eliminarlo, haz administrador a otro usuario.',
+	users_err_testing_account:
+		'Esta es la cuenta de pruebas. Se cambia en Configuración › Pruebas.',
+	users_own_account_note:
+		'Esta es tu cuenta. Otro administrador puede cambiarle el rol y el estado.',
 	// Set password (NEH-395): an administrator gives another user a new password.
 	users_password_action: 'Asignar contraseña',
 	users_password_title: (name: string) => `Contraseña nueva para ${name}`,
