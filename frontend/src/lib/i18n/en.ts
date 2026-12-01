@@ -1338,7 +1338,7 @@ export const en: Messages = {
 	lv_camera_missing:
 		'Camera not detected. Check that the camera is on and connected, then press "Reconnect cameras".',
 	lv_camera_no_image:
-		'The camera is connected but is not sending an image. Turn the camera off and on again. If that does not help, unplug its USB cable and plug it back in.',
+		'The camera is connected but is not sending an image. Check that the camera is on and its cable is firmly connected, then press "Reconnect cameras".',
 	lv_rotate_ccw: 'Rotate left',
 	lv_rotate_cw: 'Rotate right',
 	// A camera named inside a sentence: by the page its role gives it (the
@@ -1370,14 +1370,14 @@ export const en: Messages = {
 	lv_guides_desc: 'Draggable guides (red)',
 	lv_capture_key_current: (chord: string) => `Capture key: ${chord}`,
 	lv_capture_key_desc:
-		'The key that starts a capture on the capture screen, from the keyboard or from another device that sends it. The unit keeps it for every browser.',
+		'The key you press to take a capture on the capture screen. You can press it on the keyboard or send it from another device. The unit keeps it for every browser.',
 	lv_capture_key_learn: 'Press the key to assign, or use the device that sends it',
 	lv_capture_key_learning: 'Press the key now…',
 	lv_capture_key_reset: 'Use the default',
 	lv_capture_key_note:
 		'While this key is assigned to capture, pressing it no longer activates the button selected on the capture screen. If a device other than the keyboard sends this key, set it to send a single key press, not a macro or a repeat.',
 	lv_capture_key_modifier_only: (modifier: string) =>
-		`That device only sent ${modifier}. Press the key itself, not just a modifier.`,
+		`That device only sent ${modifier}. Press the key you want to assign, not just a modifier.`,
 	lv_capture_key_unbindable: 'That device sent a key this page cannot bind. Try pressing it again.',
 	lv_capture_key_space: 'Space',
 	lv_capture_error: 'Capture failed',
@@ -1498,12 +1498,11 @@ export const en: Messages = {
 	focus_skip: 'Skip',
 	focus_continue: 'Continue',
 	focus_af_step_light:
-		'Make sure there is enough light on the page, open the book where both pages have text and put it under the cameras. Do not use a blank page: the camera could not focus on it.',
+		'Open the book where both pages have text, put it under the cameras and make sure there is enough light on the pages. Do not use a blank page: the camera could not focus on it.',
 	focus_af_step_switch:
 		'On each lens, find the switch marked AF / MF on the side of the barrel and slide it to AF.',
 	focus_af_step_tick: 'A tick appears here for each camera when Captua reads AF from it.',
-	focus_test_step_hold:
-		'Hold the page flat under the cameras, as you do to capture, and keep it still.',
+	focus_test_step_hold: 'Hold the page flat and still under the cameras, as you do to capture.',
 	focus_test_step_take:
 		'Press the capture key or "Take test captures". Each camera focuses and then captures; this can take up to 20 seconds.',
 	focus_test_step_zoom: 'Zoom in on both captures: the text on the page must be sharp.',

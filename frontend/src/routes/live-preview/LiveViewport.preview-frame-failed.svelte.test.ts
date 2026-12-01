@@ -34,7 +34,7 @@ const RUN_LIMIT = (NO_FRAME_SECONDS * 1000) / INTERVAL_MS + 1;
 // LiveViewport's LAST_PAIR_NO_FRAME_LIMIT.
 const LAST_PAIR_LIMIT = 3;
 const NO_IMAGE_EN =
-	'The camera is connected but is not sending an image. Turn the camera off and on again. If that does not help, unplug its USB cable and plug it back in.';
+	'The camera is connected but is not sending an image. Check that the camera is on and its cable is firmly connected, then press "Reconnect cameras".';
 
 const CAPS: CameraCapabilities = {
 	backend: 'gphoto2',

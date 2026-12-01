@@ -55,6 +55,21 @@ describe('texts shown on every unit', () => {
 		);
 	});
 
+	it('speak of the capture key as the key the person presses', () => {
+		expect(en.lv_capture_key_desc).toBe(
+			'The key you press to take a capture on the capture screen. You can press it on the keyboard or send it from another device. The unit keeps it for every browser.'
+		);
+		expect(en.lv_capture_key_modifier_only('Shift')).toBe(
+			'That device only sent Shift. Press the key you want to assign, not just a modifier.'
+		);
+		expect(es.lv_capture_key_desc).toBe(
+			'La tecla que presionas para hacer una captura en la pantalla de captura. Puedes presionarla en el teclado o enviarla desde otro dispositivo. Este ajuste es del equipo y vale en todos los navegadores.'
+		);
+		expect(es.lv_capture_key_modifier_only('Shift')).toBe(
+			'El dispositivo solo envió Shift. Presiona la tecla que quieres asignar, no solo una tecla modificadora.'
+		);
+	});
+
 	it('ask any camera to be on and connected when it is missing', () => {
 		expect(en.lv_camera_missing).toBe(
 			'Camera not detected. Check that the camera is on and connected, then press "Reconnect cameras".'

@@ -52,11 +52,11 @@ describe('focus check strings', () => {
 		);
 		expect(en.focus_no_focus_again).toBe('Then take the captures again.');
 		expect(en.focus_test_step_hold).toBe(
-			'Hold the page flat under the cameras, as you do to capture, and keep it still.'
+			'Hold the page flat and still under the cameras, as you do to capture.'
 		);
 		expect(en.focus_no_focus_glass).toBe('the page is held flat and still');
 		expect(en.focus_af_step_light).toBe(
-			'Make sure there is enough light on the page, open the book where both pages have text and put it under the cameras. Do not use a blank page: the camera could not focus on it.'
+			'Open the book where both pages have text, put it under the cameras and make sure there is enough light on the pages. Do not use a blank page: the camera could not focus on it.'
 		);
 	});
 
@@ -86,11 +86,11 @@ describe('focus check strings', () => {
 		);
 		expect(es.focus_no_focus_again).toBe('Luego repite las capturas.');
 		expect(es.focus_test_step_hold).toBe(
-			'Sostén la página plana debajo de las cámaras, como cuando capturas, y mantenla quieta.'
+			'Sostén la página plana y quieta debajo de las cámaras, como cuando capturas.'
 		);
 		expect(es.focus_no_focus_glass).toBe('la página esté plana y quieta');
 		expect(es.focus_af_step_light).toBe(
-			'Asegúrate de que haya suficiente luz sobre la página, abre el libro en un par de páginas con texto y ponlo debajo de las cámaras. No uses una página en blanco: la cámara no podría enfocarla.'
+			'Abre el libro en un par de páginas con texto, ponlo debajo de las cámaras y asegúrate de que haya suficiente luz sobre las páginas. No uses una página en blanco: la cámara no podría enfocarla.'
 		);
 	});
 

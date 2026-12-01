@@ -1408,7 +1408,7 @@ export const es = {
 	lv_camera_missing:
 		'Cámara no detectada. Revisa que la cámara esté encendida y conectada, y luego presiona "Reconectar cámaras".',
 	lv_camera_no_image:
-		'La cámara está conectada, pero no envía ninguna imagen. Apágala y vuelve a encenderla. Si sigue igual, desconecta el cable USB de la cámara y vuelve a conectarlo.',
+		'La cámara está conectada, pero no envía ninguna imagen. Revisa que esté encendida y que su cable esté bien conectado, y luego presiona "Reconectar cámaras".',
 	lv_rotate_ccw: 'Girar a la izquierda',
 	lv_rotate_cw: 'Girar a la derecha',
 	// A camera named inside a sentence: by the page its role gives it (the
@@ -1441,14 +1441,14 @@ export const es = {
 	// Capture key (foot pedal)
 	lv_capture_key_current: (chord: string) => `Tecla de captura: ${chord}`,
 	lv_capture_key_desc:
-		'La tecla que dispara una captura en la pantalla de captura, desde el teclado o desde otro dispositivo que la envíe. Este ajuste es del equipo y vale en todos los navegadores.',
+		'La tecla que presionas para hacer una captura en la pantalla de captura. Puedes presionarla en el teclado o enviarla desde otro dispositivo. Este ajuste es del equipo y vale en todos los navegadores.',
 	lv_capture_key_learn: 'Presiona la tecla que quieres asignar o usa el dispositivo que la envía',
 	lv_capture_key_learning: 'Presiona la tecla ahora…',
 	lv_capture_key_reset: 'Usar la tecla predeterminada',
 	lv_capture_key_note:
 		'Mientras esta tecla esté asignada a la captura, presionarla ya no activa el botón seleccionado en la pantalla de captura. Si la tecla la envía un dispositivo distinto del teclado, configúralo para que envíe una sola pulsación, no una macro ni una repetición.',
 	lv_capture_key_modifier_only: (modifier: string) =>
-		`El dispositivo solo envió ${modifier}. Presiona la tecla misma, no solo una tecla modificadora.`,
+		`El dispositivo solo envió ${modifier}. Presiona la tecla que quieres asignar, no solo una tecla modificadora.`,
 	lv_capture_key_unbindable:
 		'El dispositivo envió una tecla que no se puede asignar a la captura. Intenta de nuevo.',
 	lv_capture_key_space: 'Espacio',
@@ -1595,12 +1595,12 @@ export const es = {
 	focus_skip: 'Omitir',
 	focus_continue: 'Continuar',
 	focus_af_step_light:
-		'Asegúrate de que haya suficiente luz sobre la página, abre el libro en un par de páginas con texto y ponlo debajo de las cámaras. No uses una página en blanco: la cámara no podría enfocarla.',
+		'Abre el libro en un par de páginas con texto, ponlo debajo de las cámaras y asegúrate de que haya suficiente luz sobre las páginas. No uses una página en blanco: la cámara no podría enfocarla.',
 	focus_af_step_switch:
 		'En un costado de cada lente hay un interruptor marcado AF / MF: córrelo a AF.',
 	focus_af_step_tick: 'Cuando Captua lea AF en una cámara, lo indica aquí, junto a esa cámara.',
 	focus_test_step_hold:
-		'Sostén la página plana debajo de las cámaras, como cuando capturas, y mantenla quieta.',
+		'Sostén la página plana y quieta debajo de las cámaras, como cuando capturas.',
 	focus_test_step_take:
 		'Presiona la tecla de captura o "Hacer capturas de prueba". Cada cámara enfoca y luego hace la captura; esto puede tardar hasta 20 segundos.',
 	focus_test_step_zoom: 'Acerca las dos capturas y revisa que el texto de la página se vea nítido.',
