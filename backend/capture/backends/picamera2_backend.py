@@ -17,7 +17,7 @@ every (re)configure, ``apply_zoom`` crops inside it, and a still waits for a
 frame actually exposed at it. Bench testing on the appliance confirms the
 band.
 
-Version: 0.3.0
+Version: 0.4.0
 """
 
 import os
@@ -54,6 +54,7 @@ if sys.platform == "linux":
 from .base import CameraBackend, normalise_camera_model
 from ..camera import CameraConfig, IMG_SIZES
 from ..utils import atomic_write
+from ..rpicam_cameras import libcamera_hardware_id
 
 # Per-value slack, in sensor pixels, when comparing a reported ScalerCrop with
 # the rectangle that was asked for. libcamera aligns crop rectangles to
@@ -262,17 +263,8 @@ class Picamera2Backend(CameraBackend):
             camera_id = info.get("Id", "")
             location = info.get("Location", "")
 
-            # Build stable hardware ID - same logic as CameraRegistry (picamera2 path)
-            if camera_id:
-                id_parts = camera_id.split("/")
-                i2c_part = [p for p in id_parts if p.startswith("i2c@")]
-                if i2c_part:
-                    identifier = i2c_part[0].replace("i2c@", "")
-                    hw_id = f"{model}_{identifier}"
-                else:
-                    hw_id = f"{model}_{id_parts[-1]}"
-            else:
-                hw_id = f"{model}_idx{idx}"
+            # The i2c bus from the Id path, as every libcamera driver builds it.
+            hw_id = libcamera_hardware_id(model, camera_id, idx)
 
             # Aperture control only exposed if camera is already initialized
             has_aperture = False

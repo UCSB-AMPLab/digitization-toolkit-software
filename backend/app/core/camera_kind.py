@@ -66,7 +66,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import tempfile
 import threading
 from pathlib import Path
@@ -389,45 +388,17 @@ def _real_rpicam_available() -> bool:
     return shutil.which("rpicam-still") is not None
 
 
-# How long rpicam-still may take to list the cameras, in seconds.
-RPICAM_LIST_TIMEOUT = 5
-
-# A camera line of `rpicam-still --list-cameras`: its index, " : ", the
-# sensor model ("0 : imx519 [4656x3496 10-bit RGGB] (/base/...)"). The mode
-# lines under it are indented, so they never match.
-_RPICAM_LISTED = re.compile(r"^(\d+) : \S")
-
-
 def _real_rpicam_count() -> int:
     """How many cameras `rpicam-still --list-cameras` lists. ProbeUnavailable when it fails, times out or prints what cannot be read.
 
-    The listing (rpicam-apps core/options.cpp) prints "No cameras available!"
-    when there is none; otherwise "Available cameras", a rule, and one line
-    per camera numbered from 0. Older releases print to stderr, newer ones
-    to stdout, so both are read. Only those two forms are counted: a
-    numbering that skips, or a listing with neither or both, is unknown.
+    The listing and its rules are capture.rpicam_cameras's (read_camera_list).
     """
-    import subprocess
+    from capture.rpicam_cameras import CameraListUnreadable, read_camera_list
 
     try:
-        done = subprocess.run(["rpicam-still", "--list-cameras"], capture_output=True, text=True,
-                              errors="replace", stdin=subprocess.DEVNULL,
-                              timeout=RPICAM_LIST_TIMEOUT, check=False)
-    except subprocess.TimeoutExpired:
-        raise ProbeUnavailable(f"rpicam-still --list-cameras did not finish in {RPICAM_LIST_TIMEOUT} s") from None
-    except OSError as exc:
-        raise ProbeUnavailable(f"rpicam-still --list-cameras could not be run ({type(exc).__name__})") from None
-    if done.returncode != 0:
-        raise ProbeUnavailable(f"rpicam-still --list-cameras exited with status {done.returncode}")
-    lines = f"{done.stdout or ''}\n{done.stderr or ''}".splitlines()
-    none = any(line.strip() == "No cameras available!" for line in lines)
-    some = any(line.strip() == "Available cameras" for line in lines)
-    indexes = [int(m.group(1)) for m in map(_RPICAM_LISTED.match, lines) if m]
-    if none and not some and not indexes:
-        return 0
-    if some and not none and indexes and indexes == list(range(len(indexes))):
-        return len(indexes)
-    raise ProbeUnavailable("rpicam-still --list-cameras printed a listing that cannot be read")
+        return len(read_camera_list())
+    except CameraListUnreadable as exc:
+        raise ProbeUnavailable(str(exc)) from None
 
 
 # Replaced in tests.
@@ -671,10 +642,10 @@ def _held(backend) -> Optional[int]:
 # neither, the Pi count is 0, not unknown; and a kind whose driver is not
 # available is never chosen, though `detected` still names it.
 #
-# rpicam-still (subprocess) counts under picamera2 and has no count of its
-# own to give, and its camera list is read only at start-up, since listing
-# acquires each camera; so here, with the libcamera list unavailable, its
-# count is unknown.
+# rpicam-still (subprocess) counts under picamera2. Listing acquires each
+# camera, so nothing is listed here: with the libcamera list unavailable, the
+# count is the one the rpicam-still driver keeps from its own listing
+# (held_body_count), unknown until that driver has listed its cameras.
 def report(backend) -> dict:
     """The kind fields of GET /cameras/capabilities and GET /system/camera-kind. Never raises; claims no device.
 
