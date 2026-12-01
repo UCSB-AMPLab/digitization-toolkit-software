@@ -9,10 +9,12 @@ import { es } from './i18n/es';
 // pull in SvelteKit and force this out of the node test project.
 class AuthError extends Error {
 	status: number;
-	constructor(status: number, message: string) {
+	detail?: unknown;
+	constructor(status: number, message: string, detail?: unknown) {
 		super(message);
 		this.name = 'AuthError';
 		this.status = status;
+		this.detail = detail;
 	}
 }
 
@@ -57,6 +59,19 @@ describe('classifyLoginError', () => {
 
 	it('does not blame the password once login has already succeeded', () => {
 		const error = new AuthError(401, 'Not authenticated');
+		expect(classifyLoginError(error, { credentialsChecked: true })).toBe('unavailable');
+	});
+
+	it('treats the 403 for a deactivated account as such, not as an unavailable backend (NEH-450)', () => {
+		const error = new AuthError(403, 'User is inactive', {
+			code: 'account_inactive',
+			message: 'User is inactive'
+		});
+		expect(classifyLoginError(error, { credentialsChecked: false })).toBe('inactive');
+	});
+
+	it('does not read a later 403 as a deactivated account once login has succeeded', () => {
+		const error = new AuthError(403, 'User is inactive', { code: 'account_inactive' });
 		expect(classifyLoginError(error, { credentialsChecked: true })).toBe('unavailable');
 	});
 

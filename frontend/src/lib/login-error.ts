@@ -6,13 +6,15 @@
 // account, `machine_locked` for this device, `account_locked` when both are.
 // The lockout message on the login page and in the change-password dialog
 // comes from describeLockout, which names that lock, or none when the code
-// is missing or not one of the two.
+// is missing or not one of the two. A 403 whose detail code is
+// `account_inactive` is the right password of an account an administrator
+// set to Inactive (NEH-450); the page says so instead of blaming the server.
 //
 // Version: 0.4.0
 
 import type { Messages } from './i18n';
 
-export type LoginFailure = 'credentials' | 'throttled' | 'unavailable';
+export type LoginFailure = 'credentials' | 'throttled' | 'inactive' | 'unavailable';
 
 // Matched by name/status instead of `instanceof AuthError` so this module
 // stays free of api.ts, and its test can run in plain node.
@@ -32,6 +34,18 @@ function isThrottled(error: unknown): boolean {
 	);
 }
 
+function isInactiveAccount(error: unknown): boolean {
+	if (!(error instanceof Error) || (error as Error & { status?: number }).status !== 403) {
+		return false;
+	}
+	const detail = (error as { detail?: unknown }).detail;
+	return (
+		typeof detail === 'object' &&
+		detail !== null &&
+		(detail as { code?: unknown }).code === 'account_inactive'
+	);
+}
+
 export function classifyLoginError(
 	error: unknown,
 	{ credentialsChecked }: { credentialsChecked: boolean }
@@ -42,6 +56,7 @@ export function classifyLoginError(
 
 	if (isUnauthorized(error)) return 'credentials';
 	if (isThrottled(error)) return 'throttled';
+	if (isInactiveAccount(error)) return 'inactive';
 	return 'unavailable';
 }
 

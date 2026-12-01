@@ -381,6 +381,10 @@ ACCOUNT_LOCKED = "account_locked"
 ACCOUNT_LOCKED_MESSAGE = "Too many failed login attempts for this account. Try again later."
 MACHINE_LOCKED = "machine_locked"
 MACHINE_LOCKED_MESSAGE = "Too many failed login attempts from this machine. Try again later."
+# A deactivated account's right password (NEH-450). The message is the text
+# the 403 carried before it had a code, which an older frontend shows as is.
+ACCOUNT_INACTIVE = "account_inactive"
+ACCOUNT_INACTIVE_MESSAGE = "User is inactive"
 
 
 def _throttle_keys(username: str, request: Request) -> tuple[str, str]:
@@ -443,9 +447,11 @@ def login(payload: UserLogin, request: Request, response: Response, db: Session 
     if not verify_password(payload.password, stored_hash):
         refuse_credentials()
     if not active:
+        # Only after the password is checked, so the answer says that an
+        # account is inactive only to someone who knows its password.
         log_event(db, level="WARN", category="access", action="login_failed",
-                  actor=username, detail="cuenta inactiva")
-        raise HTTPException(status_code=403, detail="User is inactive")
+                  actor=username, detail=ACCOUNT_INACTIVE)
+        raise HTTPException(status_code=403, detail={"code": ACCOUNT_INACTIVE, "message": ACCOUNT_INACTIVE_MESSAGE})
 
     # Upgrade a legacy/weak hash while we still hold the plaintext.
     if needs_rehash(stored_hash):

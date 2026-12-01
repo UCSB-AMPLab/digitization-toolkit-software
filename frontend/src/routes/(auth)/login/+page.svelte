@@ -1,7 +1,8 @@
 <script lang="ts">
 	// Login page. Before it opens a session it validates the role that
 	// `/users/me` returns (NEH-117), and it tells bad credentials, a login
-	// lockout and an unreachable backend apart so each gets its own message.
+	// lockout, a deactivated account and an unreachable backend apart, so each
+	// gets its own message.
 	// The footer shows whether the backend answers.
 	// A saved user is sent on at once. With none, the page asks `/users/me`
 	// once on arrival, with the cookie the browser has (stores/session.ts,
@@ -212,9 +213,9 @@
 			else askLanguage = true;
 		} catch (error) {
 			if (!op.current()) return;
-			// Bad credentials, a lockout and an unreachable backend each get their
-			// own message. The credentials message stays generic, and it does not
-			// cover connection failures.
+			// Bad credentials, a lockout, a deactivated account and an unreachable
+			// backend each get their own message. The credentials message stays
+			// generic, and it does not cover connection failures.
 			const failure = classifyLoginError(error, { credentialsChecked });
 			if (failure === 'credentials') {
 				errorMessage = $m.login_error_bad_credentials;
@@ -223,6 +224,9 @@
 				// failures, says which in the detail code, and says for how long
 				// in Retry-After (seconds).
 				errorMessage = describeLockout(error, $m).text;
+			} else if (failure === 'inactive') {
+				// The right password of an account an administrator set to Inactive.
+				errorMessage = $m.login_error_account_inactive;
 			} else {
 				errorMessage = $m.login_error_backend_unavailable;
 				// Keep the footer's connection dot consistent with the message.

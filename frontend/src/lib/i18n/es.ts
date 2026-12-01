@@ -77,6 +77,7 @@ export const es = {
 	login_offline: 'Sin conexión con el servidor',
 	login_error_fill_all_fields: 'Por favor completa todos los campos',
 	login_error_bad_credentials: 'Usuario o contraseña incorrectos',
+	login_error_account_inactive: 'Esta cuenta está desactivada. Un administrador puede reactivarla.',
 	login_error_unknown_role:
 		'Tu cuenta tiene un rol que la aplicación no reconoce. Avisa al administrador.',
 	login_error_backend_unavailable:

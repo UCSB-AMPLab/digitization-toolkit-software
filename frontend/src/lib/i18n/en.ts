@@ -65,6 +65,7 @@ export const en: Messages = {
 	login_offline: 'Server unreachable',
 	login_error_fill_all_fields: 'Please fill in all fields',
 	login_error_bad_credentials: 'Incorrect username or password',
+	login_error_account_inactive: 'This account is deactivated. An administrator can reactivate it.',
 	login_error_unknown_role:
 		'Your account has a role this app does not recognize. Let whoever administers the device know.',
 	login_error_backend_unavailable:
