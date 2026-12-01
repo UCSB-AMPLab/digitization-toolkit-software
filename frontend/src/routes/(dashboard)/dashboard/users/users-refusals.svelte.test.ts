@@ -77,8 +77,8 @@ const LOCALES: [Locale, typeof en][] = [
 ];
 
 function rowOf(name: string) {
-	return [...document.querySelectorAll('tr.table-row')].find((r) =>
-		r.querySelector('.user-fullname')?.textContent?.trim() === name
+	return [...document.querySelectorAll('tr.table-row')].find(
+		(r) => r.querySelector('.user-fullname')?.textContent?.trim() === name
 	) as HTMLElement;
 }
 
@@ -143,7 +143,9 @@ describe('a failed deletion', () => {
 describe("the administrator's own row", () => {
 	it('offers Edit but not Delete', async () => {
 		await openMenu('jefa');
-		await expect.element(page.getByRole('button', { name: en.common_delete })).not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('button', { name: en.common_delete }))
+			.not.toBeInTheDocument();
 	});
 
 	it("offers Delete on another person's row", async () => {
@@ -267,10 +269,7 @@ describe('refusals of the create form', () => {
 
 	it('reads a 422 on the password as a password Captua did not accept', async () => {
 		await create(
-			json(
-				{ detail: { code: 'password_invalid', message: 'The password holds characters.' } },
-				422
-			)
+			json({ detail: { code: 'password_invalid', message: 'The password holds characters.' } }, 422)
 		);
 		await expect.element(page.getByText(en.users_password_err_invalid)).toBeVisible();
 	});

@@ -556,8 +556,7 @@ export const es = {
 	users_err_own_deletion: 'No puedes eliminar tu propia cuenta. Otro administrador sí puede.',
 	users_err_last_admin:
 		'Este es el último administrador activo. Antes de eliminarlo, haz administrador a otro usuario.',
-	users_err_testing_account:
-		'Esta es la cuenta de pruebas. Se cambia en Configuración › Pruebas.',
+	users_err_testing_account: 'Esta es la cuenta de pruebas. Se cambia en Configuración › Pruebas.',
 	users_own_account_note:
 		'Esta es tu cuenta. Otro administrador puede cambiarle el rol y el estado.',
 	// Set password (NEH-395): an administrator gives another user a new password.
