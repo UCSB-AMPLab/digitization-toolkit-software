@@ -602,29 +602,29 @@ export const en: Messages = {
 		n === 1 ? '1 file deleted.' : `${formatCount(n, 'en')} files deleted.`,
 	config_err_clean: 'Could not delete the files.',
 	config_section_power: 'Power',
-	config_shutdown_label: 'Shut down the scanner',
+	config_shutdown_label: 'Shut down the unit',
 	config_shutdown_desc:
-		'Shuts the scanner down safely. Always use this before unplugging the power, to avoid damaging the SD card.',
+		'Shuts the unit down safely. Always use this before unplugging the power, to avoid damaging the SD card.',
 	config_shutdown_btn: 'Shut down',
-	config_reboot_label: 'Restart the scanner',
-	config_reboot_desc: 'Restarts the scanner. The app will reload automatically once it is back.',
+	config_reboot_label: 'Restart the unit',
+	config_reboot_desc: 'Restarts the unit. The app will reload automatically once it is back.',
 	config_reboot_btn: 'Restart',
 	config_offline_note:
 		'Capturing and reviewing need no internet connection. The external copy and sending to Fisqua do.',
-	config_confirm_reboot_title: 'Restart the scanner?',
-	config_confirm_shutdown_title: 'Shut down the scanner?',
+	config_confirm_reboot_title: 'Restart the unit?',
+	config_confirm_shutdown_title: 'Shut down the unit?',
 	config_confirm_reboot_desc:
-		'The scanner will restart and the app will be back in a moment. Do not unplug the power during the restart.',
+		'The unit will restart and the app will be back in a moment. Do not unplug the power during the restart.',
 	config_confirm_shutdown_desc:
 		'Wait for the screen to go dark before unplugging the power. Any capture in progress must finish first.',
 	config_sending: 'Sending…',
 	config_confirm_reboot_btn: 'Yes, restart',
 	config_confirm_shutdown_btn: 'Yes, shut down',
-	config_shutting_down: 'Shutting down the scanner…',
+	config_shutting_down: 'Shutting down the unit…',
 	config_shutdown_overlay_desc: 'You can unplug the power once the screen goes dark.',
-	config_rebooting: 'Restarting the scanner…',
+	config_rebooting: 'Restarting the unit…',
 	config_reboot_overlay_desc: 'The app will be back in a moment. Do not unplug the power.',
-	config_err_power_unavailable: 'Power control is not available on this scanner.',
+	config_err_power_unavailable: 'Power control is not available on this unit.',
 	config_err_session_expired: 'Your session expired. Log in again to shut down or restart.',
 	config_err_operation: 'The operation could not be completed.',
 
@@ -1108,7 +1108,7 @@ export const en: Messages = {
 	// NEH-248: an image freed from the card (RecordImageDisplay.svelte)
 	freed_title: 'Image stored offsite',
 	freed_where:
-		'This file is kept outside the scanner, in the offsite copy, to leave room on the SD card.',
+		'This file is kept outside the unit, in the offsite copy, to leave room on the SD card.',
 	freed_nothing_lost:
 		'Nothing is lost: Captua verified the offsite copy before it removed the file from the SD card.',
 	freed_restore_hint:
@@ -1119,7 +1119,7 @@ export const en: Messages = {
 	// NEH-380: the export, or the image ZIP, of a volume with freed files on a unit that cannot restore.
 	export_freed_no_restore:
 		"This volume's images are only in the offsite copy, which this unit cannot read, so the volume cannot be exported here.",
-	freed_thumbnail_note: 'What you see is the thumbnail, which Captua keeps on the scanner.',
+	freed_thumbnail_note: 'What you see is the thumbnail, which Captua keeps on the unit.',
 	col_export_blocked_title: 'Cannot export yet',
 	col_export_blocked_desc:
 		'All records must be approved before exporting. The following are not approved yet:',
@@ -1152,9 +1152,9 @@ export const en: Messages = {
 		return `${ids.length === 1 ? 'Record' : 'Records'} ${shown}${rest > 0 ? ` and ${formatCount(rest, 'en')} more` : ''}`;
 	},
 	col_manifest_rule_tenant_missing:
-		'No tenant is configured on this scanner, so the manifest has no place in the offsite copy. Ask whoever manages the scanner to set CAPTUA_OFFSITE_TENANT and restart Captua.',
+		'No tenant is configured on this unit, so the manifest has no place in the offsite copy. Ask whoever manages the unit to set CAPTUA_OFFSITE_TENANT and restart Captua.',
 	col_manifest_rule_tenant_invalid:
-		'The tenant configured on this scanner is not valid. Ask whoever manages the scanner to correct CAPTUA_OFFSITE_TENANT and restart Captua.',
+		'The tenant configured on this unit is not valid. Ask whoever manages the unit to correct CAPTUA_OFFSITE_TENANT and restart Captua.',
 	col_manifest_rule_no_stem:
 		'The volume has no file name stem, so its images have no names Fisqua can read. Give the volume its stem (its Fisqua reference code).',
 	col_manifest_rule_no_project:
@@ -1182,13 +1182,13 @@ export const en: Messages = {
 	col_manifest_rule_page_key_repeated:
 		'More than one image is stored under the same name, and Fisqua names each page by it. Those records have to be captured again.',
 	col_manifest_rule_sha256_missing:
-		'The capture manifest holds no valid SHA-256 checksum for some images. Ask whoever manages the scanner to run the integrity check on the volume and resolve what it reports.',
+		'The capture manifest holds no valid SHA-256 checksum for some images. Ask whoever manages the unit to run the integrity check on the volume and resolve what it reports.',
 	col_manifest_rule_preview_sha256_missing:
-		'No SHA-256 checksum is recorded for the previews of some RAW images, which were captured before Captua recorded it. Ask whoever manages the scanner to run backfill-preview-digests for this volume on the scanner, then export again.',
+		'No SHA-256 checksum is recorded for the previews of some RAW images, which were captured before Captua recorded it. Ask whoever manages the unit to run backfill-preview-digests for this volume on the unit, then export again.',
 	col_manifest_rule_no_pages:
 		'No record sent for review or approved has an image, so Fisqua has no page to register. Send records with images for review.',
 	col_manifest_rule_reference_code_differs:
-		"The volume's Fisqua reference code differs from its stem, so Captua does not send it to Fisqua. The reference code cannot be changed here: ask whoever manages the scanner to make the reference code and the stem agree, then withdraw the volume from review and send it for review again.",
+		"The volume's Fisqua reference code differs from its stem, so Captua does not send it to Fisqua. The reference code cannot be changed here: ask whoever manages the unit to make the reference code and the stem agree, then withdraw the volume from review and send it for review again.",
 	col_manifest_rule_other: 'Fisqua would refuse the file for another reason.',
 	col_manifest_err_title: 'Could not download the capture manifest',
 	col_manifest_err_not_found:
@@ -1677,7 +1677,7 @@ export const en: Messages = {
 	backup_ind_unknown: 'Could not check the state of the offsite copy',
 	backup_section_title: 'Offsite copy',
 	backup_section_desc:
-		'Once a day, Captua copies the catalog to the destination configured when the scanner was installed, and verifies that the copy is complete.',
+		'Once a day, Captua copies the catalog to the destination configured when the unit was installed, and verifies that the copy is complete.',
 	backup_section_catalogue:
 		'The catalog is the database that links each image to its project, its volume and its place in that volume.',
 	backup_section_scope: 'This copy does not include the image files.',
@@ -1691,12 +1691,12 @@ export const en: Messages = {
 			? 'The last verified copy is from yesterday.'
 			: `The last verified copy is from ${date}.`,
 	backup_cfg_never: 'No copy has been verified yet.',
-	backup_cfg_retry: 'While the scanner is on, Captua retries the copy from time to time.',
-	backup_cfg_off: 'The offsite copy is not configured on this scanner.',
-	backup_cfg_local: 'In the current mode, Captua keeps the catalog only on this scanner.',
+	backup_cfg_retry: 'While the unit is on, Captua retries the copy from time to time.',
+	backup_cfg_off: 'The offsite copy is not configured on this unit.',
+	backup_cfg_local: 'In the current mode, Captua keeps the catalog only on this unit.',
 	backup_cfg_unknown: 'Could not check the state of the offsite copy.',
 	backup_cfg_last_file: 'File of the last copy',
-	backup_cfg_locked: 'This is set up when the scanner is installed and cannot be changed here.',
+	backup_cfg_locked: 'This is set up when the unit is installed and cannot be changed here.',
 
 	// ── Offsite copy of the images (NEH-248, offsite-state.ts) ─────────────
 	offsite_vol_label: 'Offsite copy of this volume',
@@ -1707,12 +1707,12 @@ export const en: Messages = {
 	offsite_vol_attention: (refused: number, verified: number, total: number, pending: number) =>
 		`${refused === 1 ? '1 file needs' : `${formatCount(refused, 'en')} files need`} attention · ${formatCount(verified, 'en')} of ${formatCount(total, 'en')} verified, ${formatCount(pending, 'en')} pending`,
 	offsite_attention_help:
-		'The offsite copy already holds a different file with the same name. Let whoever administers the scanner know.',
+		'The offsite copy already holds a different file with the same name. Let whoever administers the unit know.',
 	offsite_vol_empty: 'Offsite copy: no files to copy yet',
 	offsite_vol_no_stem: 'Not stored offsite: this volume has no stem',
 	offsite_vol_off: 'Offsite copy of images not configured',
 	offsite_vol_misconfigured: 'Offsite copy of images configured incorrectly',
-	offsite_vol_mode_off: "Scanner only: Captua keeps this volume's images on the scanner",
+	offsite_vol_mode_off: "Scanner only: Captua keeps this volume's images on the unit",
 	// A volume Captua keeps on the unit (NEH-320).
 	offsite_vol_kept: "Captua keeps this volume's images only on the unit",
 	kept_release_action: 'Include in the current mode',
@@ -1748,10 +1748,10 @@ export const en: Messages = {
 		return `last verified on ${date} at ${time}`;
 	},
 	offsite_unit_title: 'Image files',
-	offsite_unit_off: 'The offsite copy of the image files is not configured on this scanner.',
-	offsite_unit_mode_off: 'In the current mode, Captua keeps the image files only on this scanner.',
+	offsite_unit_off: 'The offsite copy of the image files is not configured on this unit.',
+	offsite_unit_mode_off: 'In the current mode, Captua keeps the image files only on this unit.',
 	offsite_unit_misconfigured:
-		'The offsite copy of the image files is not configured correctly on this scanner. Let whoever administers it know.',
+		'The offsite copy of the image files is not configured correctly on this unit. Let whoever administers it know.',
 	offsite_unit_empty: 'There are no image files to copy yet.',
 	offsite_unit_volumes: (received: number, volumes: number) =>
 		`${formatCount(received, 'en')} of ${formatCount(volumes, 'en')} ${volumes === 1 ? 'volume' : 'volumes'} stored offsite in full.`,
@@ -1838,23 +1838,23 @@ export const en: Messages = {
 		'Fisqua refused the capture manifest as too large, without naming a problem.',
 	fisqua_problem_from_fisqua: (message: string): string => `From Fisqua: ${message}`,
 	fisqua_incident_object_missing:
-		'Fisqua could not find some files in the offsite copy that Captua had already verified there. This needs investigating: ask whoever manages the scanner to check the offsite copy. The missing files are listed below.',
+		'Fisqua could not find some files in the offsite copy that Captua had already verified there. This needs investigating: ask whoever manages the unit to check the offsite copy. The missing files are listed below.',
 	fisqua_role_single: 'Single image',
 	fisqua_kind_capture: 'Master file',
 	fisqua_kind_preview: 'Preview',
 	fisqua_history: (n: number): string => `Earlier sends (${formatCount(n, 'en')})`,
 	fisqua_cfg_token:
-		'Fisqua does not accept the token configured on this scanner, so Captua has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the scanner to correct CAPTUA_FISQUA_TOKEN and restart Captua.',
+		'Fisqua does not accept the token configured on this unit, so Captua has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the unit to correct CAPTUA_FISQUA_TOKEN and restart Captua.',
 	fisqua_cfg_not_found:
-		'Fisqua does not recognize the address configured on this scanner, so Captua has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the scanner to correct CAPTUA_FISQUA_ENV, CAPTUA_FISQUA_BASE_URL or CAPTUA_OFFSITE_TENANT and restart Captua.',
+		'Fisqua does not recognize the address configured on this unit, so Captua has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the unit to correct CAPTUA_FISQUA_ENV, CAPTUA_FISQUA_BASE_URL or CAPTUA_OFFSITE_TENANT and restart Captua.',
 	fisqua_cfg_redirect:
-		'The Fisqua address configured on this scanner redirects to another address. Captua does not follow it, so that the token is not sent elsewhere, and has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the scanner to correct CAPTUA_FISQUA_ENV or CAPTUA_FISQUA_BASE_URL and restart Captua.',
+		'The Fisqua address configured on this unit redirects to another address. Captua does not follow it, so that the token is not sent elsewhere, and has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the unit to correct CAPTUA_FISQUA_ENV or CAPTUA_FISQUA_BASE_URL and restart Captua.',
 	fisqua_cfg_version:
-		'Fisqua does not read the capture manifests this version of Captua writes, so Captua has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the scanner to update Captua or Fisqua.',
+		'Fisqua does not read the capture manifests this version of Captua writes, so Captua has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the unit to update Captua or Fisqua.',
 	fisqua_cfg_other:
-		"Fisqua does not accept this scanner's configuration, so Captua has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the scanner to check its Fisqua settings and restart Captua.",
+		"Fisqua does not accept this unit's configuration, so Captua has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the unit to check its Fisqua settings and restart Captua.",
 	fisqua_unit_title: 'Fisqua',
-	fisqua_unit_off: 'Sending to Fisqua is not configured on this scanner.',
+	fisqua_unit_off: 'Sending to Fisqua is not configured on this unit.',
 	fisqua_unit_env_production:
 		"Captua sends each volume's capture manifest to Fisqua once the volume is in review and its offsite copy is complete.",
 	fisqua_unit_env_staging:
@@ -1950,9 +1950,9 @@ export const en: Messages = {
 	offsite_err_listing:
 		'Captua could not reach the offsite copy, so it checked and removed nothing. Try again later.',
 	offsite_err_no_read_remote:
-		'This scanner is not set up to restore: it needs read access to the offsite copy. Ask whoever installed the scanner to set it up.',
+		'This unit is not set up to restore: it needs read access to the offsite copy. Ask whoever installed the unit to set it up.',
 	offsite_err_not_in_own_folder:
-		"Some of this volume's files are not yet in the volume's own folder, so Captua cannot free or restore them. Captua moves them there at startup: restart the scanner and try again. If Captua still cannot free or restore them after the restart, tell an administrator.",
+		"Some of this volume's files are not yet in the volume's own folder, so Captua cannot free or restore them. Captua moves them there at startup: restart the unit and try again. If Captua still cannot free or restore them after the restart, tell an administrator.",
 	offsite_err_job_running:
 		'Captua is already freeing or restoring files of this volume. Wait for it to finish.',
 	offsite_err_drive_unavailable:
@@ -1974,8 +1974,8 @@ export const en: Messages = {
 		"Captua could not be reached while it worked. It may still be working: check the volume's offsite copy line in a few minutes.",
 	offsite_reason_no_preview_digest: (n: number): string =>
 		n === 1
-			? '1 preview has no SHA-256 checksum recorded yet. Captua keeps it on the SD card, because that checksum can only be computed from the file on the scanner.'
-			: `${formatCount(n, 'en')} previews have no SHA-256 checksum recorded yet. Captua keeps them on the SD card, because that checksum can only be computed from the file on the scanner.`,
+			? '1 preview has no SHA-256 checksum recorded yet. Captua keeps it on the SD card, because that checksum can only be computed from the file on the unit.'
+			: `${formatCount(n, 'en')} previews have no SHA-256 checksum recorded yet. Captua keeps them on the SD card, because that checksum can only be computed from the file on the unit.`,
 	offsite_reason_not_in_bucket: (n: number): string =>
 		n === 1
 			? '1 file is not in the offsite copy.'
@@ -2010,8 +2010,8 @@ export const en: Messages = {
 			: `Captua could not remove ${formatCount(n, 'en')} files from the SD card.`,
 	offsite_reason_outside_storage: (n: number): string =>
 		n === 1
-			? "1 file has a path outside the scanner's storage."
-			: `${formatCount(n, 'en')} files have a path outside the scanner's storage.`,
+			? "1 file has a path outside the unit's storage."
+			: `${formatCount(n, 'en')} files have a path outside the unit's storage.`,
 	offsite_reason_local_file_differs: (n: number): string =>
 		n === 1
 			? 'For 1 file, the SD card already holds a different file with the same name; Captua left it as it was.'
@@ -3175,6 +3175,6 @@ export const en: Messages = {
 	offsite_err_other: 'Captua could not save the offsite settings.',
 
 	// ── API client messages ──────────────────────────────────────────────────
-	api_power_ack: 'Command received. The scanner will run it in a few seconds.',
+	api_power_ack: 'Command received. The unit will run it in a few seconds.',
 	api_request_failed: 'Request failed'
 };

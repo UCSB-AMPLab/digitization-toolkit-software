@@ -24,7 +24,7 @@ describe('Scanner only mode: the catalogue copy (NEH-319)', () => {
 			'En el modo actual, Captua guarda el catálogo solo en este equipo.'
 		);
 		expect(en.backup_cfg_local).toBe(
-			'In the current mode, Captua keeps the catalog only on this scanner.'
+			'In the current mode, Captua keeps the catalog only on this unit.'
 		);
 	});
 
@@ -33,7 +33,7 @@ describe('Scanner only mode: the catalogue copy (NEH-319)', () => {
 			'Una vez al día, Captua copia el catálogo al destino que se configuró al instalar el equipo y verifica que la copia está completa.'
 		);
 		expect(en.backup_section_desc).toBe(
-			'Once a day, Captua copies the catalog to the destination configured when the scanner was installed, and verifies that the copy is complete.'
+			'Once a day, Captua copies the catalog to the destination configured when the unit was installed, and verifies that the copy is complete.'
 		);
 		expect(es.backup_section_catalogue).toBe(
 			'El catálogo es la base de datos que relaciona cada imagen con su proyecto, su volumen y el lugar que ocupa en él.'
@@ -48,7 +48,7 @@ describe('Scanner only mode: the catalogue copy (NEH-319)', () => {
 			'Mientras el equipo está encendido, Captua vuelve a intentar la copia cada cierto tiempo.'
 		);
 		expect(en.backup_cfg_retry).toBe(
-			'While the scanner is on, Captua retries the copy from time to time.'
+			'While the unit is on, Captua retries the copy from time to time.'
 		);
 	});
 });
