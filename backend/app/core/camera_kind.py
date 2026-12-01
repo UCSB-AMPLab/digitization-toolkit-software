@@ -23,6 +23,13 @@ this unit cannot import is never the fallback. A backend built
 without the lifespan (a hardware test, a script) with CAMERA_BACKEND unset
 is resolved the same way by the guard itself.
 
+The kind picamera2 (Pi cameras) has two drivers. Where picamera2 can be
+imported it is the picamera2 driver; where it cannot and rpicam-still is on
+PATH (Raspberry Pi OS Trixie), it is the rpicam-still driver, `subprocess`
+in capture.service (pi_camera_driver, NEH-455). The kind an administrator
+sees, stores and is remembered as last used stays picamera2 either way, and
+the kind counts as available with either driver.
+
 Detection claims no device. libcamera's camera list
 (Picamera2.global_camera_info) enumerates without acquiring a camera.
 Canon bodies are found by the vendor and product ids of every USB
@@ -429,9 +436,37 @@ _rpicam_available = _real_rpicam_available
 _rpicam_count = _real_rpicam_count
 
 
+# The driver name of rpicam-still in capture.service._BACKEND_CONSTRUCTORS.
+RPICAM = "subprocess"
+
+
+def pi_camera_driver() -> Optional[str]:
+    """The driver that serves the Pi camera kind (picamera2) on this unit.
+
+    "picamera2" where picamera2 can be imported; "subprocess" (rpicam-still)
+    where it cannot and rpicam-still is on PATH, as on Raspberry Pi OS
+    Trixie, whose picamera2 is built for Python 3.13 and not the backend's
+    3.11 (NEH-455); None with neither. The one place this is decided:
+    _kinds_available reads it for the kind's availability, and
+    capture.service.get_camera_backend for the driver it builds.
+    """
+    if _availability().get(PICAMERA2, False):
+        return PICAMERA2
+    if _rpicam_available():
+        return RPICAM
+    return None
+
+
+def _kinds_available() -> dict:
+    """Per kind, whether this unit has a driver for it: its library, or for Pi cameras either of their drivers."""
+    available = dict(_availability())
+    available[PICAMERA2] = pi_camera_driver() is not None
+    return available
+
+
 def driver_available(kind: str) -> bool:
-    """Whether this unit can import the driver library for `kind`."""
-    return bool(_availability().get(kind, False))
+    """Whether this unit has a driver for `kind` (_kinds_available)."""
+    return bool(_kinds_available().get(kind, False))
 
 
 def detect() -> dict:
@@ -472,14 +507,14 @@ def resolve() -> Resolution:
 def _resolve_without_explicit() -> Resolution:
     """Detection, then the kind last used, then picamera2."""
     detection = detect()
-    available = _availability()
+    available = _kinds_available()
     # Where picamera2 cannot be imported, its Pi count is unknown. With
     # rpicam-still on PATH, the cameras rpicam-still lists are that count;
     # a listing that fails, times out or cannot be read leaves it unknown.
     # A unit with neither picamera2 nor rpicam-still cannot drive Pi
     # cameras, so for choosing a kind its unknown Pi count is 0.
-    if detection["connected"][PICAMERA2] is None and not available[PICAMERA2]:
-        if _rpicam_available():
+    if detection["connected"][PICAMERA2] is None and pi_camera_driver() != PICAMERA2:
+        if pi_camera_driver() == RPICAM:
             listed = _probe(_rpicam_count, "rpicam-still camera list")
             if listed is not None:
                 detection = _summary({**detection["connected"], PICAMERA2: int(listed)})
@@ -525,6 +560,8 @@ def apply_at_startup() -> Resolution:
     _ignored_environment = resolution.ignored
     _in_effect = {"kind": _canonical(resolution.kind), "source": resolution.source}
     logger.info("Camera kind %s (%s)", _in_effect["kind"], resolution.source)
+    if _in_effect["kind"] == PICAMERA2 and pi_camera_driver() == RPICAM:
+        logger.info("Pi cameras through rpicam-still: picamera2 cannot be imported")
     return resolution
 
 
@@ -618,7 +655,9 @@ def _held(backend) -> Optional[int]:
 #   mixed      two or more kinds with a measured count > 0
 #   mismatch   the kind in effect has a measured 0 and another kind a measured
 #              count > 0; an unknown count never makes a mismatch
-#   available  per kind, whether its driver library can be imported here
+#   available  per kind, whether this unit has a driver for it: its library
+#              can be imported, or, for picamera2, rpicam-still serves it
+#              where picamera2 cannot be imported (pi_camera_driver)
 #   stored     the administrator's stored choice, or null
 #   pending_restart  the stored choice differs from the one this process
 #              started with (null counts as a value): the next start
@@ -658,7 +697,7 @@ def report(backend) -> dict:
         "pending_restart": stored != _applied_choice,
         "detected": found["detected"],
         "connected": connected,
-        "available": _availability(),
+        "available": _kinds_available(),
         "mixed": found["mixed"],
         "mismatch": mine == 0 and any(_measured_positive(n) for k, n in connected.items() if k != key),
         "ignored_environment": _ignored_environment,
