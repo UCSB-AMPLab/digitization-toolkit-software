@@ -3,7 +3,6 @@
 # an ordinary user. Every suite runs, after a failed one too, so the run lists them all.
 #
 # Not run here:
-#   provision-hostname.test.sh   12 known failures (NEH-447).
 #   bridge-update.sh, bridge-crossing-record.sh   fixtures that other suites read, not suites.
 #
 # restore-data-check.test.sh needs docker and the postgres image docker-compose.yml pins;
@@ -85,6 +84,10 @@ jobs:
       - name: provision-clock
         if: ${{ !cancelled() }}
         run: bash scripts/tests/provision-clock.test.sh
+
+      - name: provision-hostname
+        if: ${{ !cancelled() }}
+        run: bash scripts/tests/provision-hostname.test.sh
 
       - name: provision-rclone
         if: ${{ !cancelled() }}
