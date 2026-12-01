@@ -58,6 +58,7 @@
 		STORAGE_ALERT_THRESHOLD
 	} from '$lib/storage-usage';
 	import PowerControl from '$lib/components/PowerControl.svelte';
+	import { describeLogEntry, SYSTEM_LOG_LIMIT } from '$lib/system-log';
 
 	let storageInfo = $state<StorageInfo | null>(null);
 	let storageLoading = $state(true);
@@ -266,7 +267,7 @@
 		logsLoading = true;
 		logsError = null;
 		try {
-			logs = await systemApi.getLogs({ limit: 50 });
+			logs = await systemApi.getLogs({ limit: SYSTEM_LOG_LIMIT });
 		} catch {
 			logsError = $m.config_err_logs;
 		} finally {
@@ -296,39 +297,6 @@
 			});
 		} catch {
 			return iso;
-		}
-	}
-
-	function formatLogMessage(log: SystemLogEntry): { before: string; bold: string; after: string } {
-		const subject = log.subject ?? '';
-		const actor = log.actor ?? $m.log_actor_system;
-		switch (log.action) {
-			case 'login_success':
-				return { before: $m.log_user_prefix, bold: actor, after: $m.log_login_success_suffix };
-			case 'login_failed':
-				return {
-					before: $m.log_login_failed_prefix,
-					bold: actor,
-					after: log.detail ? $m.log_login_failed_detail(log.detail) : '.'
-				};
-			case 'user_created':
-				return { before: $m.log_user_prefix, bold: subject, after: $m.log_created_by_m(actor) };
-			case 'project_created':
-				return { before: $m.log_project_prefix, bold: subject, after: $m.log_created_by_m(actor) };
-			case 'project_deleted':
-				return { before: $m.log_project_prefix, bold: subject, after: $m.log_deleted_by_m(actor) };
-			case 'collection_created':
-				return {
-					before: $m.log_collection_prefix,
-					bold: subject,
-					after: $m.log_created_by_f(actor)
-				};
-			default:
-				return {
-					before: log.action.replace(/_/g, ' '),
-					bold: subject,
-					after: log.detail ? $m.log_detail_suffix(log.detail) : ''
-				};
 		}
 	}
 </script>
@@ -692,7 +660,7 @@
 			<button class="config-row logs-expand-row" onclick={toggleLogs}>
 				<div class="row-info">
 					<span class="row-label">{$m.config_system_logs}</span>
-					<span class="row-desc">{$m.config_system_logs_desc}</span>
+					<span class="row-desc">{$m.config_system_logs_desc(SYSTEM_LOG_LIMIT)}</span>
 				</div>
 				<svg
 					width="14"
@@ -720,14 +688,12 @@
 						<p class="logs-status">{$m.config_logs_empty}</p>
 					{:else}
 						{#each logs as log (log.id)}
-							{@const parts = formatLogMessage(log)}
+							{@const line = describeLogEntry(log, $m)}
 							<div class="log-row">
 								<span class="log-time">{formatLogTime(log.created_at)}</span>
 								<span class="log-level" style="color:{levelColor(log.level)}">[{log.level}]</span>
 								<span class="log-msg">
-									{parts.before}
-									{#if parts.bold}<strong>{parts.bold}</strong>{/if}
-									{parts.after}
+									{line.text}{#if line.detail}{$m.log_detail_suffix(line.detail)}{/if}
 								</span>
 							</div>
 						{/each}
@@ -1009,10 +975,6 @@
 		color: var(--color-light-grey);
 		flex: 1;
 		line-height: 1.5;
-	}
-	.log-msg strong {
-		color: var(--color-light);
-		font-weight: var(--fw-semibold);
 	}
 
 	/* ── Device / storage panel ─────────────────────────────── */

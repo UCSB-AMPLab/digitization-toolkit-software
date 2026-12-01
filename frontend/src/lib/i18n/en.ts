@@ -427,19 +427,167 @@ export const en: Messages = {
 	diag_camera_kind_available_none: 'None',
 	config_section_diagnostics: 'Diagnostics',
 	config_system_logs: 'System activity',
-	config_system_logs_desc: 'Recent activity — last hour',
+	config_system_logs_desc: (n: number) => `The ${n} most recent events, newest first.`,
 	config_logs_loading: 'Loading recent activity…',
 	config_logs_empty: 'No activity recorded yet.',
 	config_err_logs: 'Could not load the system activity.',
-	log_user_prefix: 'User ',
-	log_login_success_suffix: ' logged in successfully.',
-	log_login_failed_prefix: 'Failed login attempt. User: ',
-	log_login_failed_detail: (detail: string) => ` (${detail}).`,
-	log_created_by_m: (actor: string) => ` created by ${actor}.`,
-	log_created_by_f: (actor: string) => ` created by ${actor}.`,
-	log_deleted_by_m: (actor: string) => ` deleted by ${actor}.`,
-	log_project_prefix: 'Project ',
-	log_collection_prefix: 'Volume ',
+	// The wording of each event in System activity (NEH-452), by its action.
+	log_event_login_success: (a: string) => `${a} signed in.`,
+	log_event_login_failed: (a: string) => `Failed sign-in as ${a}.`,
+	log_event_login_throttled: (a: string) =>
+		`Captua refused a sign-in as ${a} after too many failed attempts.`,
+	log_event_user_created: (a: string, s: string) => `${a} created the account ${s}.`,
+	log_event_user_deleted: (a: string, s: string) => `${a} deleted the account ${s}.`,
+	log_event_user_activated: (a: string, s: string) => `${a} activated the account ${s}.`,
+	log_event_user_deactivated: (a: string, s: string) => `${a} deactivated the account ${s}.`,
+	log_event_user_password_set: (a: string, s: string) => `${a} set a new password for ${s}.`,
+	log_event_user_password_changed: (a: string) => `${a} changed their own password.`,
+	log_event_testing_account_created: (a: string, s: string) =>
+		`${a} created the testing account ${s}.`,
+	log_event_testing_account_changed: (a: string, s: string) =>
+		`${a} changed the testing account ${s}.`,
+	log_event_project_created: (a: string, s: string) => `${a} created the project ${s}.`,
+	log_event_project_deleted: (a: string, s: string) => `${a} deleted the project ${s}.`,
+	log_event_project_rename_not_completed: 'Captua could not finish renaming a project.',
+	log_event_default_project_set: (a: string, s: string) => `${a} set the default project to ${s}.`,
+	log_event_collection_created: (a: string, s: string) => `${a} created the volume ${s}.`,
+	log_event_volume_created_override: (a: string, s: string) =>
+		`${a} created the volume ${s} on the unit, although the unit takes its volumes from Fisqua.`,
+	log_event_collection_renamed: (a: string, s: string) => `${a} renamed the volume ${s}.`,
+	log_event_volume_code_override: (a: string, s: string) =>
+		`${a} changed the code of the volume ${s}, although the unit takes its volumes from Fisqua.`,
+	log_event_collection_moved: (a: string, s: string) => `${a} moved the volume ${s}.`,
+	log_event_collections_moved: (a: string, s: string) =>
+		`${a} moved volumes from one project to another: ${s}.`,
+	log_event_collection_deleted: (a: string, s: string) => `${a} deleted the volume ${s}.`,
+	log_event_collection_promoted: (a: string, s: string) => `${a} sent the volume ${s} for review.`,
+	log_event_collection_taken_back: (a: string, s: string) =>
+		`${a} withdrew the volume ${s} from review.`,
+	log_event_images_renumbered: (a: string, s: string) =>
+		`${a} renumbered the images of the volume ${s}.`,
+	log_event_export_started: (a: string, s: string) => `${a} started an export of the volume ${s}.`,
+	log_event_capture_manifest_exported: (a: string, s: string) =>
+		`${a} exported the capture manifest of ${s}.`,
+	log_event_annotation_deleted: (a: string, s: string) => `${a} deleted an annotation (${s}).`,
+	log_event_missing_page_marked: (a: string, s: string) =>
+		`${a} marked a missing page in the record ${s}.`,
+	log_event_missing_record_closed: (a: string, s: string) =>
+		`${a} closed the missing page of the record ${s}.`,
+	log_event_missing_record_reopened: (a: string, s: string) =>
+		`${a} reopened the missing page of the record ${s}.`,
+	log_event_missing_openings_marked: (a: string, s: string) =>
+		`${a} marked missing openings in ${s}.`,
+	log_event_digitisation_list_imported: (a: string, s: string) =>
+		`${a} imported the digitization list ${s}.`,
+	log_event_list_import_override: (a: string, s: string) =>
+		`${a} imported the digitization list ${s}, although the unit takes its volumes from Fisqua.`,
+	log_event_digitisation_list_item_marked_done: (a: string, s: string) =>
+		`${a} marked an item of the list ${s} as done.`,
+	log_event_digitisation_list_item_unmarked: (a: string, s: string) =>
+		`${a} marked an item of the list ${s} as not done.`,
+	log_event_fisqua_queue_applied: (a: string, s: string) =>
+		`Captua applied the queue from Fisqua: ${s}.`,
+	log_event_fisqua_decisions_applied: (a: string, s: string) =>
+		`Captua applied the review decisions from Fisqua to ${s}.`,
+	log_event_fisqua_decisions_stale: (a: string, s: string) =>
+		`Captua set aside review decisions from Fisqua for ${s}, made on another version of the volume.`,
+	log_event_fisqua_object_missing: (a: string, s: string) =>
+		`Fisqua did not find in the offsite copy some files of ${s} that Captua had verified there.`,
+	log_event_new_volume_started: (a: string, s: string) => `${a} started capturing the volume ${s}.`,
+	log_event_recapture_volume_completed: (a: string, s: string) =>
+		`${a} finished the recaptures of the volume ${s}.`,
+	log_event_rescan_volume_completed: (a: string, s: string) =>
+		`${a} finished rescanning the volume ${s}.`,
+	log_event_capture_counter_raised: (a: string, s: string) =>
+		`Captua raised the capture counter of ${s}.`,
+	log_event_capture_format_mismatch: (a: string, s: string) =>
+		`A camera captured in a format other than the one set (${s}).`,
+	log_event_volume_rebuilt: (a: string, s: string) =>
+		`Captua rebuilt the records of ${s} from its files.`,
+	log_event_preview_digests_backfilled: (a: string, s: string) =>
+		`Captua recorded the missing checksums of the previews of ${s}.`,
+	log_event_volume_captures_adopted: (a: string, s: string) =>
+		`${a} moved the captures into the volume ${s}.`,
+	log_event_volume_captures_adoption_reverted: (a: string, s: string) =>
+		`Captua stopped moving the captures into ${s} and put them back.`,
+	log_event_volume_captures_adoption_finish_pending: (a: string, s: string) =>
+		`Captua moved the captures into ${s} and finishes the move at the next start.`,
+	log_event_volume_captures_adoption_not_restored: (a: string, s: string) =>
+		`Captua could not put back some captures it was moving into ${s}.`,
+	log_event_volume_captures_adoption_outcome_unknown: (a: string, s: string) =>
+		`Captua does not know whether it finished moving the captures into ${s}.`,
+	log_event_volume_captures_adoption_completed_at_startup: (a: string, s: string) =>
+		`At start-up, Captua finished moving the captures into ${s}.`,
+	log_event_volume_captures_adoption_reverted_at_startup: (a: string, s: string) =>
+		`At start-up, Captua put back the captures it was moving into ${s}.`,
+	log_event_volume_captures_adoption_unfinished: (a: string, s: string) =>
+		`Captua could neither finish nor undo moving the captures into ${s}.`,
+	log_event_volume_captures_adoption_repaired: (a: string, s: string) =>
+		`${a} repaired the captures left half moved into ${s}.`,
+	log_event_volume_freed: (a: string, s: string) =>
+		`Space on the card was freed for the volume ${s}.`,
+	log_event_volume_restored: (a: string, s: string) =>
+		`Files of the volume ${s} were restored to the card from the offsite copy.`,
+	log_event_volume_kept_on_unit: (a: string, s: string) =>
+		`${a} kept the images of the volume ${s} only on the unit.`,
+	log_event_volume_released_from_unit: (a: string, s: string) =>
+		`${a} stopped keeping the images of the volume ${s} only on the unit.`,
+	log_event_kept_volumes_kept: (a: string) =>
+		`On leaving "Scanner only", ${a} kept the images of some volumes only on the unit.`,
+	log_event_kept_volumes_released: (a: string) =>
+		`${a} stopped keeping the images of some volumes only on the unit.`,
+	log_event_image_upload_run: (a: string, s: string) =>
+		`Captua ran an upload to the offsite copy (${s}).`,
+	log_event_image_upload_refused: (a: string, s: string) =>
+		`Captua could not upload a file to the offsite copy: ${s}.`,
+	log_event_image_upload_adopted: (a: string, s: string) =>
+		`Captua matched files already in the offsite copy to ${s}.`,
+	log_event_catalogue_backup_verified: (a: string, s: string) =>
+		`Captua verified the offsite copy of the catalog ${s}.`,
+	log_event_catalogue_backup_failed: 'Captua could not make the offsite copy of the catalog.',
+	log_event_integrity_check: (a: string) => `${a} ran an integrity check.`,
+	log_event_storage_mount: (a: string, s: string) => `${a} mounted the drive ${s}.`,
+	log_event_storage_unmount: (a: string, s: string) => `${a} unmounted ${s}.`,
+	log_event_storage_activated: (a: string, s: string) => `${a} chose ${s} to store the captures.`,
+	log_event_storage_reset: (a: string) =>
+		`${a} went back to the internal storage for the captures.`,
+	log_event_network_join: (a: string, s: string) => `${a} connected the unit to the network ${s}.`,
+	log_event_network_forget: (a: string, s: string) =>
+		`${a} removed the network ${s} from the unit.`,
+	log_event_power_poweroff: (a: string) => `${a} shut down the unit.`,
+	log_event_power_reboot: (a: string) => `${a} restarted the unit.`,
+	log_event_camera_kind_changed: (a: string, s: string) => `${a} set the kind of camera to ${s}.`,
+	log_event_camera_kind_cleared: (a: string) =>
+		`${a} cleared the kind of camera, so Captua detects it at start-up.`,
+	log_event_unit_mode_initialised: "Captua set the unit's first mode.",
+	log_event_unit_mode_changed: (a: string) => `${a} changed the unit's mode.`,
+	log_event_unit_mode_resent: (a: string) => `${a} sent the unit's mode to Fisqua again.`,
+	log_event_unit_projects_changed: (a: string) => `${a} changed whether the unit uses projects.`,
+	log_event_unit_timezone_changed: (a: string) => `${a} changed the unit's time zone.`,
+	log_event_unit_default_language_changed: (a: string) => `${a} changed the unit's language.`,
+	log_event_unit_capture_key_changed: (a: string) => `${a} changed the capture key.`,
+	log_event_unit_colour_card_shots_changed: (a: string) =>
+		`${a} changed the setting for color card shots.`,
+	log_event_offsite_settings_saved: (a: string) => `${a} saved the offsite settings.`,
+	log_event_offsite_settings_refused: 'Captua did not save the offsite settings.',
+	log_event_testing_space_changed: (a: string) => `${a} changed the testing settings.`,
+	log_event_testing_space_cleared: (a: string) => `${a} emptied the testing space.`,
+	log_event_testing_expired_purged: 'Captua removed the testing material whose term had ended.',
+	log_event_testing_purge_failed: 'Captua could not remove the testing material.',
+	log_event_testing_purge_file_left: 'Captua could not remove a testing file.',
+	log_event_testing_purge_item_failed: 'Captua could not remove part of the testing material.',
+	log_event_testing_purge_root_unreadable:
+		'Captua could not read a storage location of testing material and left it for later.',
+	log_event_testing_usb_copy_started: (a: string, s: string) =>
+		`${a} started copying ${s} to a USB drive.`,
+	log_event_testing_usb_copy_ended: (a: string, s: string) =>
+		`Captua finished copying ${s} to a USB drive.`,
+	log_event_login_failed_inactive: (a: string) =>
+		`Failed sign-in as ${a}: the account is deactivated.`,
+	log_event_user_role_changed: (a: string, s: string, from?: string, to?: string) =>
+		from && to
+			? `${a} changed the role of ${s} from ${from} to ${to}.`
+			: `${a} changed the role of ${s}.`,
 	log_detail_suffix: (detail: string) => ` — ${detail}`,
 	log_actor_system: 'system',
 	config_section_maintenance: 'Maintenance',
