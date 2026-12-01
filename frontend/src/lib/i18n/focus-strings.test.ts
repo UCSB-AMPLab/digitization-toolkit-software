@@ -37,7 +37,7 @@ describe('focus check strings', () => {
 		);
 		expect(en.focus_test_empty).toBe('No test capture yet');
 		expect(en.focus_test_step_take).toBe(
-			'Press the pedal or "Take test captures". Each camera focuses and then captures; this can take up to 20 seconds.'
+			'Press the capture key or "Take test captures". Each camera focuses and then captures; this can take up to 20 seconds.'
 		);
 		expect(en.focus_test_step_zoom).toBe(
 			'Zoom in on both captures: the text on the page must be sharp.'
@@ -71,7 +71,7 @@ describe('focus check strings', () => {
 		);
 		expect(es.focus_test_empty).toBe('Todavía no hay captura de prueba');
 		expect(es.focus_test_step_take).toBe(
-			'Presiona el pedal o "Hacer capturas de prueba". Cada cámara enfoca y luego hace la captura; esto puede tardar hasta 20 segundos.'
+			'Presiona la tecla de captura o "Hacer capturas de prueba". Cada cámara enfoca y luego hace la captura; esto puede tardar hasta 20 segundos.'
 		);
 		expect(es.focus_test_step_zoom).toBe(
 			'Acerca las dos capturas y revisa que el texto de la página se vea nítido.'

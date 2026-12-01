@@ -233,7 +233,7 @@ export const en: Messages = {
 	dash_camera_capture_not_connected: 'the camera is not connected',
 	dash_camera_capture_timeout: 'the camera did not deliver the image in time',
 	dash_camera_missing_hint: (side: string) =>
-		`${side}: not detected. Half-press its shutter button to wake it, or reseat its USB cable, then press "Reconnect cameras".`,
+		`${side}: not detected. Check that the camera is on and connected, then press "Reconnect cameras".`,
 	dash_camera_missing_title: 'Captua cannot detect one of the cameras.',
 	dash_cameras_none_title: 'Captua cannot detect either camera.',
 	dash_cameras_none_hint:
@@ -1026,11 +1026,12 @@ export const en: Messages = {
 	col_err_other: 'Other',
 	// One line beneath each reason in "Mark error", saying what it covers.
 	col_err_blurry_gloss: 'The camera or the page moved during the shot, so the image is smeared.',
-	col_err_glare_gloss: 'Light reflects off the page or the glass and hides part of it.',
+	col_err_glare_gloss: 'Light reflects off the page and hides part of it.',
 	col_err_shadows_gloss: 'A shadow falls across the page and darkens or hides part of it.',
 	col_err_focus_gloss: 'The camera focused in front of or behind the page, so the text is soft.',
 	col_err_exposure_gloss: 'The whole image is too dark or too bright to read.',
-	col_err_debris_gloss: 'Dust, hair or dirt on the page, the glass or the lens shows in the image.',
+	col_err_debris_gloss:
+		'Dust, hair or dirt on the page or in front of the lens shows in the image.',
 	col_err_framing_gloss: 'Part of the page is cut off, or the page sits badly in the frame.',
 	col_err_obstruction_gloss: 'A finger, a weight or another object covers part of the page.',
 	col_err_other_gloss: 'Any other problem. Describe it in the note.',
@@ -1335,7 +1336,7 @@ export const en: Messages = {
 	lv_no_signal: 'No signal',
 	lv_check_hw: 'Check the camera connection',
 	lv_camera_missing:
-		'Camera not detected. Half-press its shutter button or reseat the USB cable, then press "Reconnect cameras".',
+		'Camera not detected. Check that the camera is on and connected, then press "Reconnect cameras".',
 	lv_camera_no_image:
 		'The camera is connected but is not sending an image. Turn the camera off and on again. If that does not help, unplug its USB cable and plug it back in.',
 	lv_rotate_ccw: 'Rotate left',
@@ -1369,14 +1370,14 @@ export const en: Messages = {
 	lv_guides_desc: 'Draggable guides (red)',
 	lv_capture_key_current: (chord: string) => `Capture key: ${chord}`,
 	lv_capture_key_desc:
-		'The pedal or key that starts a capture on the capture screen. The unit keeps it for every browser.',
-	lv_capture_key_learn: 'Press the key or pedal to assign',
-	lv_capture_key_learning: 'Press the pedal or key now…',
+		'The key that starts a capture on the capture screen, from the keyboard or from another device that sends it. The unit keeps it for every browser.',
+	lv_capture_key_learn: 'Press the key to assign, or use the device that sends it',
+	lv_capture_key_learning: 'Press the key now…',
 	lv_capture_key_reset: 'Use the default',
 	lv_capture_key_note:
-		'While this key is assigned to capture, pressing it no longer activates the button selected on the capture screen. Make sure the pedal is in ordinary single-key mode, not a macro or repeat mode.',
+		'While this key is assigned to capture, pressing it no longer activates the button selected on the capture screen. If a device other than the keyboard sends this key, set it to send a single key press, not a macro or a repeat.',
 	lv_capture_key_modifier_only: (modifier: string) =>
-		`That device only sent ${modifier}. Press the pedal's actual key, not just a modifier.`,
+		`That device only sent ${modifier}. Press the key itself, not just a modifier.`,
 	lv_capture_key_unbindable: 'That device sent a key this page cannot bind. Try pressing it again.',
 	lv_capture_key_space: 'Space',
 	lv_capture_error: 'Capture failed',
@@ -1504,14 +1505,14 @@ export const en: Messages = {
 	focus_test_step_hold:
 		'Hold the page flat under the cameras, as you do to capture, and keep it still.',
 	focus_test_step_take:
-		'Press the pedal or "Take test captures". Each camera focuses and then captures; this can take up to 20 seconds.',
+		'Press the capture key or "Take test captures". Each camera focuses and then captures; this can take up to 20 seconds.',
 	focus_test_step_zoom: 'Zoom in on both captures: the text on the page must be sharp.',
 	focus_test_step_again: 'If it is not, take the captures again.',
 	focus_test_not_saved: 'These captures are not saved.',
 	// A camera on AF that found no focus (HTTP 504): a lead, four checks and a closing line.
 	focus_no_focus_lead: 'The camera could not focus and did not capture. Check that:',
 	focus_no_focus_cap: 'the lens cap is off',
-	focus_no_focus_light: 'the scanner light is on',
+	focus_no_focus_light: 'there is enough light on the page',
 	focus_no_focus_glass: 'the page is held flat and still',
 	focus_no_focus_page: 'there is a page with text under the camera',
 	focus_no_focus_again: 'Then take the captures again.',

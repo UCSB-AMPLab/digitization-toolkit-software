@@ -249,7 +249,7 @@ export const es = {
 	dash_camera_capture_not_connected: 'la cámara no está conectada',
 	dash_camera_capture_timeout: 'la cámara no entregó la imagen a tiempo',
 	dash_camera_missing_hint: (side: string) =>
-		`${side}: no se detecta. Presiona el disparador hasta la mitad para despertarla o vuelve a conectar el cable USB, y luego presiona "Reconectar cámaras".`,
+		`${side}: no se detecta. Revisa que la cámara esté encendida y conectada, y luego presiona "Reconectar cámaras".`,
 	dash_camera_missing_title: 'Captua no detecta una de las cámaras.',
 	dash_cameras_none_title: 'Captua no detecta ninguna cámara.',
 	dash_cameras_none_hint:
@@ -1081,13 +1081,13 @@ export const es = {
 	// One line beneath each reason in "Mark error", saying what it covers.
 	col_err_blurry_gloss:
 		'La cámara o la página se movió durante la captura y los trazos se ven arrastrados.',
-	col_err_glare_gloss: 'La luz rebota en la página o en el vidrio y no deja ver una parte.',
+	col_err_glare_gloss: 'La luz rebota en la página y no deja ver una parte.',
 	col_err_shadows_gloss: 'Una sombra cae sobre la página y oscurece o tapa una parte.',
 	col_err_focus_gloss:
 		'La cámara enfocó por delante o por detrás de la página y por eso el texto no se ve nítido.',
 	col_err_exposure_gloss: 'Toda la imagen está tan oscura o tan clara que no se puede leer.',
 	col_err_debris_gloss:
-		'En la imagen se ve polvo, un pelo o suciedad que había en la página, el vidrio o el lente.',
+		'En la imagen se ve polvo, un pelo o suciedad que había en la página o delante del lente.',
 	col_err_framing_gloss:
 		'Una parte de la página está por fuera del cuadro o la página está mal ubicada dentro del cuadro.',
 	col_err_obstruction_gloss: 'Un dedo, una pesa u otro objeto tapa parte de la página.',
@@ -1406,7 +1406,7 @@ export const es = {
 	lv_no_signal: 'Sin señal',
 	lv_check_hw: 'Verifica la conexión de la cámara',
 	lv_camera_missing:
-		'Cámara no detectada. Presiona el disparador hasta la mitad o vuelve a conectar el cable USB, y luego presiona "Reconectar cámaras".',
+		'Cámara no detectada. Revisa que la cámara esté encendida y conectada, y luego presiona "Reconectar cámaras".',
 	lv_camera_no_image:
 		'La cámara está conectada, pero no envía ninguna imagen. Apágala y vuelve a encenderla. Si sigue igual, desconecta el cable USB de la cámara y vuelve a conectarlo.',
 	lv_rotate_ccw: 'Girar a la izquierda',
@@ -1441,14 +1441,14 @@ export const es = {
 	// Capture key (foot pedal)
 	lv_capture_key_current: (chord: string) => `Tecla de captura: ${chord}`,
 	lv_capture_key_desc:
-		'El pedal o la tecla que dispara una captura en la pantalla de captura. Este ajuste es del equipo y vale en todos los navegadores.',
-	lv_capture_key_learn: 'Presiona el pedal o la tecla que quieres asignar',
-	lv_capture_key_learning: 'Presiona el pedal o la tecla ahora…',
+		'La tecla que dispara una captura en la pantalla de captura, desde el teclado o desde otro dispositivo que la envíe. Este ajuste es del equipo y vale en todos los navegadores.',
+	lv_capture_key_learn: 'Presiona la tecla que quieres asignar o usa el dispositivo que la envía',
+	lv_capture_key_learning: 'Presiona la tecla ahora…',
 	lv_capture_key_reset: 'Usar la tecla predeterminada',
 	lv_capture_key_note:
-		'Mientras esta tecla esté asignada a la captura, presionarla ya no activa el botón seleccionado en la pantalla de captura. Revisa que el pedal esté en modo de tecla única, no en modo macro ni de repetición.',
+		'Mientras esta tecla esté asignada a la captura, presionarla ya no activa el botón seleccionado en la pantalla de captura. Si la tecla la envía un dispositivo distinto del teclado, configúralo para que envíe una sola pulsación, no una macro ni una repetición.',
 	lv_capture_key_modifier_only: (modifier: string) =>
-		`El dispositivo solo envió ${modifier}. Presiona la tecla del pedal, no solo una tecla modificadora.`,
+		`El dispositivo solo envió ${modifier}. Presiona la tecla misma, no solo una tecla modificadora.`,
 	lv_capture_key_unbindable:
 		'El dispositivo envió una tecla que no se puede asignar a la captura. Intenta de nuevo.',
 	lv_capture_key_space: 'Espacio',
@@ -1602,14 +1602,14 @@ export const es = {
 	focus_test_step_hold:
 		'Sostén la página plana debajo de las cámaras, como cuando capturas, y mantenla quieta.',
 	focus_test_step_take:
-		'Presiona el pedal o "Hacer capturas de prueba". Cada cámara enfoca y luego hace la captura; esto puede tardar hasta 20 segundos.',
+		'Presiona la tecla de captura o "Hacer capturas de prueba". Cada cámara enfoca y luego hace la captura; esto puede tardar hasta 20 segundos.',
 	focus_test_step_zoom: 'Acerca las dos capturas y revisa que el texto de la página se vea nítido.',
 	focus_test_step_again: 'Si el texto no se ve nítido, repite las capturas.',
 	focus_test_not_saved: 'Captua no guarda estas capturas.',
 	// A camera on AF that found no focus (HTTP 504): a lead, four checks and a closing line.
 	focus_no_focus_lead: 'La cámara no pudo enfocar y no hizo la captura. Revisa que:',
 	focus_no_focus_cap: 'el lente no tenga la tapa puesta',
-	focus_no_focus_light: 'la luz del equipo esté encendida',
+	focus_no_focus_light: 'haya suficiente luz sobre la página',
 	focus_no_focus_glass: 'la página esté plana y quieta',
 	focus_no_focus_page: 'haya una página con texto debajo de la cámara',
 	focus_no_focus_again: 'Luego repite las capturas.',
