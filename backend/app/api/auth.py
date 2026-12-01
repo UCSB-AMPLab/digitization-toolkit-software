@@ -637,6 +637,9 @@ def reset_password(
         raise HTTPException(status_code=401, detail="Invalid or expired token")
     db.commit()
     login_throttle.reset(acct_key)
+    # Neither the password nor its hash is logged.
+    log_event(db, level="INFO", category="access", action="user_password_changed",
+              actor=user.username, subject=user.username)
     return {"detail": "password updated successfully"}
 
 
@@ -801,6 +804,9 @@ def update_user_role(
 
     The testing role is never given (UserRoleUpdate does not accept it) and
     the testing account's role is never changed (409 `testing_account`).
+    A change logs `user_role_changed` with the administrator as actor, the
+    user as subject and "old -> new" as detail; the role the user already
+    has logs nothing.
     """
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
@@ -808,10 +814,14 @@ def update_user_role(
     _refuse_testing_account(user)
     if user.id == current_user.id:
         raise HTTPException(status_code=400, detail=_refusal(OWN_ROLE_CHANGE))
+    old_role = user.role
     user.role = payload.role
     db.add(user)
     db.commit()
     db.refresh(user)
+    if old_role != payload.role:
+        log_event(db, level="INFO", category="access", action="user_role_changed",
+                  actor=current_user.username, subject=user.username, detail=f"{old_role} -> {payload.role}")
     _operators_changed(background_tasks)
     return UserRead.model_validate(user)
 
@@ -828,7 +838,9 @@ def set_user_active(
 
     Deactivating an active user raises their token_version in the same
     UPDATE, so every token issued to them before stays refused once they
-    are active again; making a user active leaves it.
+    are active again; making a user active leaves it. A change logs
+    `user_deactivated` or `user_activated` with the administrator as actor
+    and the user as subject; a status set to what it is logs nothing.
     """
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
@@ -837,15 +849,20 @@ def set_user_active(
     if user.id == current_user.id:
         raise HTTPException(status_code=400, detail=_refusal(OWN_DEACTIVATION))
     if is_active:
-        user.is_active = True
-        db.add(user)
+        changed = (db.query(User)
+                     .filter(User.id == user.id, User.is_active == False)
+                     .update({User.is_active: True}, synchronize_session=False))
     else:
-        (db.query(User)
-           .filter(User.id == user.id, User.is_active == True)
-           .update({User.is_active: False, User.token_version: User.token_version + 1},
-                   synchronize_session=False))
+        changed = (db.query(User)
+                     .filter(User.id == user.id, User.is_active == True)
+                     .update({User.is_active: False, User.token_version: User.token_version + 1},
+                             synchronize_session=False))
     db.commit()
     db.refresh(user)
+    if changed:
+        log_event(db, level="INFO", category="access",
+                  action="user_activated" if is_active else "user_deactivated",
+                  actor=current_user.username, subject=user.username)
     _operators_changed(background_tasks)
     return UserRead.model_validate(user)
 
