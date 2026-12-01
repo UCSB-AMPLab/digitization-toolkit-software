@@ -1595,11 +1595,12 @@ export const es = {
 	focus_skip: 'Omitir',
 	focus_continue: 'Continuar',
 	focus_af_step_light:
-		'Enciende la luz del equipo, abre el libro en un par de páginas con texto y ponlo debajo de las cámaras. No uses una página en blanco: la cámara enfocaría el vidrio y no el libro.',
+		'Asegúrate de que haya suficiente luz sobre la página, abre el libro en un par de páginas con texto y ponlo debajo de las cámaras. No uses una página en blanco: la cámara no podría enfocarla.',
 	focus_af_step_switch:
 		'En un costado de cada lente hay un interruptor marcado AF / MF: córrelo a AF.',
 	focus_af_step_tick: 'Cuando Captua lea AF en una cámara, lo indica aquí, junto a esa cámara.',
-	focus_test_step_hold: 'Pon la página contra el vidrio, como cuando capturas, y sostenla ahí.',
+	focus_test_step_hold:
+		'Sostén la página plana debajo de las cámaras, como cuando capturas, y mantenla quieta.',
 	focus_test_step_take:
 		'Presiona el pedal o "Hacer capturas de prueba". Cada cámara enfoca y luego hace la captura; esto puede tardar hasta 20 segundos.',
 	focus_test_step_zoom: 'Acerca las dos capturas y revisa que el texto de la página se vea nítido.',
@@ -1609,7 +1610,7 @@ export const es = {
 	focus_no_focus_lead: 'La cámara no pudo enfocar y no hizo la captura. Revisa que:',
 	focus_no_focus_cap: 'el lente no tenga la tapa puesta',
 	focus_no_focus_light: 'la luz del equipo esté encendida',
-	focus_no_focus_glass: 'la página esté contra el vidrio',
+	focus_no_focus_glass: 'la página esté plana y quieta',
 	focus_no_focus_page: 'haya una página con texto debajo de la cámara',
 	focus_no_focus_again: 'Luego repite las capturas.',
 	focus_focal: (mm: number) => `${String(mm).replace('.', ',')} mm`,

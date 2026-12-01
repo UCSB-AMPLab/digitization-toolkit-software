@@ -1497,12 +1497,12 @@ export const en: Messages = {
 	focus_skip: 'Skip',
 	focus_continue: 'Continue',
 	focus_af_step_light:
-		'Switch the scanner light on, open the book where both pages have text and put it under the cameras. Do not use a blank page: the camera would focus on the glass and not on the book.',
+		'Make sure there is enough light on the page, open the book where both pages have text and put it under the cameras. Do not use a blank page: the camera could not focus on it.',
 	focus_af_step_switch:
 		'On each lens, find the switch marked AF / MF on the side of the barrel and slide it to AF.',
 	focus_af_step_tick: 'A tick appears here for each camera when Captua reads AF from it.',
 	focus_test_step_hold:
-		'Bring the page against the glass, as you do to capture, and hold it there.',
+		'Hold the page flat under the cameras, as you do to capture, and keep it still.',
 	focus_test_step_take:
 		'Press the pedal or "Take test captures". Each camera focuses and then captures; this can take up to 20 seconds.',
 	focus_test_step_zoom: 'Zoom in on both captures: the text on the page must be sharp.',
@@ -1512,7 +1512,7 @@ export const en: Messages = {
 	focus_no_focus_lead: 'The camera could not focus and did not capture. Check that:',
 	focus_no_focus_cap: 'the lens cap is off',
 	focus_no_focus_light: 'the scanner light is on',
-	focus_no_focus_glass: 'the page is against the glass',
+	focus_no_focus_glass: 'the page is held flat and still',
 	focus_no_focus_page: 'there is a page with text under the camera',
 	focus_no_focus_again: 'Then take the captures again.',
 	focus_focal: (mm: number) => `${mm} mm`,
