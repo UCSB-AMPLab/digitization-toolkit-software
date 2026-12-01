@@ -127,8 +127,12 @@ def _user(db, username):
 
 
 def _login(client, username, password, machine):
-    return client.post("/auth/login", json={"username": username, "password": password},
-                       headers={"X-Real-IP": machine})
+    """A sign-in from `machine`, as nginx forwards it: from the appliance network, naming the browser in X-Real-IP."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    proxied = TestClient(app, client=("172.30.0.2", 50000))
+    return proxied.post("/auth/login", json={"username": username, "password": password},
+                        headers={"X-Real-IP": machine})
 
 
 def _locked(resp, code):

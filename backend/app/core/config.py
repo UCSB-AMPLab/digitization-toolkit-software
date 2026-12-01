@@ -123,6 +123,12 @@ class Settings(BaseSettings):
     BOOTSTRAP_TOKEN: str = ""
     ACCESS_TOKEN_EXPIRE_SECONDS: int = 28800  # 8 hours
     CORS_ORIGINS: list[str] = ["http://localhost:5173", "http://localhost:3000"]
+    # The proxies whose X-Real-IP and X-Forwarded-For name the client, as
+    # comma-separated addresses or networks: nginx, which reaches the backend
+    # from the appliance's Docker network (docker-compose.pi.yml). For any
+    # other peer the sign-in lockout counts the peer's own address
+    # (app.api.auth._client_ip).
+    TRUSTED_PROXIES: str = Field(default="172.30.0.0/24", validation_alias=_names("TRUSTED_PROXIES"))
     
     EXPORTS_ROOT: str = Field(default="", validation_alias=_names("EXPORTS_DIR"))
     # Application-level cap on uploaded image size. Defends the SD even if nginx (client_max_body_size 100m) is not in front of the app. Enforced while streaming.

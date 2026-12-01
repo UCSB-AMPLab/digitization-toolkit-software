@@ -189,7 +189,9 @@ def _authorize_bootstrap(provided_token: Optional[str], config=settings) -> None
 #   FORWARDED_ALLOW_IPS (127.0.0.1 unless set), and leaves the header in
 #   the request. So a request whose `client` was taken from a header still
 #   carries that header and is refused, whatever FORWARDED_ALLOW_IPS says;
-#   one without any such header has the socket peer in `client`. A proxy on
+#   one without any such header has the socket peer in `client`. (pixi.toml
+#   starts uvicorn with --no-proxy-headers, so on a unit `client` is always
+#   the socket peer; the check holds either way.) A proxy on
 #   the unit, which connects from loopback and names its client in a
 #   header, is not local either. nginx connects from the Docker bridge
 #   (172.30.0.0/24), never from loopback, and sets X-Real-IP and
@@ -382,22 +384,54 @@ def _operators_changed(background_tasks: Optional[BackgroundTasks]) -> None:
         background_tasks.add_task(notify_operators_changed)
 
 
-def _client_ip(request: Request) -> str:
-    """Best-effort real client IP for per-IP throttling.
+def _trusted_proxies() -> list:
+    """The networks of TRUSTED_PROXIES; an entry that is not an address or a network is left out."""
+    networks = []
+    for entry in settings.TRUSTED_PROXIES.split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(entry, strict=False))
+        except ValueError:
+            logger.warning("TRUSTED_PROXIES: %r is not an address or a network; left out", entry)
+    return networks
 
-    Behind nginx the socket peer is the proxy, so a naive request.client.host would
-    put every user in one bucket and let 5 failures lock the whole unit. nginx sets
-    X-Real-IP / X-Forwarded-For (see nginx.conf), so prefer those; fall back to the
-    socket peer for direct connections. Per-account throttling is the robust half;
-    this just makes the per-IP half meaningful behind the reverse proxy.
+
+def _is_trusted_proxy(peer: str) -> bool:
+    try:
+        address = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    return any(address in network for network in _trusted_proxies())
+
+
+def _client_ip(request: Request) -> str:
+    """The client address the sign-in lockout counts under (NEH-430).
+
+    The socket peer, unless it is one of TRUSTED_PROXIES: then the address
+    the proxy names. nginx reaches the backend from the appliance's Docker
+    network and sets X-Real-IP to the address of the connection it received,
+    replacing any the browser sent, and appends that address to
+    X-Forwarded-For (nginx.conf); so X-Real-IP is read first, then the last
+    entry of X-Forwarded-For, never an entry the browser wrote. From any
+    other peer, the unit itself included, the headers are ignored: the
+    backend listens on port 8000 of every interface, and a client reaching it
+    there could otherwise name any address and spread its failures over as
+    many machine counts as it liked. The peer is the socket's because
+    uvicorn runs with --no-proxy-headers (pixi.toml); the per-account count
+    holds whatever the address.
     """
-    xri = request.headers.get("x-real-ip")
+    peer = request.client.host if request.client else "unknown"
+    if not _is_trusted_proxy(peer):
+        return peer
+    xri = request.headers.get("x-real-ip", "").strip()
     if xri:
-        return xri.strip()
-    xff = request.headers.get("x-forwarded-for")
+        return xri
+    xff = [part.strip() for part in request.headers.get("x-forwarded-for", "").split(",") if part.strip()]
     if xff:
-        return xff.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+        return xff[-1]
+    return peer
 
 
 ACCOUNT_LOCKED = "account_locked"
