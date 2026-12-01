@@ -98,3 +98,31 @@ describe('focus check strings', () => {
 		expect('focus_no_focus_lowered' in en).toBe(false);
 	});
 });
+
+// NEH-335: the lens-on-AF question assumes no particular scanner, so it
+// names no glass.
+describe('the lens-on-AF question', () => {
+	const SIDES = ['left', 'right', 'both', 'single'] as const;
+
+	it('names no glass in either language', () => {
+		for (const side of SIDES) {
+			expect(en.lv_af_body(side)).not.toMatch(/glass/i);
+			expect(es.lv_af_body(side)).not.toMatch(/vidrio/i);
+		}
+	});
+
+	it('says the camera can focus on something other than the page', () => {
+		expect(en.lv_af_body('both')).toBe(
+			'Both cameras read AF. With the lenses on AF, the cameras can focus on something other than the page.'
+		);
+		expect(en.lv_af_body('left')).toBe(
+			'The right camera reads AF. With the lens on AF, the camera can focus on something other than the page.'
+		);
+		expect(es.lv_af_body('both')).toBe(
+			'Las dos cámaras marcan AF. Con los lentes en AF, las cámaras pueden enfocar algo distinto de la página.'
+		);
+		expect(es.lv_af_body('single')).toBe(
+			'La cámara marca AF. Con el lente en AF, la cámara puede enfocar algo distinto de la página.'
+		);
+	});
+});

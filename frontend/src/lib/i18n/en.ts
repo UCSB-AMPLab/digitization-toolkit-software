@@ -1460,8 +1460,8 @@ export const en: Messages = {
 	lv_af_title: (both: boolean) => (both ? 'Both lenses are on AF' : 'A lens is on AF'),
 	lv_af_body: (side: 'left' | 'right' | 'both' | 'single') =>
 		side === 'both'
-			? 'Both cameras read AF. With the lenses on AF, the cameras can focus on the glass and not on the page.'
-			: `${side === 'left' ? 'The right camera' : side === 'right' ? 'The left camera' : 'The camera'} reads AF. With the lens on AF, the camera can focus on the glass and not on the page.`,
+			? 'Both cameras read AF. With the lenses on AF, the cameras can focus on something other than the page.'
+			: `${side === 'left' ? 'The right camera' : side === 'right' ? 'The left camera' : 'The camera'} reads AF. With the lens on AF, the camera can focus on something other than the page.`,
 	lv_af_fix: (both: boolean) =>
 		both
 			? 'Set both lenses to MF, or press "Refocus" to set the focus again.'

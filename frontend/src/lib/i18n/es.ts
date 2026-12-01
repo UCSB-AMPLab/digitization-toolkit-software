@@ -1554,8 +1554,8 @@ export const es = {
 		both ? 'Los dos lentes están en AF' : 'Un lente está en AF',
 	lv_af_body: (side: 'left' | 'right' | 'both' | 'single'): string =>
 		side === 'both'
-			? 'Las dos cámaras marcan AF. Con los lentes en AF, las cámaras pueden enfocar el vidrio y no la página.'
-			: `${side === 'left' ? 'La cámara derecha' : side === 'right' ? 'La cámara izquierda' : 'La cámara'} marca AF. Con el lente en AF, la cámara puede enfocar el vidrio y no la página.`,
+			? 'Las dos cámaras marcan AF. Con los lentes en AF, las cámaras pueden enfocar algo distinto de la página.'
+			: `${side === 'left' ? 'La cámara derecha' : side === 'right' ? 'La cámara izquierda' : 'La cámara'} marca AF. Con el lente en AF, la cámara puede enfocar algo distinto de la página.`,
 	lv_af_fix: (both: boolean): string =>
 		both
 			? 'Pon los dos lentes en MF o presiona "Reenfocar" para volver a ajustar el enfoque.'
