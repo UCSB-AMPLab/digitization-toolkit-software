@@ -158,17 +158,7 @@ def get_camera_backend() -> CameraBackend:
     Returns:
         CameraBackend: The active camera backend implementation.
     """
-    configured = assert_camera_backend_configured()
-    if configured == "picamera2":
-        # Pi cameras are driven by picamera2 where it can be imported, and by
-        # rpicam-still where it cannot and rpicam-still is present (Trixie,
-        # NEH-455). The kind stays picamera2; camera_kind.pi_camera_driver is
-        # the one place that decides. With neither, the picamera2 driver is
-        # built and fails as before, saying that picamera2 cannot be imported.
-        from app.core import camera_kind
-
-        configured = camera_kind.pi_camera_driver() or configured
-    return _BACKEND_CONSTRUCTORS[configured](subprocess_logger)
+    return _BACKEND_CONSTRUCTORS[assert_camera_backend_configured()](subprocess_logger)
 
 # Global backend instance (lazy initialization)
 _backend: Optional[CameraBackend] = None
