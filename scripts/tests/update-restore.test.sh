@@ -506,6 +506,11 @@ if [ "$(git -C "$TEMPLATE" rev-parse HEAD)" != "$SHA_A" ] || [ ! -f "$TEMPLATE/b
 fi
 
 # ── Running one case ────────────────────────────────────────────────────────
+# setup_function <name>: the definition of <name> from scripts/setup.sh, which
+# cannot be run whole here.
+setup_function() {
+    sed -n "/^$1() {\$/,/^}\$/p" "$SCRIPTS/setup.sh"
+}
 # run_case <name> [update.sh args...]; the case's fake settings are in the
 # environment of the call. Leaves OUT (the script's output), RC, and the
 # case directory in CASE_DIR.
@@ -531,6 +536,15 @@ run_case() {
     touch "$CASE_DIR/sys/active" "$CASE_DIR/docker/db_running" "$CASE_DIR/docker/known_$OLD_IMG"
     echo "$OLD_IMG" > "$CASE_DIR/docker/tag_captua-frontend_latest"
     echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
+    # FAKE_SETUP_RECORD: the frontend record as setup.sh writes it, through
+    # setup.sh's own record_provisioned_frontend, from the image the tag names.
+    if [ -n "${FAKE_SETUP_RECORD:-}" ]; then
+        rm -f "$CAPTUA_TEST_STATE/backups/last-deployed-frontend"
+        PATH="$FAKEBIN:$PATH" COMPOSE="docker compose -f $PROJECT_ROOT/docker-compose.yml -f $PROJECT_ROOT/docker-compose.pi.yml" \
+            bash -c "$(setup_function record_provisioned_frontend)"'
+                record_provisioned_frontend "$1" "$2"' _ "${FAKE_UNIT_AT:-$SHA_A}" "$CAPTUA_TEST_STATE/backups/last-deployed-frontend"
+        cp "$CAPTUA_TEST_STATE/backups/last-deployed-frontend" "$CASE_DIR/setup-record" 2>/dev/null || : > "$CASE_DIR/setup-record"
+    fi
     echo "A" > "$CASE_DIR/sys/started"
     echo "lock-A" > "$CASE_DIR/pixi_env"
     echo "schema-A" > "$CASE_DIR/db_state"
@@ -847,6 +861,23 @@ has "Frontend:  no record of which image was serving when $SHA_A was deployed; t
 hasnt "Frontend:  UNKNOWN"
 hasnt "If in doubt"
 unlogged "build frontend"
+
+# A unit as setup.sh leaves it: last-deployed-SHA and the frontend record that
+# setup.sh writes for the version it installed. The first rollback finds the
+# image that served that version (NEH-448, NEH-453).
+FAKE_SETUP_RECORD=1 run_case "rollback on a freshly installed unit" --yes
+CASE="rollback on a freshly installed unit: setup.sh's record"
+eq "$(cat "$CASE_DIR/setup-record")" "sha: $SHA_A"$'\n'"image: $OLD_IMG" "setup.sh records A and the image its tag names, in update.sh's format"
+CASE="rollback on a freshly installed unit: the update's state record"
+eq "$(sed -n 's/^previously-deployed-frontend-image: //p' "$CAPTUA_TEST_STATE/backups/$(sed -n 's/^state: //p' "$CAPTUA_TEST_STATE/backups/pre-update-ref")")" "$OLD_IMG" \
+    "update.sh reads setup.sh's record as the image that served A"
+CASE="rollback on a freshly installed unit: the rollback"
+run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+eq "$RC" 0 "exit status"
+head_is "$SHA_A" A
+tag_is "$OLD_IMG" "the image that served A"
+has "Frontend:  corresponds to the restored version (the running frontend image is the one recorded when $SHA_A was deployed)"
+hasnt "Frontend:  no record"
 
 # ── Failure after pixi reinstalled (before the stop) ────────────────────────
 CAPTUA_UPDATE_FAIL_AT=pixi run_case "fail after pixi" --yes

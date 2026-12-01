@@ -368,6 +368,29 @@ echo ""
 # make — has no code-rollback target and only a conservative "cannot confirm
 # offline-safe" warning (NEH-216). Path kept in sync with update.sh's
 # BACKUP_DIR / LAST_DEPLOYED_SHA_FILE.
+#
+# The frontend record, last-deployed-frontend, holds the id of the image that
+# serves the version recorded, so that rollback-update.sh can put that image
+# back when it restores the version. Without the record, rollback-update.sh
+# says "no record of which image was serving" on the first rollback of a new
+# unit. update.sh writes the same record after each
+# successful deploy ("sha: <commit>", "image: <id>"; see the "Success:" block
+# after step 8, and previous_frontend_image, which reads it), from the
+# running container. No container runs here, so the image is read from the
+# tag that step 3 built and that the first start runs.
+record_provisioned_frontend() {
+    local name project img
+    name="$($COMPOSE config --images frontend 2>/dev/null | head -n 1)"
+    case "$name" in sha256:*) name="" ;; esac
+    if [ -z "$name" ]; then
+        project="$($COMPOSE config 2>/dev/null | sed -n 's/^name: *//p' | head -n 1)"
+        [ -n "$project" ] && name="$project-frontend"
+    fi
+    [ -n "$name" ] || return 1
+    img="$(docker image inspect --format '{{.Id}}' "$name" 2>/dev/null)" || return 1
+    [[ "$img" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+    printf 'sha: %s\nimage: %s\n' "$1" "$img" > "$2"
+}
 echo "→ Recording the provisioned version..."
 # root:root 0700: update.sh writes its pre-update database dumps here, and
 # they hold every account's password hash. Nothing that runs as $CAPTUA_USER
@@ -385,6 +408,13 @@ PROVISIONED_SHA="$(run_as_user git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null
 if [ -n "$PROVISIONED_SHA" ]; then
     echo "$PROVISIONED_SHA" > /var/lib/captua/backups/last-deployed-SHA
     echo "  last-deployed-SHA = $PROVISIONED_SHA  ✓"
+    if record_provisioned_frontend "$PROVISIONED_SHA" /var/lib/captua/backups/last-deployed-frontend; then
+        echo "  last-deployed-frontend = $(sed -n 's/^image: //p' /var/lib/captua/backups/last-deployed-frontend)  ✓"
+    else
+        rm -f /var/lib/captua/backups/last-deployed-frontend
+        echo "  ⚠ Could not read the frontend image built in step 3; no frontend record"
+        echo "    kept. A rollback to $PROVISIONED_SHA will leave the frontend image as it is."
+    fi
 else
     echo "  ⚠ Could not read the repository HEAD — last-deployed-SHA not"
     echo "    recorded; the first update will warn that it cannot confirm a"
