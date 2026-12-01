@@ -58,7 +58,7 @@
 		STORAGE_ALERT_THRESHOLD
 	} from '$lib/storage-usage';
 	import PowerControl from '$lib/components/PowerControl.svelte';
-	import { describeLogEntry, SYSTEM_LOG_LIMIT } from '$lib/system-log';
+	import { describeLogEntry, formatLogTime, SYSTEM_LOG_LIMIT } from '$lib/system-log';
 
 	let storageInfo = $state<StorageInfo | null>(null);
 	let storageLoading = $state(true);
@@ -285,19 +285,6 @@
 		if (level === 'WARN') return 'var(--color-warning)';
 		if (level === 'ERR') return 'var(--color-error)';
 		return 'var(--color-success)';
-	}
-
-	function formatLogTime(iso: string): string {
-		try {
-			return new Date(iso).toLocaleTimeString($locale, {
-				hour: '2-digit',
-				minute: '2-digit',
-				second: '2-digit',
-				hour12: false
-			});
-		} catch {
-			return iso;
-		}
 	}
 </script>
 
@@ -690,7 +677,7 @@
 						{#each logs as log (log.id)}
 							{@const line = describeLogEntry(log, $m)}
 							<div class="log-row">
-								<span class="log-time">{formatLogTime(log.created_at)}</span>
+								<span class="log-time">{formatLogTime(log.created_at, $locale)}</span>
 								<span class="log-level" style="color:{levelColor(log.level)}">[{log.level}]</span>
 								<span class="log-msg">
 									{line.text}{#if line.detail}{$m.log_detail_suffix(line.detail)}{/if}

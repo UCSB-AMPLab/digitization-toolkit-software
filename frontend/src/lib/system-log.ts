@@ -11,11 +11,17 @@
 // hold). An action this version does not know is shown as its name with
 // spaces for the underscores.
 //
+// Each entry's time is the time alone for an entry from today, and the date
+// before it for an older one, with the year when it is not this year
+// (formatLogTime), in the interface language's format (format-date.ts).
+//
 // No import of api.ts, so this module runs in the node test project.
 //
 // Version: 0.4.0
 
 import type { Messages } from './i18n';
+import { formatApiDate } from './format-date';
+import { parseApiDate } from './pipeline';
 
 export const SYSTEM_LOG_LIMIT = 50;
 
@@ -82,4 +88,22 @@ export function describeLogEntry(log: LogRow, msgs: Messages): LogLine {
 		text: typeof wording === 'function' ? wording(actor, subject) : wording,
 		detail
 	};
+}
+
+const TIME: Intl.DateTimeFormatOptions = {
+	hour: '2-digit',
+	minute: '2-digit',
+	second: '2-digit',
+	hour12: false
+};
+
+/** When an entry was written: its time, with its date before it when it is not from `now`'s day. */
+export function formatLogTime(iso: string, locale: 'es' | 'en', now: Date = new Date()): string {
+	const at = parseApiDate(iso);
+	if (Number.isNaN(at.getTime())) return iso;
+	const time = formatApiDate(iso, locale, TIME);
+	if (at.toDateString() === now.toDateString()) return time;
+	const day: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short' };
+	if (at.getFullYear() !== now.getFullYear()) day.year = 'numeric';
+	return `${formatApiDate(iso, locale, day)} ${time}`;
 }

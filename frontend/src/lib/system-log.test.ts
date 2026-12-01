@@ -4,11 +4,13 @@
 // backend writes (grep the backend for log_event( and the writers that wrap
 // it), with project_created, which older rows may still hold. An action this
 // version does not know keeps the fallback: its name with spaces for the
-// underscores.
+// underscores. An entry from today shows its time; an older one its date as
+// well, since the list can span days.
 //
 // Version: 0.4.0
 import { describe, expect, it } from 'vitest';
-import { describeLogEntry, SYSTEM_LOG_LIMIT } from './system-log';
+import { describeLogEntry, formatLogTime, SYSTEM_LOG_LIMIT } from './system-log';
+import { formatApiDate } from './format-date';
 import { en } from './i18n/en';
 import { es } from './i18n/es';
 
@@ -200,5 +202,40 @@ describe('System activity', () => {
 			text: "jefa changed the unit's time zone.",
 			detail: 'UTC -> America/Bogota'
 		});
+	});
+});
+
+describe('the time of an entry', () => {
+	const now = new Date(2026, 11, 1, 15, 30, 0);
+	const TIME = { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false } as const;
+
+	it('is the time alone for an entry from today', () => {
+		const iso = new Date(2026, 11, 1, 9, 5, 7).toISOString();
+		for (const locale of ['en', 'es'] as const) {
+			expect(formatLogTime(iso, locale, now)).toBe(formatApiDate(iso, locale, TIME));
+		}
+		expect(formatLogTime(iso, 'en', now)).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+	});
+
+	it('carries the date, in the interface language, for an entry of another day', () => {
+		const iso = new Date(2026, 10, 28, 22, 40, 1).toISOString();
+		for (const locale of ['en', 'es'] as const) {
+			const text = formatLogTime(iso, locale, now);
+			expect(text).toBe(
+				`${formatApiDate(iso, locale, { day: 'numeric', month: 'short' })} ${formatApiDate(iso, locale, TIME)}`
+			);
+		}
+		expect(formatLogTime(iso, 'en', now)).toMatch(/^Nov 28 /);
+		expect(formatLogTime(iso, 'es', now)).toMatch(/^28 de nov/);
+	});
+
+	it('names the year for an entry of another year', () => {
+		const iso = new Date(2025, 11, 31, 23, 0, 0).toISOString();
+		expect(formatLogTime(iso, 'en', now)).toMatch(/^Dec 31, 2025 /);
+	});
+
+	it('reads a naive API datetime as UTC', () => {
+		const utc = '2026-12-01T09:05:07';
+		expect(formatLogTime(utc, 'en', now)).toBe(formatApiDate(`${utc}Z`, 'en', TIME));
 	});
 });
