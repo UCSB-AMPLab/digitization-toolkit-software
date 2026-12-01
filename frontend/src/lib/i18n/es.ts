@@ -484,11 +484,11 @@ export const es = {
 		`${a} fijó ${s} como proyecto predeterminado.`,
 	log_event_collection_created: (a: string, s: string): string => `${a} creó el volumen ${s}.`,
 	log_event_volume_created_override: (a: string, s: string): string =>
-		`${a} creó el volumen ${s} en el equipo, aunque el equipo recibe los volúmenes de Fisqua.`,
+		`${a} creó el volumen ${s} en el equipo, aunque en el equipo los volúmenes vienen de la cola de Fisqua.`,
 	log_event_collection_renamed: (a: string, s: string): string =>
 		`${a} le cambió el nombre al volumen ${s}.`,
 	log_event_volume_code_override: (a: string, s: string): string =>
-		`${a} cambió el código del volumen ${s}, aunque el equipo recibe los volúmenes de Fisqua.`,
+		`${a} cambió el código del volumen ${s}, aunque en el equipo los volúmenes vienen de la cola de Fisqua.`,
 	log_event_collection_moved: (a: string, s: string): string => `${a} movió el volumen ${s}.`,
 	log_event_collections_moved: (a: string, s: string): string =>
 		`${a} movió volúmenes de un proyecto a otro: ${s}.`,
@@ -516,17 +516,17 @@ export const es = {
 	log_event_digitisation_list_imported: (a: string, s: string): string =>
 		`${a} importó la lista de digitalización ${s}.`,
 	log_event_list_import_override: (a: string, s: string): string =>
-		`${a} importó la lista de digitalización ${s}, aunque el equipo recibe los volúmenes de Fisqua.`,
+		`${a} importó la lista de digitalización ${s}, aunque en el equipo los volúmenes vienen de la cola de Fisqua.`,
 	log_event_digitisation_list_item_marked_done: (a: string, s: string): string =>
 		`${a} marcó como terminado un elemento de la lista ${s}.`,
 	log_event_digitisation_list_item_unmarked: (a: string, s: string): string =>
-		`${a} marcó como no terminado un elemento de la lista ${s}.`,
+		`${a} le quitó la marca de terminado a un elemento de la lista ${s}.`,
 	log_event_fisqua_queue_applied: (a: string, s: string): string =>
-		`Captua aplicó la cola de Fisqua: ${s}.`,
+		`Captua actualizó los volúmenes del equipo con la cola de Fisqua: ${s}.`,
 	log_event_fisqua_decisions_applied: (a: string, s: string): string =>
 		`Captua aplicó a ${s} las decisiones de revisión de Fisqua.`,
 	log_event_fisqua_decisions_stale: (a: string, s: string): string =>
-		`Captua descartó decisiones de revisión de Fisqua para ${s}, tomadas sobre otra versión del volumen.`,
+		`Captua no aplicó a ${s} unas decisiones de revisión de Fisqua: se tomaron sobre otra versión del volumen.`,
 	log_event_fisqua_object_missing: (a: string, s: string): string =>
 		`Fisqua no encontró en la copia externa algunos archivos de ${s} que Captua ya había verificado allí.`,
 	log_event_new_volume_started: (a: string, s: string): string =>
@@ -542,13 +542,13 @@ export const es = {
 	log_event_volume_rebuilt: (a: string, s: string): string =>
 		`Captua reconstruyó los registros de ${s} a partir de sus archivos.`,
 	log_event_preview_digests_backfilled: (a: string, s: string): string =>
-		`Captua registró los checksums que faltaban de las previsualizaciones de ${s}.`,
+		`Captua registró los checksums que les faltaban a las vistas previas de ${s}.`,
 	log_event_volume_captures_adopted: (a: string, s: string): string =>
 		`${a} movió las capturas al volumen ${s}.`,
 	log_event_volume_captures_adoption_reverted: (a: string, s: string): string =>
 		`Captua dejó de mover las capturas a ${s} y las devolvió a su lugar.`,
 	log_event_volume_captures_adoption_finish_pending: (a: string, s: string): string =>
-		`Captua movió las capturas a ${s} y termina el movimiento la próxima vez que arranque.`,
+		`Captua movió las capturas a ${s} y dejó el último paso para la próxima vez que arranque.`,
 	log_event_volume_captures_adoption_not_restored: (a: string, s: string): string =>
 		`Captua no pudo devolver a su lugar algunas capturas que estaba moviendo a ${s}.`,
 	log_event_volume_captures_adoption_outcome_unknown: (a: string, s: string): string =>
@@ -562,15 +562,15 @@ export const es = {
 	log_event_volume_captures_adoption_repaired: (a: string, s: string): string =>
 		`${a} reparó las capturas que quedaron a medio mover a ${s}.`,
 	log_event_volume_freed: (a: string, s: string): string =>
-		`Se liberó espacio en la tarjeta del volumen ${s}.`,
+		`Se liberó en la tarjeta el espacio del volumen ${s}.`,
 	log_event_volume_restored: (a: string, s: string): string =>
 		`Se restauraron en la tarjeta archivos del volumen ${s} desde la copia externa.`,
 	log_event_volume_kept_on_unit: (a: string, s: string): string =>
-		`${a} dejó las imágenes del volumen ${s} solo en el equipo.`,
+		`${a} eligió conservar solo en el equipo las imágenes del volumen ${s}.`,
 	log_event_volume_released_from_unit: (a: string, s: string): string =>
 		`${a} dejó de conservar las imágenes del volumen ${s} solo en el equipo.`,
 	log_event_kept_volumes_kept: (a: string): string =>
-		`Al salir de "Solo en el escáner", ${a} dejó las imágenes de algunos volúmenes solo en el equipo.`,
+		`Al salir del modo "Solo en el escáner", ${a} eligió conservar solo en el equipo las imágenes de algunos volúmenes.`,
 	log_event_kept_volumes_released: (a: string): string =>
 		`${a} dejó de conservar las imágenes de algunos volúmenes solo en el equipo.`,
 	log_event_image_upload_run: (a: string, s: string): string =>
@@ -578,7 +578,7 @@ export const es = {
 	log_event_image_upload_refused: (a: string, s: string): string =>
 		`Captua no pudo subir un archivo a la copia externa: ${s}.`,
 	log_event_image_upload_adopted: (a: string, s: string): string =>
-		`Captua asoció a ${s} archivos que ya estaban en la copia externa.`,
+		`Captua asoció con ${s} unos archivos que ya estaban en la copia externa.`,
 	log_event_catalogue_backup_verified: (a: string, s: string): string =>
 		`Captua verificó la copia externa del catálogo ${s}.`,
 	log_event_catalogue_backup_failed: 'Captua no pudo hacer la copia externa del catálogo.',
@@ -596,18 +596,18 @@ export const es = {
 	log_event_camera_kind_changed: (a: string, s: string): string =>
 		`${a} cambió el tipo de cámara a ${s}.`,
 	log_event_camera_kind_cleared: (a: string): string =>
-		`${a} borró el tipo de cámara, así que Captua lo detecta al arrancar.`,
+		`${a} cambió el tipo de cámara a "Según las cámaras conectadas", así que Captua lo detecta en cada inicio.`,
 	log_event_unit_mode_initialised: 'Captua fijó el primer modo del equipo.',
 	log_event_unit_mode_changed: (a: string): string => `${a} cambió el modo del equipo.`,
 	log_event_unit_mode_resent: (a: string): string =>
 		`${a} volvió a enviar a Fisqua el modo del equipo.`,
-	log_event_unit_projects_changed: (a: string): string => `${a} cambió si el equipo usa proyectos.`,
+	log_event_unit_projects_changed: (a: string): string => `${a} cambió la opción "Usar proyectos".`,
 	log_event_unit_timezone_changed: (a: string): string => `${a} cambió la zona horaria del equipo.`,
 	log_event_unit_default_language_changed: (a: string): string =>
 		`${a} cambió el idioma del equipo.`,
 	log_event_unit_capture_key_changed: (a: string): string => `${a} cambió la tecla de captura.`,
 	log_event_unit_colour_card_shots_changed: (a: string): string =>
-		`${a} cambió la opción de las fotos de la tarjeta de color.`,
+		`${a} cambió la opción "Pedir fotos de la tarjeta de color".`,
 	log_event_offsite_settings_saved: (a: string): string =>
 		`${a} guardó la configuración de la copia externa.`,
 	log_event_offsite_settings_refused: 'Captua no guardó la configuración de la copia externa.',
@@ -621,9 +621,9 @@ export const es = {
 	log_event_testing_purge_root_unreadable:
 		'Captua no pudo leer una ubicación con material de pruebas y la dejó para después.',
 	log_event_testing_usb_copy_started: (a: string, s: string): string =>
-		`${a} empezó a copiar ${s} a un disco USB.`,
+		`${a} empezó a copiar ${s} a una memoria USB.`,
 	log_event_testing_usb_copy_ended: (a: string, s: string): string =>
-		`Captua terminó de copiar ${s} a un disco USB.`,
+		`Captua terminó de copiar ${s} a una memoria USB.`,
 	log_event_login_failed_inactive: (a: string): string =>
 		`Intento fallido de iniciar sesión como ${a}: la cuenta está desactivada.`,
 	log_event_user_role_changed: (a: string, s: string, from?: string, to?: string): string =>
