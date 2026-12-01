@@ -864,7 +864,7 @@ rm -f "$NO_IMG_STATE.bak"
 CASE="rollback with no image recorded: the rollback"
 run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
 eq "$RC" 0 "exit status"
-has "Frontend:  no record of which image was serving when $SHA_A was deployed; the image was left as it is."
+has "Frontend:  no record of which image was serving when $SHA_A was deployed; the image was left as it is; $CAPTUA_TEST_STATE/backups/last-deployed-frontend removed, since the image that serves $SHA_A could not be confirmed."
 hasnt "Frontend:  UNKNOWN"
 hasnt "If in doubt"
 unlogged "build frontend"
@@ -885,6 +885,35 @@ head_is "$SHA_A" A
 tag_is "$OLD_IMG" "the image that served A"
 has "Frontend:  corresponds to the restored version (the running frontend image is the one recorded when $SHA_A was deployed)"
 hasnt "Frontend:  no record"
+
+# After update A→B and a rollback, last-deployed-frontend names A and the
+# image that served A, in update.sh's format; the next update reads it as
+# the image that served A (NEH-448).
+run_case "rollback records the frontend of the version restored" --yes
+CASE="rollback records the frontend of the version restored: the rollback"
+run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+eq "$RC" 0 "exit status"
+tag_is "$OLD_IMG" "the image that served A"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-frontend")" "sha: $SHA_A"$'\n'"image: $OLD_IMG" "last-deployed-frontend names A and its image"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA names A"
+CASE="rollback records the frontend of the version restored: the next update"
+run_again "$PROJECT_ROOT/scripts/update.sh" --yes
+eq "$RC" 0 "exit status"
+eq "$(sed -n 's/^previously-deployed-frontend-image: //p' "$CAPTUA_TEST_STATE/backups/$(sed -n 's/^state: //p' "$CAPTUA_TEST_STATE/backups/pre-update-ref")")" "$OLD_IMG" \
+    "update.sh reads the rollback's record as the image that served A"
+
+# The image cannot be put back: no record is kept, and the frontend line
+# says so.
+run_case "rollback whose image cannot be put back" --yes
+CASE="rollback whose image cannot be put back: the rollback"
+FAKE_RETAG_FAIL=1 run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+eq "$RC" 0 "exit status"
+has "THE FRONTEND IMAGE WAS NOT PUT BACK"
+if [ -e "$CAPTUA_TEST_STATE/backups/last-deployed-frontend" ]; then fail "a frontend record remains"; else ok "no frontend record"; fi
+case "$OUT" in
+    *"Frontend:  "*"last-deployed-frontend removed, since the image that serves $SHA_A could not be confirmed"*) ok "the frontend line says the record was removed" ;;
+    *) fail "the frontend line does not say the record was removed (output in $CASE_DIR/out)" ;;
+esac
 
 # ── Failure after pixi reinstalled (before the stop) ────────────────────────
 CAPTUA_UPDATE_FAIL_AT=pixi run_case "fail after pixi" --yes

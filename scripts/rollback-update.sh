@@ -169,6 +169,10 @@ rb_paths() {
     # script has to correct it when it takes the code back, or the unit
     # reports a version it is no longer running (NEH-272).
     LAST_DEPLOYED_SHA_FILE="$BACKUP_DIR/last-deployed-SHA"
+    # The frontend image that served it ("sha:" and "image:" lines, as
+    # update.sh writes it and its previous_frontend_image reads it). Step 4b
+    # rewrites it for the version restored.
+    LAST_DEPLOYED_FRONTEND_FILE="$BACKUP_DIR/last-deployed-frontend"
     # update.sh's record of an unresolved deployment, and the flag a systemd
     # drop-in turns into a start condition for the unit (update.sh,
     # UNRESOLVED_FILE). A rollback that restores both code and the database
@@ -2069,12 +2073,8 @@ if [ -n "$TARGET_SHA" ]; then
         echo "      sudo $RESUME_CMD"
         exit 1
     fi
-    # last-deployed-frontend is deliberately left alone. Its only reader
-    # (update.sh's previous_frontend_image) accepts it only when its
-    # "sha:" matches the deploy record, so rewriting that record above
-    # already makes a now-unrelated image read as nothing. Deleting it
-    # would discard a record that becomes correct again the moment that
-    # commit is redeployed.
+    # last-deployed-frontend is rewritten in step 4b, once the image is
+    # put back.
     echo ""
 fi
 # With the version before the move checked out: its environment, units and
@@ -2364,6 +2364,27 @@ if [ -n "$STATE_RECORD" ]; then
     echo ""
 fi
 
+# last-deployed-frontend, for the version restored: the image just put back,
+# in the format update.sh writes, so that the next update records it as the
+# image that served $TARGET_SHA. Left naming the version rolled back from, it
+# would name an image that is not serving. When the image was not put
+# back, no record is kept rather than a wrong one, and the summary's frontend
+# line says so. With no commit recorded the code was not rolled back, and the
+# record still describes what runs.
+FRONTEND_RECORD_NOTE=""
+if [ "$CODE_ROLLED_BACK" -eq 1 ]; then
+    if [ -n "$STATE_RECORD" ] && [ -z "$FRONTEND_WHY" ] \
+            && [[ "$REC_IMG_PRE" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            && state_write 644 "$LAST_DEPLOYED_FRONTEND_FILE" "sha: $TARGET_SHA"$'\n'"image: $REC_IMG_PRE"$'\n'; then
+        echo "→ Frontend record: $LAST_DEPLOYED_FRONTEND_FILE names $TARGET_SHA and $REC_IMG_PRE."
+        echo ""
+    elif state_remove "$LAST_DEPLOYED_FRONTEND_FILE" 2>/dev/null || rm -f "$LAST_DEPLOYED_FRONTEND_FILE" 2>/dev/null; then
+        FRONTEND_RECORD_NOTE="$LAST_DEPLOYED_FRONTEND_FILE removed, since the image that serves $TARGET_SHA could not be confirmed"
+    else
+        FRONTEND_RECORD_NOTE="$LAST_DEPLOYED_FRONTEND_FILE could not be removed and may name the image of the version rolled back from"
+    fi
+fi
+
 # Code and database are both back (with a record, on the commit and from the
 # dump it names: checked before anything changed). The record and the flag
 # go before the start, which the flag would otherwise block.
@@ -2532,6 +2553,7 @@ else
     echo "  Code:      NOT changed (no pre-update commit was recorded)"
 fi
 report_component "Pixi env:" "$PIXI_STATUS" "$PIXI_DETAIL" "$PIXI_FIX"
+[ -z "$FRONTEND_RECORD_NOTE" ] || IMG_DETAIL="${IMG_DETAIL:+$IMG_DETAIL; }$FRONTEND_RECORD_NOTE"
 report_component "Frontend:" "$IMG_STATUS" "$IMG_DETAIL" "$IMG_FIX"
 if [ -n "$RECORD_NOTE" ]; then
     echo "  Record:    $RECORD_NOTE"
