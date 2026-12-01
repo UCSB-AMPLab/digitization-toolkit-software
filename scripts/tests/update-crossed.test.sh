@@ -1145,7 +1145,8 @@ run_update --yes
 eq "$RC" 0 "exit status of C to D"
 C_DUMP="$(newest_dump)"
 add_commit_e
-chmod 0444 "$CAPTUA_TEST_STATE/backups/pre-update-SHA"
+# The write fails: a directory where its temporary file goes.
+mkdir "$CAPTUA_TEST_STATE/backups/pre-update-SHA.tmp"
 CASE="$CASE: toward E"
 run_update --yes
 eq "$RC" 1 "exit status toward E"
@@ -1168,7 +1169,8 @@ echo "$SHA_O" > "$CAPTUA_TEST_STATE/backups/pre-update-SHA"
 OLD_DUMP="$CAPTUA_TEST_STATE/backups/pre-update-20260101-000000.sql.gz"
 { echo "-- dump taken by the old release"; seq 1 300; } | gzip > "$OLD_DUMP"; chmod 0600 "$OLD_DUMP"
 touch -t 202601010000 "$OLD_DUMP"
-chmod 0444 "$CAPTUA_TEST_STATE/backups/pre-update-SHA"
+# The write fails: a directory where its temporary file goes.
+mkdir "$CAPTUA_TEST_STATE/backups/pre-update-SHA.tmp"
 run_update --yes
 eq "$RC" 1 "exit status toward D"
 eq "$(ls "$CAPTUA_TEST_STATE/backups"/pre-update-*.for-"$SHA_C".sql.gz 2>/dev/null | wc -l | tr -d ' ')" 1 "C's trial dump was published, bound to C"

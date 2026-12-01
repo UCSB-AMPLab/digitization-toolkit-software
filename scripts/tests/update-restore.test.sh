@@ -25,6 +25,7 @@
 #   curl       answers /health when the unit is active and the version
 #              started is one the case calls healthy.
 #   chown, sleep, ss   do nothing (ss reports the db port listening).
+#   sync       records the call as "fake sync".
 #   captua-system-helper  (the update page's verbs) records each call; systemctl
 #              also logs "page-marker present" after any call made while
 #              update.sh's or rollback-update.sh's update-page marker exists,
@@ -33,7 +34,11 @@
 #   pgrep      finds no backend process, unless a case says one is stuck.
 #
 # Each case states the failure it injects, through the fakes or through
-# update.sh's test-only CAPTUA_UPDATE_FAIL_AT.
+# update.sh's test-only CAPTUA_UPDATE_FAIL_AT. FAKE_PRE, evaluated once the
+# case's state directory is laid out, can put something in the way of a write
+# (a directory at <file>.tmp, where the durable write creates its temporary
+# file). With CAPTUA_TEST_DURABLE_LOG set to the case's log, each durable write
+# is logged among the fakes' calls.
 #
 # Version: 0.4.0
 
@@ -93,6 +98,7 @@ for f in chown sleep; do
     printf '#!/bin/sh\nexit 0\n' > "$FAKEBIN/$f"
 done
 printf '#!/bin/sh\necho "LISTEN 0 4096 127.0.0.1:5432 0.0.0.0:*"\n' > "$FAKEBIN/ss"
+printf '#!/bin/sh\necho "fake sync" >> "$CASE_DIR/log"\n' > "$FAKEBIN/sync"
 # flock -n <fd>, as util-linux has it (macOS has none): a BSD flock on the
 # caller's inherited descriptor, which outlives this process because the
 # caller keeps the descriptor open.
@@ -548,6 +554,7 @@ run_case() {
     echo "A" > "$CASE_DIR/sys/started"
     echo "lock-A" > "$CASE_DIR/pixi_env"
     echo "schema-A" > "$CASE_DIR/db_state"
+    [ -z "${FAKE_PRE:-}" ] || eval "$FAKE_PRE"
     OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" CAPTUA_UPDATE_HEALTH_TIMEOUT=0 \
         bash "$PROJECT_ROOT/scripts/update.sh" "$@" 2>&1 </dev/null)"
     RC=$?
@@ -1025,6 +1032,8 @@ has "--yes $(dump_name)"
 # ── The dump with the backend stopped fails: no migration, database untouched ─
 FAKE_DUMP_FAIL_AT=2 run_case "stopped-backend dump fails" --yes
 eq "$RC" 1 "exit status"
+eq "$(ls "$CAPTUA_TEST_STATE/backups" | grep -c '\.sql\.gz$')" 1 "only the trial dump has a final name"
+eq "$(ls "$CAPTUA_TEST_STATE/backups" | grep -c '\.partial$')" 0 "no partial dump is left"
 head_is "$SHA_A" A
 db_is schema-A
 unlogged "DROP DATABASE"
@@ -2303,6 +2312,133 @@ started "A B "
 eq "$(cat "$CAPTUA_TEST_STATE/backups/pre-update-SHA")" "$SHA_A" "pre-update-SHA names A"
 eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_STEP" "last-deployed-SHA names the step commit"
 eq "$(ls "$CAPTUA_TEST_STATE/backups" | grep -c "\.for-$SHA_A\.sql\.gz\$")" 1 "the dump is bound to A"
+
+# ── Recovery state written to disk before the step it guards (NEH-437) ────
+# The unresolved record and its flag are durable, then one sync, before the
+# migration begins.
+CAPTUA_TEST_DURABLE_LOG="$WORK/cases/durable_state_before_the_migration/log" \
+    run_case "durable state before the migration" --yes
+eq "$RC" 0 "exit status"
+before "durable write $CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" "fake sync"
+before "durable write $CAPTUA_TEST_STATE/backups/unresolved-deployment" "fake sync"
+before "fake sync" "pixi run db-upgrade"
+before "durable write $CAPTUA_TEST_STATE/backups/pre-update-SHA" "systemctl stop captua"
+before "durable write $CAPTUA_TEST_STATE/backups/pre-update-ref" "systemctl stop captua"
+logged "durable write $CAPTUA_TEST_STATE/backups/last-deployed-SHA"
+logged "durable write $CAPTUA_TEST_STATE/backups/last-deployed-frontend"
+
+# A write that cannot be made stops the run before the step it guards, and
+# says which file. Each case puts a directory where the write's temporary
+# file goes.
+blocked() {  # blocked <file under the state directory>
+    printf 'mkdir -p "$CAPTUA_TEST_STATE/%s.tmp"' "$1"
+}
+FAKE_PRE="$(blocked backups/pre-update-SHA)" run_case "pre-update-SHA cannot be written" --yes
+eq "$RC" 1 "exit status"
+has "Could not write $CAPTUA_TEST_STATE/backups/pre-update-SHA"
+unlogged "systemctl stop captua"
+unlogged "pixi run db-upgrade"
+head_is "$SHA_A" A
+db_is schema-A
+active
+
+FAKE_PRE="$(blocked backups/pre-update-ref)" run_case "pre-update-ref cannot be written" --yes
+eq "$RC" 1 "exit status"
+has "Could not write $CAPTUA_TEST_STATE/backups/pre-update-ref"
+unlogged "systemctl stop captua"
+unlogged "pixi run db-upgrade"
+head_is "$SHA_A" A
+db_is schema-A
+active
+
+FAKE_PRE="$(blocked backups/unresolved-deployment)" run_case "the unresolved record cannot be written" --yes
+eq "$RC" 1 "exit status"
+has "Could not write $CAPTUA_TEST_STATE/backups/unresolved-deployment"
+unlogged "pixi run db-upgrade"
+head_is "$SHA_A" A
+db_is schema-A
+started "A A "
+
+FAKE_PRE="$(blocked etc-captua/unresolved-deployment)" run_case "the start flag cannot be written" --yes
+eq "$RC" 1 "exit status"
+has "Could not create $CAPTUA_TEST_STATE/etc-captua/unresolved-deployment"
+unlogged "pixi run db-upgrade"
+head_is "$SHA_A" A
+db_is schema-A
+started "A A "
+
+# After the new version answers /health: without last-deployed-SHA the run
+# stops as any failure after the start does, and the record stays.
+FAKE_PRE="$(blocked backups/last-deployed-SHA)" run_case "last-deployed-SHA cannot be written" --yes
+eq "$RC" 1 "exit status"
+has "Could not write $CAPTUA_TEST_STATE/backups/last-deployed-SHA"
+hasnt "Update complete!"
+marker_has "kind: started-failed"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA still names A"
+
+# The frontend record is the one write after the start that does not stop
+# the run: the version serves, and no record is kept rather than a wrong one.
+FAKE_PRE="$(blocked backups/last-deployed-frontend)" run_case "last-deployed-frontend cannot be written" --yes
+eq "$RC" 0 "exit status"
+has "Update complete!"
+has "could not be recorded in"
+if [ -e "$CAPTUA_TEST_STATE/backups/last-deployed-frontend" ]; then fail "a frontend record remains"; else ok "no frontend record"; fi
+
+# The rollback: last-deployed-SHA is written before the DROP, and a write
+# that fails stops it there.
+run_case "rollback: last-deployed-SHA cannot be written" --yes
+CASE="rollback: last-deployed-SHA cannot be written: the rollback"
+mkdir -p "$CAPTUA_TEST_STATE/backups/last-deployed-SHA.tmp"
+run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+eq "$RC" 1 "exit status"
+has "Could not write $CAPTUA_TEST_STATE/backups/last-deployed-SHA"
+unlogged "psql DROP"
+db_is migrated
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_B" "last-deployed-SHA is not half-written"
+CASE="rollback: last-deployed-SHA cannot be written: run again"
+rmdir "$CAPTUA_TEST_STATE/backups/last-deployed-SHA.tmp"
+run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+eq "$RC" 0 "exit status"
+db_is restored
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA names A"
+
+run_case "rollback: its record cannot be written" --yes
+CASE="rollback: its record cannot be written: the rollback"
+mkdir -p "$CAPTUA_TEST_STATE/backups/unresolved-deployment.tmp"
+run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+eq "$RC" 1 "exit status"
+has "Could not write $CAPTUA_TEST_STATE/backups/unresolved-deployment"
+unlogged "psql DROP"
+db_is migrated
+
+# A write killed between its temporary file and the rename leaves the old
+# file as it was. python3 here is the real one with os.rename replaced by a
+# SIGKILL of the process.
+CASE="durable write killed before the rename"
+KDIR="$WORK/cases/killed_write"
+mkdir -p "$KDIR/bin" "$KDIR/state"
+REAL_PY="$(command -v python3)"
+cat > "$KDIR/bin/python3" <<KILLPY
+#!/bin/bash
+[ "\$1" = -c ] || exec "$REAL_PY" "\$@"
+code="\$2"; shift 2
+exec "$REAL_PY" -c 'import os, signal, sys
+os.rename = lambda *a: os.kill(os.getpid(), signal.SIGKILL)
+code = sys.argv[1]; sys.argv = ["-c"] + sys.argv[2:]
+exec(compile(code, "<state>", "exec"))' "\$code" "\$@"
+KILLPY
+chmod +x "$KDIR/bin/python3"
+printf '%s\n' "$SHA_A" > "$KDIR/state/last-deployed-SHA"
+PATH="$KDIR/bin:$PATH" bash -c '. "$1/captua-names.sh"; . "$1/captua-rename.sh"; state_write 644 "$2" "$3"' \
+    _ "$SCRIPTS" "$KDIR/state/last-deployed-SHA" "$SHA_B"$'\n' >/dev/null 2>&1
+krc=$?
+if [ "$krc" -ne 0 ]; then ok "the write fails (status $krc)"; else fail "the write returned 0"; fi
+eq "$(cat "$KDIR/state/last-deployed-SHA")" "$SHA_A" "the old file is intact"
+CASE="durable write killed before the rename: the next write"
+bash -c '. "$1/captua-names.sh"; . "$1/captua-rename.sh"; state_write 644 "$2" "$3"' \
+    _ "$SCRIPTS" "$KDIR/state/last-deployed-SHA" "$SHA_B"$'\n'
+eq "$(cat "$KDIR/state/last-deployed-SHA")" "$SHA_B" "replaces the file"
+if [ -e "$KDIR/state/last-deployed-SHA.tmp" ]; then fail "the temporary file is left"; else ok "no temporary file is left"; fi
 
 # ── The test-only switch refuses an unknown point ───────────────────────────
 CAPTUA_UPDATE_FAIL_AT=nowhere run_case "unknown failure point" --yes
