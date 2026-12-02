@@ -1339,6 +1339,9 @@ export const en: Messages = {
 		'Camera not detected. Check that the camera is on and connected, then press "Reconnect cameras".',
 	lv_camera_no_image:
 		'The camera is connected but is not sending an image. Check that the camera is on and its cable is firmly connected, then press "Reconnect cameras".',
+	// The same, on a unit with Canon cameras, which have a power switch and a USB cable.
+	lv_camera_no_image_usb:
+		'The camera is connected but is not sending an image. Turn the camera off and on again. If that does not help, unplug its USB cable and plug it back in.',
 	lv_rotate_ccw: 'Rotate left',
 	lv_rotate_cw: 'Rotate right',
 	// A camera named inside a sentence: by the page its role gives it (the

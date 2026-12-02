@@ -1409,6 +1409,9 @@ export const es = {
 		'Cámara no detectada. Revisa que la cámara esté encendida y conectada, y luego presiona "Reconectar cámaras".',
 	lv_camera_no_image:
 		'La cámara está conectada, pero no envía ninguna imagen. Revisa que esté encendida y que su cable esté bien conectado, y luego presiona "Reconectar cámaras".',
+	// The same, on a unit with Canon cameras, which have a power switch and a USB cable.
+	lv_camera_no_image_usb:
+		'La cámara está conectada, pero no envía ninguna imagen. Apágala y vuelve a encenderla. Si sigue igual, desconecta el cable USB de la cámara y vuelve a conectarlo.',
 	lv_rotate_ccw: 'Girar a la izquierda',
 	lv_rotate_cw: 'Girar a la derecha',
 	// A camera named inside a sentence: by the page its role gives it (the

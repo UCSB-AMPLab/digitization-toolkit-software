@@ -119,9 +119,20 @@
 	} from '$lib/capture-check';
 	import type { CaptureNotice } from '$lib/stores/cameras';
 	import { userRole } from '$lib/stores/auth';
+	import { cameraKind } from '$lib/camera-kind';
 	import { dismissible, openDialogsOutside } from '$lib/dialog';
 	import { powerControlOpen } from '$lib/stores/power';
 	import PageCameraLabel from '$lib/components/PageCameraLabel.svelte';
+
+	// The notice for a connected camera that sends no image: Canon cameras
+	// (gphoto2, chdk) have a power switch and a USB cable, so their text asks
+	// for both; any other kind, or a kind not yet read, gets the text that
+	// fits every camera.
+	let noImageText = $derived(
+		$cameraKind.status === 'ready' && ['gphoto2', 'chdk'].includes($cameraKind.report.configured)
+			? $m.lv_camera_no_image_usb
+			: $m.lv_camera_no_image
+	);
 
 	let {
 		cameraMode,
@@ -1648,7 +1659,7 @@
 					{#if cameraMissing[leftIdx]}
 						<div class="camera-missing" role="status">{$m.lv_camera_missing}</div>
 					{:else if cameraNoImage[leftIdx]}
-						<div class="camera-missing" role="status">{$m.lv_camera_no_image}</div>
+						<div class="camera-missing" role="status">{noImageText}</div>
 					{/if}
 					{#if paneRoles}
 						<PageCameraLabel
@@ -1770,7 +1781,7 @@
 						{#if cameraMissing[rightIdx]}
 							<div class="camera-missing" role="status">{$m.lv_camera_missing}</div>
 						{:else if cameraNoImage[rightIdx]}
-							<div class="camera-missing" role="status">{$m.lv_camera_no_image}</div>
+							<div class="camera-missing" role="status">{noImageText}</div>
 						{/if}
 						{#if paneRoles}
 							<PageCameraLabel
