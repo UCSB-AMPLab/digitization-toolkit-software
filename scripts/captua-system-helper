@@ -97,7 +97,7 @@
 # changed. pi may call the verb at any time; the most it can do is choose one
 # of the system's zones. The verb's status is timedatectl set-timezone's.
 #
-# Version: 0.3.1
+# Version: 0.4.0
 
 # The C locale for every command: nothing below may read translated output.
 export LC_ALL=C

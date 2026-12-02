@@ -32,7 +32,7 @@
 # the work directory, and a timedatectl stub records its arguments, prints a
 # given list for list-timezones, and can make set-timezone fail.
 #
-# Version: 0.3.1
+# Version: 0.4.0
 
 set -u
 

@@ -1,6 +1,6 @@
 # Captua
 
-![Version](https://img.shields.io/badge/version-0.3.3-orange)
+![Version](https://img.shields.io/badge/version-0.4.0-orange)
 
 **Captua** is the software of the **Digitization Toolkit**, an integrated toolkit of hardware, software, and documentation that allows lower-resourced institutions, collectives, and communities to digitize their archival collections at low cost.
 
@@ -15,7 +15,7 @@ The project builds on a decade of community-based digitization work in the Globa
 
 ## Status
 
-> Captua is in active development. Current release: [0.3.3](https://github.com/UCSB-AMPLab/captua/releases/tag/0.3.3), which gives a unit's service, folders and settings the name captua in place of the placeholder dtk. With [0.3.2](https://github.com/UCSB-AMPLab/captua/releases/tag/0.3.2), an update runs the new version's own steps on its first run. [0.3.1](https://github.com/UCSB-AMPLab/captua/releases/tag/0.3.1) moved Captua's code into a single repository. [0.3.0](https://github.com/UCSB-AMPLab/captua/releases/tag/0.3.0) lets an administrator choose what a unit sends outside, pair a unit with Fisqua from Settings, and work from Fisqua's queue. [0.1.0-beta](https://github.com/UCSB-AMPLab/captua/releases/tag/0.1.0-beta) was the first release built to be tested in day-to-day operation in an archive. It is tested on one configuration: a Captua unit with two Canon EOS Rebel T7 cameras connected over gphoto2, and a monitor, keyboard and mouse.
+> Captua is in active development. Current release: [0.4.0](https://github.com/UCSB-AMPLab/captua/releases/tag/0.4.0), which lets an administrator enter the offsite settings and set the time zone from Settings, and refuses a capture with a lens on AF or before the capture screen's questions are answered. [0.3.3](https://github.com/UCSB-AMPLab/captua/releases/tag/0.3.3) gave a unit's service, folders and settings the name captua in place of the placeholder dtk. With [0.3.2](https://github.com/UCSB-AMPLab/captua/releases/tag/0.3.2), an update runs the new version's own steps on its first run. [0.3.1](https://github.com/UCSB-AMPLab/captua/releases/tag/0.3.1) moved Captua's code into a single repository. [0.3.0](https://github.com/UCSB-AMPLab/captua/releases/tag/0.3.0) lets an administrator choose what a unit sends outside, pair a unit with Fisqua from Settings, and work from Fisqua's queue. [0.1.0-beta](https://github.com/UCSB-AMPLab/captua/releases/tag/0.1.0-beta) was the first release built to be tested in day-to-day operation in an archive. It is tested on one configuration: a Captua unit with two Canon EOS Rebel T7 cameras connected over gphoto2, and a monitor, keyboard and mouse.
 
 ## Release History
 
@@ -85,9 +85,12 @@ The toolkit is designed to ship as a pre-flashed SD card. The end user only need
 
 ### Building the golden SD card (requires internet, done once)
 
-Flash **Raspberry Pi OS (Legacy, 64-bit) Lite — Debian 12 "Bookworm"** — the tested
-OS. Beware that Raspberry Pi Imager's plain "Raspberry Pi OS Lite (64-bit)" entry
-now installs Debian 13 (Trixie), which this stack has not been validated against.
+Flash Raspberry Pi OS Lite (64-bit) on Debian 13 "Trixie", the plain "Raspberry Pi
+OS Lite (64-bit)" entry in Raspberry Pi Imager, or **Raspberry Pi OS (Legacy,
+64-bit) Lite — Debian 12 "Bookworm"**. A unit with Canon cameras works the same on
+both. A unit with Pi cameras has the preview, the focus and zoom controls and RAW
+capture only on Bookworm: on Trixie the backend cannot load picamera2 and drives
+the cameras through `rpicam-still`, which captures JPEG with autofocus.
 In Imager's advanced options set the username to **`pi`** — the service and kiosk
 installers hardcode `User=pi` and `/home/pi/captua` — and enable SSH if provisioning
 headless.

@@ -14,9 +14,12 @@ Guía paso a paso completa: desde flashear la microSD hasta dejar corriendo el `
 
 ## 0. Flashear la microSD con Raspberry Pi Imager
 
-⚠️ **Importante:** la opción "recomendada" por defecto de Raspberry Pi Imager (`Raspberry Pi OS (64-bit)`) actualmente instala **Debian 13 (Trixie)**, que este stack **no soporta** — Trixie trae Python 3.13, incompatible con los bindings de `libcamera`/`picamera2` que el proyecto necesita (Python 3.11 vía `pixi`).
+**Importante:** con cámaras Pi, lo que Captua ofrece depende del sistema operativo.
 
-**Selecciona en su lugar una de estas dos** (ambas son Debian 12 "Bookworm", 64-bit):
+- Con Debian 12 "Bookworm" (las opciones "Legacy" de Raspberry Pi Imager), Captua tiene previsualización, controles de enfoque y de zoom, y captura en RAW.
+- Con Debian 13 "Trixie" (la opción `Raspberry Pi OS (64-bit)`, que Imager ofrece por defecto), desde la versión 0.4.0 Captua guarda solo imágenes JPEG y cada cámara enfoca por sí sola antes de cada captura. No hay previsualización ni controles de enfoque o de zoom. Trixie incluye Python 3.13 y el backend usa Python 3.11 (instalado con `pixi`), así que el backend no puede cargar `picamera2` y maneja las cámaras con `rpicam-still`.
+
+**Para tener todas las funciones, selecciona una de estas dos** (ambas son Debian 12 "Bookworm", 64-bit):
 
 - **`Raspberry Pi OS (Legacy, 64-bit) Lite`** — sin entorno de escritorio, más liviana (422.6 MB). Recomendada si vas a operar principalmente por SSH/terminal.
 - **`Raspberry Pi OS (Legacy, 64-bit) Full`** — con entorno de escritorio y aplicaciones. Más cómoda si prefieres interfaz gráfica mientras configuras.
@@ -49,7 +52,7 @@ Antes de encender la Pi:
 
 ## 2. Software de cámaras (nivel sistema operativo)
 
-> **Nota:** `rpicam-apps` oficiales de Raspberry Pi no detectan el IMX519 de forma confiable en nuestras pruebas. Usamos el paquete de Arducam.
+> **Nota:** en Bookworm, los `rpicam-apps` oficiales de Raspberry Pi no detectaron el IMX519 de forma confiable en nuestras pruebas, así que usamos el paquete de Arducam. En Trixie no hace falta instalar ese paquete: los `rpicam-apps` del sistema detectan las dos cámaras cuando `config.txt` tiene las líneas que se indican más abajo. En Trixie, pasa directamente a editar `config.txt`.
 
 ```bash
 wget -O install_pivariety_pkgs.sh https://github.com/ArduCAM/Arducam-Pivariety-V4L2-Driver/releases/download/install_script/install_pivariety_pkgs.sh
@@ -133,7 +136,7 @@ rpicam-jpeg --camera 1 -o cam1.jpg
 | No aparece `/dev/video0` | `dmesg \| grep imx` |
 | Sospecha de undervoltage | `vcgencmd get_throttled` → `0x0` = saludable, distinto de cero = usar fuente oficial |
 | Logs de debug (si `dtdebug=1`) | `dmesg \| grep -i imx` y `sudo vcdbg log msg` |
-| `ModuleNotFoundError: No module named 'libcamera._libcamera'` al correr el backend | El sistema operativo no es Bookworm (probablemente instalaste Trixie por error). Verifica con `cat /etc/os-release` — si dice `trixie`, tienes que reflashear con una opción "Legacy" (ver paso 0) |
+| `ModuleNotFoundError: No module named 'libcamera._libcamera'` al correr el backend | El sistema operativo no es Bookworm y la versión de Captua es anterior a la 0.4.0. Verifica con `cat /etc/os-release`. Si dice `trixie`, actualiza Captua a la 0.4.0 o posterior, o vuelve a flashear la microSD con una opción "Legacy" (ver paso 0) |
 
 ---
 
@@ -290,7 +293,7 @@ Si el backend no las detecta y el log muestra algo como:
 ```
 Failed to list camera devices: picamera2 failed to import: ModuleNotFoundError("No module named 'libcamera._libcamera'")
 ```
-revisa la tabla de troubleshooting del paso 3 — casi siempre es un problema de versión de sistema operativo (Trixie en vez de Bookworm).
+revisa la tabla de troubleshooting del paso 3. Casi siempre el sistema operativo es Trixie y la versión de Captua es anterior a la 0.4.0.
 
 ---
 
