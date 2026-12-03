@@ -10,7 +10,9 @@
 #     once, immediately before its stop of captua, asks for the page after the
 #     stack is down, asks for it to go immediately before every start of captua,
 #     and on exit leaves it up in its failed state when the unresolved flag
-#     remains, or stops it. Their page functions are lifted out by name and
+#     remains, or stops it. With the marker they put nginx's copy of the page
+#     in place (NEH-411), and remove it only once the backend answers /health
+#     after their last start, or on exit. Their page functions are lifted out by name and
 #     run with their paths pointed into the work directory; where they are
 #     called from is checked against the scripts' text. update-restore.test.sh
 #     checks the same order in whole runs.
@@ -230,7 +232,12 @@ printf '%s\n' "helper $*" >> "$CALL_LOG"
 exit "${FAKE_HELPER_STATUS:-0}"
 EOF
 chmod +x "$FAKE_HELPER"
-PAGE_FUNCS="mark_update_page show_update_page end_update_page show_update_page_if_unresolved"
+PAGE_FUNCS="mark_update_page show_update_page end_update_page end_nginx_page show_update_page_if_unresolved"
+# nginx's copy of the page (NEH-411), and the installed page it is copied from.
+NGINX_DIR="$WORK/nginx-page"
+PAGE_SRC="$WORK/page-src"
+mkdir -p "$PAGE_SRC"
+cp "$SCRIPTS/update-page/index.html" "$PAGE_SRC/index.html"
 
 lift() {   # lift <script> <function>: the function's definition, from the script
     sed -n "/^$2() {\$/,/^}\$/p" "$1"
@@ -248,9 +255,10 @@ run_page_fn() {   # run_page_fn <script> <function> [VAR=value ...]
     OUT="$(env -i PATH="/usr/bin:/bin" CALL_LOG="$LOG" "$@" /bin/bash -c '
         set -e -o pipefail
         UNRESOLVED_FLAG="$1"; UPDATE_PAGE_MARKER="$2"; SYSTEM_HELPER="$3"
+        NGINX_PAGE_DIR="$6"; UPDATE_PAGE_SRC="$7"
         eval "$4"
         "$5"
-        echo "returned $?"' _ "$FLAG" "$MARKER" "$FAKE_HELPER" "$def" "$fn" 2>&1)"
+        echo "returned $?"' _ "$FLAG" "$MARKER" "$FAKE_HELPER" "$def" "$fn" "$NGINX_DIR" "$PAGE_SRC" 2>&1)"
     STATUS=$?
 }
 expect_calls() {   # expect_calls <exact helper call lines, newline-separated, or empty>
@@ -263,15 +271,50 @@ expect_marker()   {   # expect_marker <present|absent>
     if [ -e "$MARKER" ]; then got=present; else got=absent; fi
     if [ "$got" = "$1" ]; then ok; else bad "marker is $got, wanted $1"; fi
 }
+nginx_page_on() { mkdir -p "$NGINX_DIR"; cp "$PAGE_SRC/index.html" "$NGINX_DIR/"; echo '{"state":"updating"}' > "$NGINX_DIR/state.json"; }
+expect_nginx_page() {   # expect_nginx_page <present|absent>: absent keeps the directory, which nginx has mounted
+    if [ "$1" = present ]; then
+        if cmp -s "$NGINX_DIR/index.html" "$PAGE_SRC/index.html" \
+                && [ "$(cat "$NGINX_DIR/state.json" 2>/dev/null)" = '{"state":"updating"}' ]; then ok; else
+            bad "nginx's page is not the installed one with state updating: $(ls -la "$NGINX_DIR" 2>&1)"
+        fi
+    else
+        if [ -d "$NGINX_DIR" ] && [ -z "$(ls -A "$NGINX_DIR")" ]; then ok; else
+            bad "nginx's page directory is not there and empty: $(ls -la "$NGINX_DIR" 2>&1)"
+        fi
+    fi
+}
 
 for script in update.sh rollback-update.sh; do
     S="$SCRIPTS/$script"
 
-    case_ "$script: mark_update_page writes the marker and calls nothing"
-    rm -f "$MARKER" "$FLAG"
+    case_ "$script: mark_update_page writes the marker and nginx's page, and calls nothing"
+    rm -f "$MARKER" "$FLAG"; rm -rf "$NGINX_DIR"
     run_page_fn "$S" mark_update_page
     expect_returned
     expect_marker present
+    expect_nginx_page present
+    expect_calls ""
+
+    case_ "$script: mark_update_page without the installed page still writes the marker"
+    rm -f "$MARKER"; rm -rf "$NGINX_DIR"; mv "$PAGE_SRC" "$PAGE_SRC.away"
+    run_page_fn "$S" mark_update_page
+    mv "$PAGE_SRC.away" "$PAGE_SRC"
+    expect_returned
+    expect_marker present
+    if [ -e "$NGINX_DIR/index.html" ]; then bad "nginx has a page with nothing to copy"; else ok; fi
+
+    case_ "$script: end_update_page leaves nginx's page up"
+    nginx_page_on; : > "$MARKER"
+    run_page_fn "$S" end_update_page
+    expect_returned
+    expect_nginx_page present
+
+    case_ "$script: end_nginx_page empties nginx's page directory and keeps it"
+    nginx_page_on
+    run_page_fn "$S" end_nginx_page
+    expect_returned
+    expect_nginx_page absent
     expect_calls ""
 
     case_ "$script: show_update_page asks the helper for the page"
@@ -286,25 +329,28 @@ for script in update.sh rollback-update.sh; do
     expect_calls "helper update-page-stop"
     expect_marker absent
 
-    case_ "$script: on exit with the unresolved flag, the page is left up as failed"
-    : > "$FLAG"; : > "$MARKER"
+    case_ "$script: on exit with the unresolved flag, the page is left up as failed, and nginx's goes"
+    : > "$FLAG"; : > "$MARKER"; nginx_page_on
     run_page_fn "$S" show_update_page_if_unresolved
     expect_returned
     expect_calls "helper update-page-start"
     expect_marker absent
+    expect_nginx_page absent
 
-    case_ "$script: on exit without the flag, a page that was wanted is stopped"
-    rm -f "$FLAG"; : > "$MARKER"
+    case_ "$script: on exit without the flag, a page that was wanted is stopped, and nginx's goes"
+    rm -f "$FLAG"; : > "$MARKER"; nginx_page_on
     run_page_fn "$S" show_update_page_if_unresolved
     expect_returned
     expect_calls "helper update-page-stop"
     expect_marker absent
+    expect_nginx_page absent
 
-    case_ "$script: on exit with neither, nothing is called"
-    rm -f "$FLAG" "$MARKER"
+    case_ "$script: on exit with neither, nothing is called, and nginx's page goes"
+    rm -f "$FLAG" "$MARKER"; nginx_page_on
     run_page_fn "$S" show_update_page_if_unresolved
     expect_returned
     expect_calls ""
+    expect_nginx_page absent
 
     for fn in show_update_page end_update_page show_update_page_if_unresolved; do
         case_ "$script: $fn survives a helper that refuses the verb, under set -e and pipefail"
@@ -323,7 +369,8 @@ for script in update.sh rollback-update.sh; do
     # The installed name, and in rollback-update.sh, part-way back to the dtk
     # names, the old name of it (captua_name_old): no other value is assigned.
     case_ "$script: the helper and the marker are the installed ones"
-    for pair in 'SYSTEM_HELPER|/usr/local/bin/captua-system-helper' 'UPDATE_PAGE_MARKER|/run/captua-update-page.wanted'; do
+    for pair in 'SYSTEM_HELPER|/usr/local/bin/captua-system-helper' 'UPDATE_PAGE_MARKER|/run/captua-update-page.wanted' \
+                'NGINX_PAGE_DIR|/run/captua-nginx-page' 'UPDATE_PAGE_SRC|/usr/local/share/captua-update-page'; do
         v="${pair%%|*}"; path="${pair#*|}"
         if grep -qx "[[:space:]]*$v=\"$path\"" "$S"; then ok; else bad "no $v=\"$path\" line"; fi
         other="$(grep -E "^[[:space:]]*$v=" "$S" | sed 's/^[[:space:]]*//' | grep -vxF "$v=\"$path\"" | grep -vxF "$v=\"\$(captua_name_old $path)\"")"
@@ -356,7 +403,35 @@ for script in update.sh rollback-update.sh; do
         prev="$(sed -n "$((l - 1))p" "$S" | sed 's/^[[:space:]]*//')"
         if [ "$prev" = "end_update_page" ]; then ok; else bad "line $l: '$(sed -n "${l}p" "$S" | sed 's/^[[:space:]]*//')' follows '$prev'"; fi
     done
+
+    # nginx's page goes once in the script's text, after the last start of
+    # captua and once the backend answers /health: in update.sh as the first
+    # line of the health check's success branch, in rollback-update.sh after
+    # a wait on backend_healthy; on every other exit the exit hook removes it.
+    case_ "$script: nginx's page goes once, after the last start and the backend's /health"
+    N="$(grep -c '^[[:space:]]*end_nginx_page$' "$S")"
+    E="$(grep -n '^[[:space:]]*end_nginx_page$' "$S" | head -n 1 | cut -d: -f1)"
+    LAST="$(echo "$STARTS" | tail -n 1)"
+    HOOK="$(lift "$S" show_update_page_if_unresolved | grep -c '^[[:space:]]*end_nginx_page$')"
+    if [ "$script" = update.sh ]; then
+        H="$(awk -v s="${LAST:-0}" 'NR > s && /^if wait_for_health "\$HEALTH_TIMEOUT"; then$/ { print NR; exit }' "$S")"
+        if [ "$N" = 2 ] && [ "$HOOK" = 1 ] && [ -n "$H" ] && [ -n "$E" ] \
+                && [ "$(sed -n "$((H + 1))p" "$S" | sed 's/^[[:space:]]*//')" = end_nginx_page ]; then ok; else
+            bad "end_nginx_page lines: $N (in the hook: ${HOOK:-0}); health check after the last start at ${H:-none}"
+        fi
+    else
+        H="$(awk -v s="${LAST:-0}" 'NR > s && /backend_healthy/ { print NR; exit }' "$S")"
+        A="$(awk -v s="${LAST:-0}" 'NR > s && /^end_nginx_page$/ { print NR; exit }' "$S")"
+        if [ "$N" = 2 ] && [ "$HOOK" = 1 ] && [ -n "$H" ] && [ -n "$A" ] && [ "$H" -lt "$A" ]; then ok; else
+            bad "end_nginx_page lines: $N (in the hook: ${HOOK:-0}); backend_healthy after the last start at ${H:-none}, end_nginx_page at ${A:-none}"
+        fi
+    fi
 done
+
+case_ "the Pi's nginx mounts nginx's page directory read-only"
+if grep -qx '      - /run/captua-nginx-page:/captua-update-page:ro' "$SCRIPTS/../docker-compose.pi.yml"; then ok; else
+    bad "docker-compose.pi.yml has no '- /run/captua-nginx-page:/captua-update-page:ro' volume"
+fi
 
 case_ "update.sh: on_exit calls the exit hook after restore_after_stop, before end_trap"
 BODY="$(lift "$SCRIPTS/update.sh" on_exit)"

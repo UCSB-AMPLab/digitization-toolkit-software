@@ -23,7 +23,7 @@
 # on the filesystem test-uuid, mounted at /. A signal "at a phase" is sent
 # by a fake to the update.sh whose pid is in the update lock file.
 #
-# Version: 0.3.3
+# Version: 0.4.0
 
 set -u
 
@@ -447,7 +447,7 @@ export FAKE_HEALTHY_VERSIONS="O C D"
 UP="$WORK/up"
 mkdir -p "$UP/super/scripts" "$UP/super/backend" "$UP/super/frontend"
 git init -q "$UP/super"
-TESTPATHS='s#/var/lib/captua#$CAPTUA_TEST_STATE#g; s#/etc/captua#$CAPTUA_TEST_STATE/etc-captua#g; s#/etc/systemd/system#$CAPTUA_TEST_STATE/systemd#g; s#/run/captua-update.lock#$CAPTUA_TEST_STATE/captua-update.lock#g; s#/run/dtk-update.lock#$CAPTUA_TEST_STATE/dtk-update.lock#g; s#/run/captua-update-page.wanted#$CAPTUA_TEST_STATE/captua-update-page.wanted#g'
+TESTPATHS='s#/var/lib/captua#$CAPTUA_TEST_STATE#g; s#/etc/captua#$CAPTUA_TEST_STATE/etc-captua#g; s#/etc/systemd/system#$CAPTUA_TEST_STATE/systemd#g; s#/run/captua-update.lock#$CAPTUA_TEST_STATE/captua-update.lock#g; s#/run/dtk-update.lock#$CAPTUA_TEST_STATE/dtk-update.lock#g; s#/run/captua-update-page.wanted#$CAPTUA_TEST_STATE/captua-update-page.wanted#g; s#/run/captua-nginx-page#$CAPTUA_TEST_STATE/captua-nginx-page#g'
 TESTPATHS="$TESTPATHS; s#/usr/local/bin/captua-system-helper#$FAKEBIN/captua-system-helper#g"
 TESTPATHS="$TESTPATHS; s#^CROSS_GEN_READER=\"ioctl\"#CROSS_GEN_READER=\"fake\"#"
 printf '#!/bin/sh\necho "helper $*" >> "$CASE_DIR/log"\nexit 0\n' > "$FAKEBIN/captua-system-helper"
@@ -460,7 +460,7 @@ cp "$SCRIPTS/captua-env.sh" "$UP/super/scripts/captua-env.sh"
 # names (but the old update lock) under the case's state directory, where
 # none exists, so the rename phase finds nothing to do.
 sed "s/'/\"/g; /|\/run\/dtk-update.lock|/!s#^\(    \"[a-z-]*|\)/#\1@OLD@#; $TESTPATHS; s#@OLD@#\$CAPTUA_TEST_STATE/old-names/#" "$SCRIPTS/captua-names.sh" > "$UP/super/scripts/captua-names.sh"
-for s in provision-chdk-usb provision-rclone install-network-permissions install-system-helper; do
+for s in provision-chdk-usb provision-rclone install-network-permissions install-system-helper provision-clock; do
     printf '#!/bin/sh\nexit 0\n' > "$UP/super/scripts/$s.sh"
 done
 printf '#!/bin/sh\necho "provision-hostname $*" >> "$CASE_DIR/log"\nexit 0\n' > "$UP/super/scripts/provision-hostname.sh"
@@ -1145,7 +1145,8 @@ run_update --yes
 eq "$RC" 0 "exit status of C to D"
 C_DUMP="$(newest_dump)"
 add_commit_e
-chmod 0444 "$CAPTUA_TEST_STATE/backups/pre-update-SHA"
+# The write fails: a directory where its temporary file goes.
+mkdir "$CAPTUA_TEST_STATE/backups/pre-update-SHA.tmp"
 CASE="$CASE: toward E"
 run_update --yes
 eq "$RC" 1 "exit status toward E"
@@ -1168,7 +1169,8 @@ echo "$SHA_O" > "$CAPTUA_TEST_STATE/backups/pre-update-SHA"
 OLD_DUMP="$CAPTUA_TEST_STATE/backups/pre-update-20260101-000000.sql.gz"
 { echo "-- dump taken by the old release"; seq 1 300; } | gzip > "$OLD_DUMP"; chmod 0600 "$OLD_DUMP"
 touch -t 202601010000 "$OLD_DUMP"
-chmod 0444 "$CAPTUA_TEST_STATE/backups/pre-update-SHA"
+# The write fails: a directory where its temporary file goes.
+mkdir "$CAPTUA_TEST_STATE/backups/pre-update-SHA.tmp"
 run_update --yes
 eq "$RC" 1 "exit status toward D"
 eq "$(ls "$CAPTUA_TEST_STATE/backups"/pre-update-*.for-"$SHA_C".sql.gz 2>/dev/null | wc -l | tr -d ' ')" 1 "C's trial dump was published, bound to C"

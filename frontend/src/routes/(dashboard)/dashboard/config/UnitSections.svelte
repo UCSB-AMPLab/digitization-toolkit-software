@@ -1,9 +1,11 @@
 <script lang="ts">
 	// The administrator's sections of Settings (/dashboard/config), under the
-	// Unit group: the unit's mode and projects setting (NEH-311, NEH-313,
-	// UnitModeCard), the link to a Fisqua workspace (NEH-345,
+	// Unit group: This unit, with the unit's mode and projects setting
+	// (NEH-311, NEH-313, UnitModeCard) and its version, time zone and kind of
+	// camera (NEH-347, ThisUnitCard), the link to a Fisqua workspace (NEH-345,
 	// FisquaLinkCard), the testing space (NEH-391, TestingSpaceCard), storage
-	// (usage, primary path, external drive), the catalogue's off-site copy, diagnostics, maintenance, and power. They act
+	// (usage, primary path, external drive), the catalogue's off-site copy and its
+	// settings (NEH-341, OffsiteSettingsCard), diagnostics, maintenance, and power. They act
 	// on the appliance through the backend. The page renders this component
 	// for administrators, for the testing role, which opens Power only, and
 	// for the operator, which opens Storage (NEH-380) and Cameras, and for the
@@ -16,12 +18,14 @@
 	// activate, revert to internal storage) only with `canManageDrives`, the
 	// administrator.
 	//
-	// Version: 0.3.0
+	// Version: 0.4.0
 
 	import { untrack } from 'svelte';
 	import { m, locale } from '$lib/i18n';
 	import CatalogueBackupCard from './CatalogueBackupCard.svelte';
+	import OffsiteSettingsCard from './OffsiteSettingsCard.svelte';
 	import UnitModeCard from './UnitModeCard.svelte';
+	import ThisUnitCard from './ThisUnitCard.svelte';
 	import FisquaLinkCard from './FisquaLinkCard.svelte';
 	import TestingSpaceCard from './TestingSpaceCard.svelte';
 	import FreeableVolumes from './FreeableVolumes.svelte';
@@ -54,6 +58,7 @@
 		STORAGE_ALERT_THRESHOLD
 	} from '$lib/storage-usage';
 	import PowerControl from '$lib/components/PowerControl.svelte';
+	import { describeLogEntry, formatLogTime, SYSTEM_LOG_LIMIT } from '$lib/system-log';
 
 	let storageInfo = $state<StorageInfo | null>(null);
 	let storageLoading = $state(true);
@@ -262,7 +267,7 @@
 		logsLoading = true;
 		logsError = null;
 		try {
-			logs = await systemApi.getLogs({ limit: 50 });
+			logs = await systemApi.getLogs({ limit: SYSTEM_LOG_LIMIT });
 		} catch {
 			logsError = $m.config_err_logs;
 		} finally {
@@ -281,60 +286,17 @@
 		if (level === 'ERR') return 'var(--color-error)';
 		return 'var(--color-success)';
 	}
-
-	function formatLogTime(iso: string): string {
-		try {
-			return new Date(iso).toLocaleTimeString($locale, {
-				hour: '2-digit',
-				minute: '2-digit',
-				second: '2-digit',
-				hour12: false
-			});
-		} catch {
-			return iso;
-		}
-	}
-
-	function formatLogMessage(log: SystemLogEntry): { before: string; bold: string; after: string } {
-		const subject = log.subject ?? '';
-		const actor = log.actor ?? $m.log_actor_system;
-		switch (log.action) {
-			case 'login_success':
-				return { before: $m.log_user_prefix, bold: actor, after: $m.log_login_success_suffix };
-			case 'login_failed':
-				return {
-					before: $m.log_login_failed_prefix,
-					bold: actor,
-					after: log.detail ? $m.log_login_failed_detail(log.detail) : '.'
-				};
-			case 'user_created':
-				return { before: $m.log_user_prefix, bold: subject, after: $m.log_created_by_m(actor) };
-			case 'project_created':
-				return { before: $m.log_project_prefix, bold: subject, after: $m.log_created_by_m(actor) };
-			case 'project_deleted':
-				return { before: $m.log_project_prefix, bold: subject, after: $m.log_deleted_by_m(actor) };
-			case 'collection_created':
-				return {
-					before: $m.log_collection_prefix,
-					bold: subject,
-					after: $m.log_created_by_f(actor)
-				};
-			default:
-				return {
-					before: log.action.replace(/_/g, ' '),
-					bold: subject,
-					after: log.detail ? $m.log_detail_suffix(log.detail) : ''
-				};
-		}
-	}
 </script>
 
 {#if section === 'unit-mode'}
-	<!-- The unit's mode comes first: it decides what leaves the unit and where
-       its volumes come from (NEH-311). -->
+	<!-- This unit comes first. The mode decides what leaves the unit and where
+       its volumes come from (NEH-311); below it, the version, the time zone
+       and the kind of camera (NEH-347). -->
 	<div class="config-section" id="unit-mode">
 		<h2 class="section-title">{$m.unit_section_title}</h2>
+		<p class="section-desc">{$m.unit_section_desc}</p>
 		<UnitModeCard />
+		<ThisUnitCard />
 	</div>
 {/if}
 
@@ -559,7 +521,7 @@
 						{:else if devices.length === 0}
 							<p class="logs-status">{$m.config_no_partitions}</p>
 						{:else}
-							{#each devices as device}
+							{#each devices as device (device.path)}
 								{@const isActive =
 									storageInfo?.is_override &&
 									storageInfo.projects_path.startsWith(device.mountpoint ?? '__none__')}
@@ -644,11 +606,12 @@
 {/if}
 
 {#if section === 'offsite-copy'}
-	<!-- The catalogue's off-site copy (NEH-266). Read-only: the destination is
-       set when the unit is installed. The sidebar indicator links to
-       #offsite-copy. -->
+	<!-- The catalogue's off-site copy: its settings, which an administrator
+       brings from a USB stick or types (NEH-341), above the read-only status
+       (NEH-266). The sidebar indicator links to #offsite-copy. -->
 	<div class="config-section" id="offsite-copy">
 		<h2 class="section-title">{$m.backup_section_title}</h2>
+		<OffsiteSettingsCard />
 		<CatalogueBackupCard />
 	</div>
 {/if}
@@ -684,7 +647,7 @@
 			<button class="config-row logs-expand-row" onclick={toggleLogs}>
 				<div class="row-info">
 					<span class="row-label">{$m.config_system_logs}</span>
-					<span class="row-desc">{$m.config_system_logs_desc}</span>
+					<span class="row-desc">{$m.config_system_logs_desc(SYSTEM_LOG_LIMIT)}</span>
 				</div>
 				<svg
 					width="14"
@@ -711,15 +674,13 @@
 					{:else if logs.length === 0}
 						<p class="logs-status">{$m.config_logs_empty}</p>
 					{:else}
-						{#each logs as log}
-							{@const parts = formatLogMessage(log)}
+						{#each logs as log (log.id)}
+							{@const line = describeLogEntry(log, $m)}
 							<div class="log-row">
-								<span class="log-time">{formatLogTime(log.created_at)}</span>
+								<span class="log-time">{formatLogTime(log.created_at, $locale)}</span>
 								<span class="log-level" style="color:{levelColor(log.level)}">[{log.level}]</span>
 								<span class="log-msg">
-									{parts.before}
-									{#if parts.bold}<strong>{parts.bold}</strong>{/if}
-									{parts.after}
+									{line.text}{#if line.detail}{$m.log_detail_suffix(line.detail)}{/if}
 								</span>
 							</div>
 						{/each}
@@ -834,6 +795,14 @@
 		font-weight: var(--fw-bold);
 		color: var(--color-light);
 		margin: 0 0 14px;
+	}
+
+	.section-desc {
+		margin: -6px 0 14px;
+		font-size: var(--text-sm);
+		color: var(--color-light-grey);
+		line-height: 1.5;
+		max-width: 760px;
 	}
 
 	.config-card {
@@ -993,10 +962,6 @@
 		color: var(--color-light-grey);
 		flex: 1;
 		line-height: 1.5;
-	}
-	.log-msg strong {
-		color: var(--color-light);
-		font-weight: var(--fw-semibold);
 	}
 
 	/* ── Device / storage panel ─────────────────────────────── */

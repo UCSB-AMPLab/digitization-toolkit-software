@@ -72,8 +72,11 @@
 	//
 	// Which camera is which (NEH-343): the page asks GET /cameras/setup on
 	// loading, once it has its devices, after "Reconnect cameras", when the camera check
-	// opens, when the tab comes back into view, and after a device listing
-	// that reports other bodies than the one before; never on a timer. When
+	// opens, when the tab comes back into view, after a device listing
+	// that reports other bodies than the one before, and after a capture from
+	// LiveViewport, a retake or a "Capture another here" the backend refused
+	// with 409 camera_setup_needed (NEH-427) for any reason but a camera list
+	// it could not read; never on a timer. When
 	// set-up is needed, WhichCamera opens by itself over everything and
 	// cannot be dismissed, and nothing here captures: LiveViewport's capture
 	// button is disabled and its capture key ignored (captureBlocked, and
@@ -182,17 +185,41 @@
 	// retake and placeholder paths) until the step is answered. The state is
 	// read again when the camera panel is closed, when the camera check or
 	// the Refocus dialog closes, and when the tab comes back into view: the
-	// places where exposure or zoom can have changed. Nothing is read for the
+	// places where exposure or zoom can have changed; and after a capture
+	// from LiveViewport or a "Capture another here" the backend refused with
+	// 409 colour_card_pending (NEH-425).
+	// Nothing is read for the
 	// testing account, a testing volume, a volume without a stem or with the
 	// unit's setting off.
 	//
-	// Version: 0.3.0
+	// A lens on AF (NEH-335): a capture from any path (LiveViewport's, a
+	// retake, "Retake the last opening", "Capture another here") that the
+	// backend refuses with 409 lens_on_af opens one dialog (LensAfDialog,
+	// askCaptureAnyway), which names the camera by its page. "Capture anyway"
+	// sends the same capture again with allow_lens_af and a fresh
+	// client_capture_id, once; "Cancel" sends nothing more, and the path
+	// shows the refusal's message where it shows its errors. Each attempt
+	// belongs to one visit of a volume: `visit` goes up on every change of
+	// volume and when the screen goes, and every path records it when its
+	// attempt starts. The dialog opens, and its answer, the resend and the
+	// refusal's message apply, only while `visit` is still the recorded one;
+	// otherwise the attempt ends silently, its gate released, even after a
+	// return to the same volume. A change of visit also answers an open
+	// dialog "no" and closes it.
+	//
+	// The same rule holds for the screen's reads (NEH-440): the volume read on
+	// arrival, the stem read again after a 409, and the reads after a retake,
+	// in the guide or out of it, apply their answer only while the visit they
+	// started in is current.
+	//
+	// Version: 0.4.0
 
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { focusCheckNeeded, recordFocusActivity } from '$lib/focus-check';
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
 	import { authStore, userRole } from '$lib/stores/auth';
+	import { requireSession, savedUser } from '$lib/stores/session';
 	import {
 		canCapture,
 		canOverrideRecaptureTurn,
@@ -231,6 +258,7 @@
 	import {
 		CaptureFailed,
 		captureErrorText,
+		refusalReread,
 		isRecordChanged,
 		unknownOutcomeOf
 	} from '$lib/capture-errors';
@@ -277,6 +305,8 @@
 	import MissingPage from '$lib/components/MissingPage.svelte';
 	import CloseMissingDialog from '$lib/components/CloseMissingDialog.svelte';
 	import ColourCardStep from './ColourCardStep.svelte';
+	import LensAfDialog from './LensAfDialog.svelte';
+	import { lensAfCameras, lensAfSide, type LensAfSide } from '$lib/lens-af';
 	import { ColourCardCheck } from './colour-card-check.svelte';
 
 	let projectId = $derived(Number($page.url.searchParams.get('projectId')) || 0);
@@ -640,7 +670,10 @@
 	async function afterGuidedRetake() {
 		if (!guide) return;
 		guide.retaken += 1;
+		const at = visit;
 		const [loaded, summarised] = await Promise.all([loadRecords(), loadRetakeSummary()]);
+		// Another volume meanwhile: the answer is the old visit's (NEH-440).
+		if (visit !== at) return;
 		if (!loaded || !summarised) {
 			guidePaused = true;
 			inspectedRecord = null;
@@ -652,9 +685,10 @@
 	async function retryGuide() {
 		if (guideRetrying) return;
 		guideRetrying = true;
+		const at = visit;
 		try {
 			const [loaded, summarised] = await Promise.all([loadRecords(), loadRetakeSummary()]);
-			if (!loaded || !summarised) return;
+			if (visit !== at || !loaded || !summarised) return;
 			guidePaused = false;
 			await advanceGuide();
 		} finally {
@@ -816,8 +850,55 @@
 		cameraStatus.reportNotice(value);
 	}
 	let destroyed = false;
+	// The visit of the volume on screen: up on every change of volume and when the screen goes.
+	let visit = 0;
+	const visitNow = () => visit;
+	// What handleRetake throws for an attempt of an earlier visit: nothing is shown for it.
+	class AttemptEnded extends Error {
+		constructor() {
+			super('');
+			this.name = 'AttemptEnded';
+		}
+	}
+	// The open "Capture anyway" question, with how its answer is handed back.
+	// Raw, so that the object held is the one asked (answerLensAf compares it).
+	let lensAf = $state.raw<{ side: LensAfSide; resolve: (anyway: boolean) => void } | null>(null);
+	// Asks whether to capture anyway after a 409 lens_on_af, for the attempt
+	// of visit `at`; resolves false, without a dialog, for any other error and
+	// for an attempt of an earlier visit, and false on "Cancel" and when a
+	// change of visit closed the dialog first (closeLensAf).
+	function askCaptureAnyway(error: unknown, single: boolean, at: number): Promise<boolean> {
+		const cameras = lensAfCameras(error);
+		if (!cameras || destroyed || visit !== at) return Promise.resolve(false);
+		closeLensAf();
+		return new Promise((resolve) => {
+			const asked = {
+				side: lensAfSide(cameras, leftCameraIndex, single),
+				resolve: (anyway: boolean) =>
+					resolve(anyway && lensAf === asked && !destroyed && visit === at)
+			};
+			lensAf = asked;
+		});
+	}
+	// The dialog's own answer, for the dialog open now.
+	function answerLensAf(anyway: boolean) {
+		const open = lensAf;
+		open?.resolve(anyway);
+		if (lensAf === open) lensAf = null;
+	}
+	// Answers the open dialog "no" and closes it: another volume, the screen going.
+	function closeLensAf() {
+		const open = lensAf;
+		lensAf = null;
+		open?.resolve(false);
+	}
+	// The session check on arrival (stores/session.ts), stopped when the screen goes.
+	const sessionCheck = new AbortController();
 	onDestroy(() => {
 		destroyed = true;
+		visit++;
+		closeLensAf();
+		sessionCheck.abort();
 		pageCheckController?.abort();
 		cancelSlow?.();
 		reconciler.stopAll();
@@ -830,6 +911,8 @@
 		if (id === seenCollectionId) return;
 		seenCollectionId = id;
 		untrack(() => {
+			visit++;
+			closeLensAf();
 			pageCheckController?.abort();
 			cancelSlow?.();
 			reconciler.stopAll();
@@ -918,8 +1001,9 @@
 		let ticket = captureGate.serial();
 		let sending = false;
 		let expected: number[] | undefined;
-		const volume = collectionId;
-		const current = () => !destroyed && collectionId === volume;
+		// The attempt is this visit's: its reports apply only while it lasts.
+		const at = visit;
+		const current = () => !destroyed && visit === at;
 		const precheck = async () => {
 			sending = true;
 			ticket = captureGate.serial();
@@ -935,6 +1019,8 @@
 			// The gate refused it (held meanwhile): nothing happened to report.
 			if (sending && mayReport(captureGate, ticket, current)) cameraStatus.reportSuccess();
 		} catch (error) {
+			// An attempt of an earlier visit: nothing to report.
+			if (error instanceof AttemptEnded) return;
 			if (error instanceof LastRecordChanged || isRecordChanged(error)) {
 				if (lastRecordId === record.id) setLastRecord(null);
 				if (isRecordChanged(error)) await loadRecords();
@@ -1186,6 +1272,9 @@
 	async function continueAfterCapture() {
 		if (leaving) return;
 		leaving = true;
+		// What it clears after its awaits is this visit's only (NEH-440): another
+		// volume meanwhile has cleared it already, and its new state stays.
+		const at = visit;
 		try {
 			if (guide) {
 				await afterGuidedRetake();
@@ -1211,15 +1300,17 @@
 				}
 				await Promise.all([loadRecords(), loadRetakeSummary()]);
 			} finally {
-				inspectedRecord = null;
+				if (visit === at) inspectedRecord = null;
 			}
 		} finally {
 			// Released whatever happened, a failed reload included.
-			leaving = false;
-			filled = null;
-			showAnotherError(null);
-			refreshFailed = false;
-			refreshing = false;
+			if (visit === at) {
+				leaving = false;
+				filled = null;
+				showAnotherError(null);
+				refreshFailed = false;
+				refreshing = false;
+			}
 		}
 	}
 
@@ -1243,6 +1334,21 @@
 		anotherBusy = true;
 		showAnotherError(null);
 		try {
+			await captureAnotherOnce(start, false, visit);
+		} finally {
+			anotherBusy = false;
+		}
+	}
+
+	// One request of "Capture another here", for the attempt of visit `at`;
+	// `allowLensAf` is "Capture anyway"'s.
+	async function captureAnotherOnce(
+		start: NonNullable<typeof filled>,
+		allowLensAf: boolean,
+		at: number
+	) {
+		let anyway = false;
+		try {
 			// The same fields as LiveViewport's capture, inserted after the record filled last.
 			const sent = await pageCapture(
 				null,
@@ -1258,7 +1364,8 @@
 						afterRecordId: start.lastId,
 						left_camera_index: leftCameraIndex,
 						rotate_deg_cam0: rotateDeg[0] ?? 0,
-						rotate_deg_cam1: rotateDeg[1] ?? 0
+						rotate_deg_cam1: rotateDeg[1] ?? 0,
+						...(allowLensAf ? { allow_lens_af: true } : {})
 					}),
 				{
 					stored: async (result) => {
@@ -1280,13 +1387,18 @@
 			if (!sent.result.success) throw new CaptureFailed(sent.result.error);
 		} catch (error) {
 			console.error('[LivePreview] Error capturing another opening:', error);
-			showAnotherError(captureErrorText(error, $m, $userRole), error);
-			unknownOutcomeOf(error)?.whenFound(() => {
-				if (anotherErrorFrom === error) showAnotherError(null);
-			});
-		} finally {
-			anotherBusy = false;
+			anyway = !allowLensAf && (await askCaptureAnyway(error, false, at));
+			// An attempt of an earlier visit ends silently.
+			if (visit !== at) return;
+			if (!anyway) {
+				rereadAfterRefusal(error);
+				showAnotherError(captureErrorText(error, $m, $userRole, false, leftCameraIndex), error);
+				unknownOutcomeOf(error)?.whenFound(() => {
+					if (anotherErrorFrom === error) showAnotherError(null);
+				});
+			}
 		}
+		if (anyway) await captureAnotherOnce(start, true, at);
 	}
 
 	function handlePlaceholderClosed() {
@@ -1342,9 +1454,13 @@
 		// The capture screen is for admin and operator only. A reviewer cannot
 		// trigger captures or delete (the backend answers 403 in
 		// cameras.py/records.py), and this route sits outside the (dashboard)
-		// group, so it checks the role itself (NEH-66). The testing account
-		// (NEH-391) captures into its own volumes.
-		if (!authStore.requireSession()) return;
+		// group, so it checks the session and the role itself (NEH-66). With no
+		// saved user the session is asked of the backend (NEH-415); a saved
+		// user (savedUser: none after a sign-out in this browser), which
+		// requireSession takes as it is, goes on in this same task, so the
+		// screen's first reads start at once. The testing account (NEH-391)
+		// captures into its own volumes.
+		if (!savedUser() && !(await requireSession({ signal: sessionCheck.signal }))) return;
 		if (!canCapture(authStore.getUser()?.role)) {
 			goto('/dashboard');
 			return;
@@ -1361,12 +1477,15 @@
 			.catch((e) => console.error('[LivePreview] Error loading camera capabilities:', e));
 
 		const tasks: Promise<void>[] = [];
+		// The reads below are this visit's: an answer after another volume applies nothing (NEH-440).
+		const at = visit;
 
 		if (volumeChosen) {
 			tasks.push(
 				projectsApi
 					.get(projectId)
 					.then((p) => {
+						if (visit !== at) return;
 						projectName = p.name;
 					})
 					.catch((e) => console.error('[LivePreview] Error loading project:', e))
@@ -1379,6 +1498,7 @@
 				collectionsApi
 					.get(collectionId)
 					.then((c) => {
+						if (visit !== at) return;
 						collectionName = c.name;
 						volumeNeedsStem = needsStem(c);
 						collectionTesting = c.testing === true;
@@ -1415,7 +1535,7 @@
 		// actual `capture_mode`. Otherwise a dual record with `cameraMode` at
 		// 'single' (or the reverse) would trip the backend's mode-mismatch guard
 		// in cameras.py.
-		if (recordId) {
+		if (recordId && visit === at) {
 			const target = records.find((r) => r.id === recordId);
 			if (target) {
 				openRecord(target);
@@ -1425,7 +1545,12 @@
 				// volume's others, in the summary's order. Without the summary the
 				// modal opens as a single retake.
 				const summarised = await summaryLoad;
-				if (summarised && isPending(target.id) && inspectedRecord?.id === target.id) {
+				if (
+					summarised &&
+					visit === at &&
+					isPending(target.id) &&
+					inspectedRecord?.id === target.id
+				) {
 					const order = guideOrder(
 						pendingIds.filter((id) => records.some((r) => r.id === id)),
 						target.id
@@ -1499,9 +1624,9 @@
 	// lv_records_unread and its Retry, and the gate starting no capture
 	// (known.ready), until a read succeeds.
 	async function rereadAfterUnknown(): Promise<boolean> {
-		const volume = collectionId;
+		const at = visit;
 		const ok = await loadRecords();
-		if (!ok && volumeChosen && collectionId === volume) {
+		if (!ok && volumeChosen && visit === at) {
 			known.reset();
 			baselineReady = false;
 			recordsUnread = true;
@@ -1551,7 +1676,8 @@
 		},
 		precheck?: () => Promise<void>
 	): Promise<{ result: CaptureResponse } | null> {
-		const volume = collectionId;
+		// The attempt is this visit's: what it stores and shows applies only while it lasts.
+		const at = visit;
 		const stored = async (result: CaptureResponse) => {
 			// A capture this volume confirmed is the last one (NEH-388).
 			setLastRecord(target ?? result.record_id ?? null, result.image_ids);
@@ -1562,7 +1688,7 @@
 			known,
 			target,
 			names,
-			current: () => !destroyed && collectionId === volume,
+			current: () => !destroyed && visit === at,
 			send,
 			lookup: (id) => camerasApi.captureRequest(id),
 			notice,
@@ -1586,9 +1712,9 @@
 				);
 			}
 		});
-		if (sent && sent.result.success) {
+		if (sent && sent.result.success && visit === at) {
 			await stored(sent.result);
-			await after.next(sent.result);
+			if (visit === at) await after.next(sent.result);
 		}
 		return sent;
 	}
@@ -1626,19 +1752,32 @@
 		}
 	}
 
+	// A capture refused because the unit was not ready for it (NEH-427,
+	// NEH-425): the camera set-up is read as on loading, so WhichCamera opens,
+	// or the colour card state is asked for again, so ColourCardStep opens. A
+	// camera list the backend could not read is read again by nothing here.
+	function rereadAfterRefusal(error: unknown) {
+		const reread = refusalReread(error);
+		if (reread === 'camera_setup') void checkSetup();
+		else if (reread === 'colour_card') colourCard.request();
+	}
+
 	// Reads the volume again after a capture 409, and records whether it has
 	// no stem. Resolves true when that is why the backend refused. The turn is
 	// read again too, as a 409 may be the recapture turn's.
+	// An answer after another volume sets nothing and resolves false (NEH-440).
 	async function recheckStem(): Promise<boolean> {
 		if (!volumeChosen) return false;
+		const at = visit;
 		loadRetakeSummary();
 		try {
 			const c = await collectionsApi.get(collectionId);
+			if (visit !== at) return false;
 			volumeNeedsStem = needsStem(c);
 		} catch (e) {
 			console.error('[LivePreview] Error loading volume:', e);
 		}
-		return volumeNeedsStem;
+		return visit === at && volumeNeedsStem;
 	}
 
 	// Retake of a record from the image modal. When the record is 'rejected'
@@ -1660,9 +1799,21 @@
 		if (volumeNeedsStem) throw new Error($m.lv_needs_stem);
 		if (captureHeld) throw new Error($m.camwhich_needed);
 		if (colourCardHeld) throw new Error($m.cc_needed);
+		// The retake is sent in the record's mode (retake).
+		const single = !(record.capture_mode === 'dual' || record.missing_side === 'both');
+		const at = visit;
 		try {
-			await retake(record, fromViewport, precheck, expectedImageIds);
+			try {
+				await retake(record, fromViewport, precheck, expectedImageIds);
+			} catch (error) {
+				// A lens on AF: "Capture anyway" sends the same retake again, allowed.
+				const anyway = await askCaptureAnyway(error, single, at);
+				if (visit !== at) throw new AttemptEnded();
+				if (!anyway) throw error;
+				await retake(record, fromViewport, precheck, expectedImageIds, true);
+			}
 		} catch (error) {
+			if (error instanceof AttemptEnded) throw error;
 			if (
 				error instanceof LastRecordChanged ||
 				error instanceof LastRecordUnread ||
@@ -1670,10 +1821,15 @@
 			)
 				throw error;
 			console.error('[LivePreview] Error during retake:', error);
-			if (isConflict(error) && (await recheckStem())) throw new Error($m.lv_needs_stem);
+			const noStem = isConflict(error) && (await recheckStem());
+			if (visit !== at) throw new AttemptEnded();
+			if (noStem) throw new Error($m.lv_needs_stem, { cause: error });
+			rereadAfterRefusal(error);
 			// The backend's text is English; the modal shows the catalogue's.
 			// The cause lets the window remove the message once the capture is found.
-			throw new Error(captureErrorText(error, $m, $userRole), { cause: error });
+			throw new Error(captureErrorText(error, $m, $userRole, single, leftCameraIndex), {
+				cause: error
+			});
 		}
 	}
 
@@ -1683,8 +1839,10 @@
 		record: ApiRecord,
 		fromViewport = false,
 		precheck?: () => Promise<void>,
-		expectedImageIds?: () => number[] | undefined
+		expectedImageIds?: () => number[] | undefined,
+		allowLensAf = false
 	) {
+		const allow = allowLensAf ? { allow_lens_af: true } : {};
 		// A retake is sent in the mode of the record retaken, whatever the screen
 		// shows (the backend refuses another mode). A placeholder is a whole
 		// opening, closed or not: only a dual capture fills it. An open one gets
@@ -1707,7 +1865,8 @@
 							// The roles of the new images: the same camera on the left as in the viewport.
 							left_camera_index: leftCameraIndex,
 							rotate_deg_cam0: rotateDeg[0] ?? 0,
-							rotate_deg_cam1: rotateDeg[1] ?? 0
+							rotate_deg_cam1: rotateDeg[1] ?? 0,
+							...allow
 						})
 					: camerasApi.capture({
 							client_capture_id: clientCaptureId,
@@ -1716,7 +1875,8 @@
 							collection_id: collectionId ?? undefined,
 							record_id: record.id,
 							expected_image_ids: expectedImageIds?.(),
-							rotate_deg: rotateDeg[0] ?? 0
+							rotate_deg: rotateDeg[0] ?? 0,
+							...allow
 						}),
 			{
 				stored: () => retakeStored(fromViewport),
@@ -2006,6 +2166,9 @@
 					{stemFormHref}
 					{stemNote}
 					onStemRefused={recheckStem}
+					onCaptureRefused={rereadAfterRefusal}
+					{askCaptureAnyway}
+					{visitNow}
 					{pageCaptures}
 					pageCapturing={pageCapturing || colourCardShooting}
 					{captureGate}
@@ -2232,6 +2395,10 @@
 				: undefined}
 		/>
 	{/key}
+{/if}
+
+{#if lensAf}
+	<LensAfDialog side={lensAf.side} onAnswer={answerLensAf} />
 {/if}
 
 {#if refocusOpen}

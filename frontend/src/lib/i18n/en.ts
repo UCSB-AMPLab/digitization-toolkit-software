@@ -2,7 +2,7 @@
 // `Messages` in `index.ts`): a missing or extra key here is a type error in
 // `npm run check`.
 //
-// Version: 0.3.0
+// Version: 0.4.0
 
 import type { Messages } from './index';
 
@@ -65,6 +65,7 @@ export const en: Messages = {
 	login_offline: 'Server unreachable',
 	login_error_fill_all_fields: 'Please fill in all fields',
 	login_error_bad_credentials: 'Incorrect username or password',
+	login_error_account_inactive: 'This account is deactivated. An administrator can reactivate it.',
 	login_error_unknown_role:
 		'Your account has a role this app does not recognize. Let whoever administers the device know.',
 	login_error_backend_unavailable:
@@ -75,6 +76,18 @@ export const en: Messages = {
 			: `Too many failed attempts. Wait ${minutes} minutes before trying again.`,
 	login_error_locked_out_unknown:
 		'Too many failed attempts. Wait a few minutes before trying again.',
+	login_error_account_locked: (minutes: number) =>
+		minutes === 1
+			? 'Too many failed attempts for this account. Wait 1 minute before trying again.'
+			: `Too many failed attempts for this account. Wait ${minutes} minutes before trying again.`,
+	login_error_account_locked_unknown:
+		'Too many failed attempts for this account. Wait a few minutes before trying again.',
+	login_error_device_locked: (minutes: number) =>
+		minutes === 1
+			? 'Too many failed attempts from this device. Wait 1 minute before trying again. Until then, no one can sign in here.'
+			: `Too many failed attempts from this device. Wait ${minutes} minutes before trying again. Until then, no one can sign in here.`,
+	login_error_device_locked_unknown:
+		'Too many failed attempts from this device. Wait a few minutes before trying again. Until then, no one can sign in here.',
 
 	// ── Session ──────────────────────────────────────────────────────────────
 	session_validating: 'Verifying session…',
@@ -220,7 +233,7 @@ export const en: Messages = {
 	dash_camera_capture_not_connected: 'the camera is not connected',
 	dash_camera_capture_timeout: 'the camera did not deliver the image in time',
 	dash_camera_missing_hint: (side: string) =>
-		`${side}: not detected. Half-press its shutter button to wake it, or reseat its USB cable, then press "Reconnect cameras".`,
+		`${side}: not detected. Check that the camera is on and connected, then press "Reconnect cameras".`,
 	dash_camera_missing_title: 'Captua cannot detect one of the cameras.',
 	dash_cameras_none_title: 'Captua cannot detect either camera.',
 	dash_cameras_none_hint:
@@ -365,6 +378,8 @@ export const en: Messages = {
 				? `${parts[0]} and ${parts[1]}`
 				: `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
 		}. Captua uses one kind at a time.`,
+	camera_kind_ignored_environment: (value: string) =>
+		`The unit's installation settings name a kind of camera Captua does not recognize ("${value}"). Captua did not use that value and chose the kind of camera the same way as when none is set.`,
 	camera_kind_notice_link: 'Choose the kind of camera in Settings',
 	camera_kind_notice_tell_admin: 'Tell the administrator.',
 	camera_kind_desc:
@@ -412,19 +427,167 @@ export const en: Messages = {
 	diag_camera_kind_available_none: 'None',
 	config_section_diagnostics: 'Diagnostics',
 	config_system_logs: 'System activity',
-	config_system_logs_desc: 'Recent activity — last hour',
+	config_system_logs_desc: (n: number) => `The ${n} most recent events, newest first.`,
 	config_logs_loading: 'Loading recent activity…',
 	config_logs_empty: 'No activity recorded yet.',
 	config_err_logs: 'Could not load the system activity.',
-	log_user_prefix: 'User ',
-	log_login_success_suffix: ' logged in successfully.',
-	log_login_failed_prefix: 'Failed login attempt. User: ',
-	log_login_failed_detail: (detail: string) => ` (${detail}).`,
-	log_created_by_m: (actor: string) => ` created by ${actor}.`,
-	log_created_by_f: (actor: string) => ` created by ${actor}.`,
-	log_deleted_by_m: (actor: string) => ` deleted by ${actor}.`,
-	log_project_prefix: 'Project ',
-	log_collection_prefix: 'Volume ',
+	// The wording of each event in System activity (NEH-452), by its action.
+	log_event_login_success: (a: string) => `${a} signed in.`,
+	log_event_login_failed: (a: string) => `Failed sign-in as ${a}.`,
+	log_event_login_throttled: (a: string) =>
+		`Captua refused a sign-in as ${a} after too many failed attempts.`,
+	log_event_user_created: (a: string, s: string) => `${a} created the account ${s}.`,
+	log_event_user_deleted: (a: string, s: string) => `${a} deleted the account ${s}.`,
+	log_event_user_activated: (a: string, s: string) => `${a} activated the account ${s}.`,
+	log_event_user_deactivated: (a: string, s: string) => `${a} deactivated the account ${s}.`,
+	log_event_user_password_set: (a: string, s: string) => `${a} set a new password for ${s}.`,
+	log_event_user_password_changed: (a: string) => `${a} changed their own password.`,
+	log_event_testing_account_created: (a: string, s: string) =>
+		`${a} created the testing account ${s}.`,
+	log_event_testing_account_changed: (a: string, s: string) =>
+		`${a} changed the testing account ${s}.`,
+	log_event_project_created: (a: string, s: string) => `${a} created the project ${s}.`,
+	log_event_project_deleted: (a: string, s: string) => `${a} deleted the project ${s}.`,
+	log_event_project_rename_not_completed: 'Captua could not finish renaming a project.',
+	log_event_default_project_set: (a: string, s: string) => `${a} set the default project to ${s}.`,
+	log_event_collection_created: (a: string, s: string) => `${a} created the volume ${s}.`,
+	log_event_volume_created_override: (a: string, s: string) =>
+		`${a} created the volume ${s} on the unit, although the unit takes its volumes from Fisqua.`,
+	log_event_collection_renamed: (a: string, s: string) => `${a} renamed the volume ${s}.`,
+	log_event_volume_code_override: (a: string, s: string) =>
+		`${a} changed the code of the volume ${s}, although the unit takes its volumes from Fisqua.`,
+	log_event_collection_moved: (a: string, s: string) => `${a} moved the volume ${s}.`,
+	log_event_collections_moved: (a: string, s: string) =>
+		`${a} moved volumes from one project to another: ${s}.`,
+	log_event_collection_deleted: (a: string, s: string) => `${a} deleted the volume ${s}.`,
+	log_event_collection_promoted: (a: string, s: string) => `${a} sent the volume ${s} for review.`,
+	log_event_collection_taken_back: (a: string, s: string) =>
+		`${a} withdrew the volume ${s} from review.`,
+	log_event_images_renumbered: (a: string, s: string) =>
+		`${a} renumbered the images of the volume ${s}.`,
+	log_event_export_started: (a: string, s: string) => `${a} started an export of the volume ${s}.`,
+	log_event_capture_manifest_exported: (a: string, s: string) =>
+		`${a} exported the capture manifest of ${s}.`,
+	log_event_annotation_deleted: (a: string, s: string) => `${a} deleted an annotation (${s}).`,
+	log_event_missing_page_marked: (a: string, s: string) =>
+		`${a} marked a missing page in the record ${s}.`,
+	log_event_missing_record_closed: (a: string, s: string) =>
+		`${a} closed the missing page of the record ${s}.`,
+	log_event_missing_record_reopened: (a: string, s: string) =>
+		`${a} reopened the missing page of the record ${s}.`,
+	log_event_missing_openings_marked: (a: string, s: string) =>
+		`${a} marked missing openings in ${s}.`,
+	log_event_digitisation_list_imported: (a: string, s: string) =>
+		`${a} imported the digitization list ${s}.`,
+	log_event_list_import_override: (a: string, s: string) =>
+		`${a} imported the digitization list ${s}, although the unit takes its volumes from Fisqua.`,
+	log_event_digitisation_list_item_marked_done: (a: string, s: string) =>
+		`${a} marked an item of the list ${s} as done.`,
+	log_event_digitisation_list_item_unmarked: (a: string, s: string) =>
+		`${a} marked an item of the list ${s} as not done.`,
+	log_event_fisqua_queue_applied: (a: string, s: string) =>
+		`Captua applied the queue from Fisqua: ${s}.`,
+	log_event_fisqua_decisions_applied: (a: string, s: string) =>
+		`Captua applied the review decisions from Fisqua to ${s}.`,
+	log_event_fisqua_decisions_stale: (a: string, s: string) =>
+		`Captua set aside review decisions from Fisqua for ${s}, made on another version of the volume.`,
+	log_event_fisqua_object_missing: (a: string, s: string) =>
+		`Fisqua did not find in the offsite copy some files of ${s} that Captua had verified there.`,
+	log_event_new_volume_started: (a: string, s: string) => `${a} started capturing the volume ${s}.`,
+	log_event_recapture_volume_completed: (a: string, s: string) =>
+		`${a} finished the recaptures of the volume ${s}.`,
+	log_event_rescan_volume_completed: (a: string, s: string) =>
+		`${a} finished rescanning the volume ${s}.`,
+	log_event_capture_counter_raised: (a: string, s: string) =>
+		`Captua raised the capture counter of ${s}.`,
+	log_event_capture_format_mismatch: (a: string, s: string) =>
+		`A camera captured in a format other than the one set (${s}).`,
+	log_event_volume_rebuilt: (a: string, s: string) =>
+		`Captua rebuilt the records of ${s} from its files.`,
+	log_event_preview_digests_backfilled: (a: string, s: string) =>
+		`Captua recorded the missing checksums of the previews of ${s}.`,
+	log_event_volume_captures_adopted: (a: string, s: string) =>
+		`${a} moved the captures into the volume ${s}.`,
+	log_event_volume_captures_adoption_reverted: (a: string, s: string) =>
+		`Captua stopped moving the captures into ${s} and put them back.`,
+	log_event_volume_captures_adoption_finish_pending: (a: string, s: string) =>
+		`Captua moved the captures into ${s} and finishes the move at the next start.`,
+	log_event_volume_captures_adoption_not_restored: (a: string, s: string) =>
+		`Captua could not put back some captures it was moving into ${s}.`,
+	log_event_volume_captures_adoption_outcome_unknown: (a: string, s: string) =>
+		`Captua does not know whether it finished moving the captures into ${s}.`,
+	log_event_volume_captures_adoption_completed_at_startup: (a: string, s: string) =>
+		`At start-up, Captua finished moving the captures into ${s}.`,
+	log_event_volume_captures_adoption_reverted_at_startup: (a: string, s: string) =>
+		`At start-up, Captua put back the captures it was moving into ${s}.`,
+	log_event_volume_captures_adoption_unfinished: (a: string, s: string) =>
+		`Captua could neither finish nor undo moving the captures into ${s}.`,
+	log_event_volume_captures_adoption_repaired: (a: string, s: string) =>
+		`${a} repaired the captures left half moved into ${s}.`,
+	log_event_volume_freed: (a: string, s: string) =>
+		`Space on the card was freed for the volume ${s}.`,
+	log_event_volume_restored: (a: string, s: string) =>
+		`Files of the volume ${s} were restored to the card from the offsite copy.`,
+	log_event_volume_kept_on_unit: (a: string, s: string) =>
+		`${a} kept the images of the volume ${s} only on the unit.`,
+	log_event_volume_released_from_unit: (a: string, s: string) =>
+		`${a} stopped keeping the images of the volume ${s} only on the unit.`,
+	log_event_kept_volumes_kept: (a: string) =>
+		`On leaving "Scanner only", ${a} kept the images of some volumes only on the unit.`,
+	log_event_kept_volumes_released: (a: string) =>
+		`${a} stopped keeping the images of some volumes only on the unit.`,
+	log_event_image_upload_run: (a: string, s: string) =>
+		`Captua ran an upload to the offsite copy (${s}).`,
+	log_event_image_upload_refused: (a: string, s: string) =>
+		`Captua could not upload a file to the offsite copy: ${s}.`,
+	log_event_image_upload_adopted: (a: string, s: string) =>
+		`Captua matched files already in the offsite copy to ${s}.`,
+	log_event_catalogue_backup_verified: (a: string, s: string) =>
+		`Captua verified the offsite copy of the catalog ${s}.`,
+	log_event_catalogue_backup_failed: 'Captua could not make the offsite copy of the catalog.',
+	log_event_integrity_check: (a: string) => `${a} ran an integrity check.`,
+	log_event_storage_mount: (a: string, s: string) => `${a} mounted the drive ${s}.`,
+	log_event_storage_unmount: (a: string, s: string) => `${a} unmounted ${s}.`,
+	log_event_storage_activated: (a: string, s: string) => `${a} chose ${s} to store the captures.`,
+	log_event_storage_reset: (a: string) =>
+		`${a} went back to the internal storage for the captures.`,
+	log_event_network_join: (a: string, s: string) => `${a} connected the unit to the network ${s}.`,
+	log_event_network_forget: (a: string, s: string) =>
+		`${a} removed the network ${s} from the unit.`,
+	log_event_power_poweroff: (a: string) => `${a} shut down the unit.`,
+	log_event_power_reboot: (a: string) => `${a} restarted the unit.`,
+	log_event_camera_kind_changed: (a: string, s: string) => `${a} set the kind of camera to ${s}.`,
+	log_event_camera_kind_cleared: (a: string) =>
+		`${a} set the kind of camera to "By the cameras that are connected", so Captua detects it at each start.`,
+	log_event_unit_mode_initialised: "Captua set the unit's first mode.",
+	log_event_unit_mode_changed: (a: string) => `${a} changed the unit's mode.`,
+	log_event_unit_mode_resent: (a: string) => `${a} sent the unit's mode to Fisqua again.`,
+	log_event_unit_projects_changed: (a: string) => `${a} changed the option "Use projects".`,
+	log_event_unit_timezone_changed: (a: string) => `${a} changed the unit's time zone.`,
+	log_event_unit_default_language_changed: (a: string) => `${a} changed the unit's language.`,
+	log_event_unit_capture_key_changed: (a: string) => `${a} changed the capture key.`,
+	log_event_unit_colour_card_shots_changed: (a: string) =>
+		`${a} changed the option "Ask for color card shots".`,
+	log_event_offsite_settings_saved: (a: string) => `${a} saved the offsite settings.`,
+	log_event_offsite_settings_refused: 'Captua did not save the offsite settings.',
+	log_event_testing_space_changed: (a: string) => `${a} changed the testing settings.`,
+	log_event_testing_space_cleared: (a: string) => `${a} emptied the testing space.`,
+	log_event_testing_expired_purged: 'Captua removed the testing material whose term had ended.',
+	log_event_testing_purge_failed: 'Captua could not remove the testing material.',
+	log_event_testing_purge_file_left: 'Captua could not remove a testing file.',
+	log_event_testing_purge_item_failed: 'Captua could not remove part of the testing material.',
+	log_event_testing_purge_root_unreadable:
+		'Captua could not read a storage location of testing material and left it for later.',
+	log_event_testing_usb_copy_started: (a: string, s: string) =>
+		`${a} started copying ${s} to a USB drive.`,
+	log_event_testing_usb_copy_ended: (a: string, s: string) =>
+		`Captua finished copying ${s} to a USB drive.`,
+	log_event_login_failed_inactive: (a: string) =>
+		`Failed sign-in as ${a}: the account is deactivated.`,
+	log_event_user_role_changed: (a: string, s: string, from?: string, to?: string) =>
+		from && to
+			? `${a} changed the role of ${s} from ${from} to ${to}.`
+			: `${a} changed the role of ${s}.`,
 	log_detail_suffix: (detail: string) => ` — ${detail}`,
 	log_actor_system: 'system',
 	config_section_maintenance: 'Maintenance',
@@ -439,29 +602,29 @@ export const en: Messages = {
 		n === 1 ? '1 file deleted.' : `${formatCount(n, 'en')} files deleted.`,
 	config_err_clean: 'Could not delete the files.',
 	config_section_power: 'Power',
-	config_shutdown_label: 'Shut down the scanner',
+	config_shutdown_label: 'Shut down the unit',
 	config_shutdown_desc:
-		'Shuts the scanner down safely. Always use this before unplugging the power, to avoid damaging the SD card.',
+		'Shuts the unit down safely. Always use this before unplugging the power, to avoid damaging the SD card.',
 	config_shutdown_btn: 'Shut down',
-	config_reboot_label: 'Restart the scanner',
-	config_reboot_desc: 'Restarts the scanner. The app will reload automatically once it is back.',
+	config_reboot_label: 'Restart the unit',
+	config_reboot_desc: 'Restarts the unit. The app will reload automatically once it is back.',
 	config_reboot_btn: 'Restart',
 	config_offline_note:
 		'Capturing and reviewing need no internet connection. The external copy and sending to Fisqua do.',
-	config_confirm_reboot_title: 'Restart the scanner?',
-	config_confirm_shutdown_title: 'Shut down the scanner?',
+	config_confirm_reboot_title: 'Restart the unit?',
+	config_confirm_shutdown_title: 'Shut down the unit?',
 	config_confirm_reboot_desc:
-		'The scanner will restart and the app will be back in a moment. Do not unplug the power during the restart.',
+		'The unit will restart and the app will be back in a moment. Do not unplug the power during the restart.',
 	config_confirm_shutdown_desc:
 		'Wait for the screen to go dark before unplugging the power. Any capture in progress must finish first.',
 	config_sending: 'Sending…',
 	config_confirm_reboot_btn: 'Yes, restart',
 	config_confirm_shutdown_btn: 'Yes, shut down',
-	config_shutting_down: 'Shutting down the scanner…',
+	config_shutting_down: 'Shutting down the unit…',
 	config_shutdown_overlay_desc: 'You can unplug the power once the screen goes dark.',
-	config_rebooting: 'Restarting the scanner…',
+	config_rebooting: 'Restarting the unit…',
 	config_reboot_overlay_desc: 'The app will be back in a moment. Do not unplug the power.',
-	config_err_power_unavailable: 'Power control is not available on this scanner.',
+	config_err_power_unavailable: 'Power control is not available on this unit.',
 	config_err_session_expired: 'Your session expired. Log in again to shut down or restart.',
 	config_err_operation: 'The operation could not be completed.',
 
@@ -499,6 +662,18 @@ export const en: Messages = {
 	users_delete_title: 'Delete user?',
 	users_delete_confirm_pre: 'Are you sure you want to delete ',
 	users_delete_btn: 'Yes, delete',
+	// Refusals of the edit, create and delete forms (NEH-451), by the backend's code.
+	users_err_delete: 'Captua could not delete the user. Try again.',
+	users_err_exists: 'A user with this username or email already exists.',
+	users_err_own_role: 'You cannot change your own role. Another administrator can.',
+	users_err_own_deactivation: 'You cannot deactivate your own account. Another administrator can.',
+	users_err_own_deletion: 'You cannot delete your own account. Another administrator can.',
+	users_err_last_admin:
+		'This is the last active administrator. Make another user an administrator before you delete this one.',
+	users_err_testing_account:
+		'This is the testing account. You change it in Settings, under Testing.',
+	users_own_account_note:
+		'This is your account. Another administrator can change its role and status.',
 	users_password_action: 'Set password',
 	users_password_title: (name: string) => `New password for ${name}`,
 	users_password_new_label: 'New password',
@@ -851,11 +1026,12 @@ export const en: Messages = {
 	col_err_other: 'Other',
 	// One line beneath each reason in "Mark error", saying what it covers.
 	col_err_blurry_gloss: 'The camera or the page moved during the shot, so the image is smeared.',
-	col_err_glare_gloss: 'Light reflects off the page or the glass and hides part of it.',
+	col_err_glare_gloss: 'Light reflects off the page and hides part of it.',
 	col_err_shadows_gloss: 'A shadow falls across the page and darkens or hides part of it.',
 	col_err_focus_gloss: 'The camera focused in front of or behind the page, so the text is soft.',
 	col_err_exposure_gloss: 'The whole image is too dark or too bright to read.',
-	col_err_debris_gloss: 'Dust, hair or dirt on the page, the glass or the lens shows in the image.',
+	col_err_debris_gloss:
+		'Dust, hair or dirt on the page or in front of the lens shows in the image.',
 	col_err_framing_gloss: 'Part of the page is cut off, or the page sits badly in the frame.',
 	col_err_obstruction_gloss: 'A finger, a weight or another object covers part of the page.',
 	col_err_other_gloss: 'Any other problem. Describe it in the note.',
@@ -932,7 +1108,7 @@ export const en: Messages = {
 	// NEH-248: an image freed from the card (RecordImageDisplay.svelte)
 	freed_title: 'Image stored offsite',
 	freed_where:
-		'This file is kept outside the scanner, in the offsite copy, to leave room on the SD card.',
+		'This file is kept outside the unit, in the offsite copy, to leave room on the SD card.',
 	freed_nothing_lost:
 		'Nothing is lost: Captua verified the offsite copy before it removed the file from the SD card.',
 	freed_restore_hint:
@@ -943,7 +1119,7 @@ export const en: Messages = {
 	// NEH-380: the export, or the image ZIP, of a volume with freed files on a unit that cannot restore.
 	export_freed_no_restore:
 		"This volume's images are only in the offsite copy, which this unit cannot read, so the volume cannot be exported here.",
-	freed_thumbnail_note: 'What you see is the thumbnail, which Captua keeps on the scanner.',
+	freed_thumbnail_note: 'What you see is the thumbnail, which Captua keeps on the unit.',
 	col_export_blocked_title: 'Cannot export yet',
 	col_export_blocked_desc:
 		'All records must be approved before exporting. The following are not approved yet:',
@@ -976,9 +1152,9 @@ export const en: Messages = {
 		return `${ids.length === 1 ? 'Record' : 'Records'} ${shown}${rest > 0 ? ` and ${formatCount(rest, 'en')} more` : ''}`;
 	},
 	col_manifest_rule_tenant_missing:
-		'No tenant is configured on this scanner, so the manifest has no place in the offsite copy. Ask whoever manages the scanner to set CAPTUA_OFFSITE_TENANT and restart Captua.',
+		'No tenant is configured on this unit, so the manifest has no place in the offsite copy. Ask whoever manages the unit to set CAPTUA_OFFSITE_TENANT and restart Captua.',
 	col_manifest_rule_tenant_invalid:
-		'The tenant configured on this scanner is not valid. Ask whoever manages the scanner to correct CAPTUA_OFFSITE_TENANT and restart Captua.',
+		'The tenant configured on this unit is not valid. Ask whoever manages the unit to correct CAPTUA_OFFSITE_TENANT and restart Captua.',
 	col_manifest_rule_no_stem:
 		'The volume has no file name stem, so its images have no names Fisqua can read. Give the volume its stem (its Fisqua reference code).',
 	col_manifest_rule_no_project:
@@ -1006,13 +1182,13 @@ export const en: Messages = {
 	col_manifest_rule_page_key_repeated:
 		'More than one image is stored under the same name, and Fisqua names each page by it. Those records have to be captured again.',
 	col_manifest_rule_sha256_missing:
-		'The capture manifest holds no valid SHA-256 checksum for some images. Ask whoever manages the scanner to run the integrity check on the volume and resolve what it reports.',
+		'The capture manifest holds no valid SHA-256 checksum for some images. Ask whoever manages the unit to run the integrity check on the volume and resolve what it reports.',
 	col_manifest_rule_preview_sha256_missing:
-		'No SHA-256 checksum is recorded for the previews of some RAW images, which were captured before Captua recorded it. Ask whoever manages the scanner to run backfill-preview-digests for this volume on the scanner, then export again.',
+		'No SHA-256 checksum is recorded for the previews of some RAW images, which were captured before Captua recorded it. Ask whoever manages the unit to run backfill-preview-digests for this volume on the unit, then export again.',
 	col_manifest_rule_no_pages:
 		'No record sent for review or approved has an image, so Fisqua has no page to register. Send records with images for review.',
 	col_manifest_rule_reference_code_differs:
-		"The volume's Fisqua reference code differs from its stem, so Captua does not send it to Fisqua. The reference code cannot be changed here: ask whoever manages the scanner to make the reference code and the stem agree, then withdraw the volume from review and send it for review again.",
+		"The volume's Fisqua reference code differs from its stem, so Captua does not send it to Fisqua. The reference code cannot be changed here: ask whoever manages the unit to make the reference code and the stem agree, then withdraw the volume from review and send it for review again.",
 	col_manifest_rule_other: 'Fisqua would refuse the file for another reason.',
 	col_manifest_err_title: 'Could not download the capture manifest',
 	col_manifest_err_not_found:
@@ -1061,6 +1237,10 @@ export const en: Messages = {
 	setup_network_desc: 'Connect the unit to a network now, or later in Settings › Network.',
 	setup_network_continue: 'Continue',
 	setup_network_later: 'Set up later',
+	setup_tz_title: "Choose the unit's time zone",
+	setup_tz_desc: 'Choose it now, or later in Settings › This unit.',
+	setup_tz_continue: 'Continue',
+	setup_tz_later: 'Set up later',
 	setup_err_exists: 'That username or email already exists',
 	setup_err_create: 'Could not create the account. Check the server connection.',
 	setup_token_label: 'Bootstrap token',
@@ -1156,8 +1336,11 @@ export const en: Messages = {
 	lv_no_signal: 'No signal',
 	lv_check_hw: 'Check the camera connection',
 	lv_camera_missing:
-		'Camera not detected. Half-press its shutter button or reseat the USB cable, then press "Reconnect cameras".',
+		'Camera not detected. Check that the camera is on and connected, then press "Reconnect cameras".',
 	lv_camera_no_image:
+		'The camera is connected but is not sending an image. Check that the camera is on and its cable is firmly connected, then press "Reconnect cameras".',
+	// The same, on a unit with Canon cameras, which have a power switch and a USB cable.
+	lv_camera_no_image_usb:
 		'The camera is connected but is not sending an image. Turn the camera off and on again. If that does not help, unplug its USB cable and plug it back in.',
 	lv_rotate_ccw: 'Rotate left',
 	lv_rotate_cw: 'Rotate right',
@@ -1190,14 +1373,14 @@ export const en: Messages = {
 	lv_guides_desc: 'Draggable guides (red)',
 	lv_capture_key_current: (chord: string) => `Capture key: ${chord}`,
 	lv_capture_key_desc:
-		'The pedal or key that starts a capture on the capture screen. The unit keeps it for every browser.',
-	lv_capture_key_learn: 'Press the key or pedal to assign',
-	lv_capture_key_learning: 'Press the pedal or key now…',
+		'The key you press to take a capture on the capture screen. You can press it on the keyboard or send it from another device. The unit keeps it for every browser.',
+	lv_capture_key_learn: 'Press the key to assign, or use the device that sends it',
+	lv_capture_key_learning: 'Press the key now…',
 	lv_capture_key_reset: 'Use the default',
 	lv_capture_key_note:
-		'While this key is assigned to capture, pressing it no longer activates the button selected on the capture screen. Make sure the pedal is in ordinary single-key mode, not a macro or repeat mode.',
+		'While this key is assigned to capture, pressing it no longer activates the button selected on the capture screen. If a device other than the keyboard sends this key, set it to send a single key press, not a macro or a repeat.',
 	lv_capture_key_modifier_only: (modifier: string) =>
-		`That device only sent ${modifier}. Press the pedal's actual key, not just a modifier.`,
+		`That device only sent ${modifier}. Press the key you want to assign, not just a modifier.`,
 	lv_capture_key_unbindable: 'That device sent a key this page cannot bind. Try pressing it again.',
 	lv_capture_key_space: 'Space',
 	lv_capture_error: 'Capture failed',
@@ -1221,6 +1404,11 @@ export const en: Messages = {
 				: single
 					? 'Check the images around this one before you capture again.'
 					: 'Check the openings around this one before you capture again.'),
+	// A capture refused because the backend could not list the cameras (NEH-427).
+	lv_capture_camera_list_unreadable: (single: boolean) =>
+		single
+			? 'Captua could not read the list of cameras, so it captured nothing. Check that the camera is on and that its USB cable is connected. Then capture again.'
+			: 'Captua could not read the list of cameras, so it captured nothing. Check that both cameras are on and that the USB cables are connected. Then capture again.',
 	lv_records_unread: "Captua could not load this volume's records, so capture is not possible yet.",
 	lv_needs_stem: 'This volume needs a stem before you can capture into it.',
 	lv_needs_stem_link: 'Assign the stem',
@@ -1271,6 +1459,20 @@ export const en: Messages = {
 	lv_setup_no_volume: 'To capture images, choose a volume first.',
 	lv_upside_down:
 		"An upside-down image usually means the two cameras' pages are swapped. Check which page each camera photographs.",
+	// NEH-335: a capture refused while a lens reads AF. `side` is the page a
+	// camera takes ('left' is the right camera, as lv_camera_in_sentence).
+	lv_af_title: (both: boolean) => (both ? 'Both lenses are on AF' : 'A lens is on AF'),
+	lv_af_body: (side: 'left' | 'right' | 'both' | 'single') =>
+		side === 'both'
+			? 'Both cameras read AF. With the lenses on AF, the cameras can focus on something other than the page.'
+			: `${side === 'left' ? 'The right camera' : side === 'right' ? 'The left camera' : 'The camera'} reads AF. With the lens on AF, the camera can focus on something other than the page.`,
+	lv_af_fix: (both: boolean) =>
+		both
+			? 'Set both lenses to MF, or press "Refocus" to set the focus again.'
+			: 'Set the lens to MF, or press "Refocus" to set the focus again.',
+	lv_af_capture_anyway: 'Capture anyway',
+	lv_err_lens_af: (side: 'left' | 'right' | 'both' | 'single') =>
+		`Captua did not capture: ${side === 'left' ? 'the right camera reads' : side === 'right' ? 'the left camera reads' : side === 'both' ? 'both cameras read' : 'the camera reads'} AF`,
 	// NEH-339: the focus check of a DSLR unit.
 	focus_refocus: 'Refocus',
 	focus_title: 'Check focus',
@@ -1299,22 +1501,21 @@ export const en: Messages = {
 	focus_skip: 'Skip',
 	focus_continue: 'Continue',
 	focus_af_step_light:
-		'Switch the scanner light on, open the book where both pages have text and put it under the cameras. Do not use a blank page: the camera would focus on the glass and not on the book.',
+		'Open the book where both pages have text, put it under the cameras and make sure there is enough light on the pages. Do not use a blank page: the camera could not focus on it.',
 	focus_af_step_switch:
 		'On each lens, find the switch marked AF / MF on the side of the barrel and slide it to AF.',
 	focus_af_step_tick: 'A tick appears here for each camera when Captua reads AF from it.',
-	focus_test_step_hold:
-		'Bring the page against the glass, as you do to capture, and hold it there.',
+	focus_test_step_hold: 'Hold the page flat and still under the cameras, as you do to capture.',
 	focus_test_step_take:
-		'Press the pedal or "Take test captures". Each camera focuses and then captures; this can take up to 20 seconds.',
+		'Press the capture key or "Take test captures". Each camera focuses and then captures; this can take up to 20 seconds.',
 	focus_test_step_zoom: 'Zoom in on both captures: the text on the page must be sharp.',
 	focus_test_step_again: 'If it is not, take the captures again.',
 	focus_test_not_saved: 'These captures are not saved.',
 	// A camera on AF that found no focus (HTTP 504): a lead, four checks and a closing line.
 	focus_no_focus_lead: 'The camera could not focus and did not capture. Check that:',
 	focus_no_focus_cap: 'the lens cap is off',
-	focus_no_focus_light: 'the scanner light is on',
-	focus_no_focus_glass: 'the page is against the glass',
+	focus_no_focus_light: 'there is enough light on the page',
+	focus_no_focus_glass: 'the page is held flat and still',
 	focus_no_focus_page: 'there is a page with text under the camera',
 	focus_no_focus_again: 'Then take the captures again.',
 	focus_focal: (mm: number) => `${mm} mm`,
@@ -1404,6 +1605,19 @@ export const en: Messages = {
 	camwhich_identity_title: 'Captua cannot identify one of the cameras',
 	camwhich_identity_body:
 		'Tell the administrator: this camera has to be set up so that Captua can identify it. Until then, no one can capture on this unit.',
+	// NEH-363: giving a CHDK camera its ID from "Which camera is this?"; how a gphoto2 camera is identified.
+	camwhich_identity_body_admin:
+		'Captua tells the cameras apart by an ID it writes on each camera\'s memory card, and one of them has none. Press "Assign an ID to the camera" so that Captua writes it. Captua will then ask which page each camera photographs.',
+	camwhich_identity_assign: 'Assign an ID to the camera',
+	camwhich_identity_assigning: "Captua is writing the ID on the camera's card…",
+	camwhich_identity_err_failed:
+		"Captua could not write the ID on the camera's card. Check that the camera is on and connected, then try again.",
+	camwhich_identity_body_admin_none:
+		'Captua cannot assign an ID to the camera from this screen. Captua may already read its serial number, each page may already have a camera assigned, or the camera may not be in the list. Check that only this unit\'s two cameras are connected, then press "Reconnect cameras". Until then, no one can capture on this unit.',
+	camwhich_identity_err_conflict:
+		'Captua could not write the ID because another camera already has that ID or is already assigned to the same page. Press "Reconnect cameras" and try again.',
+	camwhich_identity_body_serial:
+		'Captua identifies these cameras by their serial number and could not read one camera\'s serial. Turn that camera off and on again, check that its USB cable is connected, then press "Reconnect cameras". Until then, no one can capture on this unit.',
 	camwhich_one_title: 'Captua needs both cameras connected',
 	camwhich_one_body:
 		'Check that both cameras are on and that the USB cables are connected. Then press "Reconnect cameras".',
@@ -1465,7 +1679,7 @@ export const en: Messages = {
 	backup_ind_unknown: 'Could not check the state of the offsite copy',
 	backup_section_title: 'Offsite copy',
 	backup_section_desc:
-		'Once a day, Captua copies the catalog to the destination configured when the scanner was installed, and verifies that the copy is complete.',
+		'Once a day, Captua copies the catalog to the destination configured when the unit was installed, and verifies that the copy is complete.',
 	backup_section_catalogue:
 		'The catalog is the database that links each image to its project, its volume and its place in that volume.',
 	backup_section_scope: 'This copy does not include the image files.',
@@ -1479,12 +1693,12 @@ export const en: Messages = {
 			? 'The last verified copy is from yesterday.'
 			: `The last verified copy is from ${date}.`,
 	backup_cfg_never: 'No copy has been verified yet.',
-	backup_cfg_retry: 'While the scanner is on, Captua retries the copy from time to time.',
-	backup_cfg_off: 'The offsite copy is not configured on this scanner.',
-	backup_cfg_local: 'In the current mode, Captua keeps the catalog only on this scanner.',
+	backup_cfg_retry: 'While the unit is on, Captua retries the copy from time to time.',
+	backup_cfg_off: 'The offsite copy is not configured on this unit.',
+	backup_cfg_local: 'In the current mode, Captua keeps the catalog only on this unit.',
 	backup_cfg_unknown: 'Could not check the state of the offsite copy.',
 	backup_cfg_last_file: 'File of the last copy',
-	backup_cfg_locked: 'This is set up when the scanner is installed and cannot be changed here.',
+	backup_cfg_locked: 'This is set up when the unit is installed and cannot be changed here.',
 
 	// ── Offsite copy of the images (NEH-248, offsite-state.ts) ─────────────
 	offsite_vol_label: 'Offsite copy of this volume',
@@ -1495,12 +1709,12 @@ export const en: Messages = {
 	offsite_vol_attention: (refused: number, verified: number, total: number, pending: number) =>
 		`${refused === 1 ? '1 file needs' : `${formatCount(refused, 'en')} files need`} attention · ${formatCount(verified, 'en')} of ${formatCount(total, 'en')} verified, ${formatCount(pending, 'en')} pending`,
 	offsite_attention_help:
-		'The offsite copy already holds a different file with the same name. Let whoever administers the scanner know.',
+		'The offsite copy already holds a different file with the same name. Let whoever administers the unit know.',
 	offsite_vol_empty: 'Offsite copy: no files to copy yet',
 	offsite_vol_no_stem: 'Not stored offsite: this volume has no stem',
 	offsite_vol_off: 'Offsite copy of images not configured',
 	offsite_vol_misconfigured: 'Offsite copy of images configured incorrectly',
-	offsite_vol_mode_off: "Scanner only: Captua keeps this volume's images on the scanner",
+	offsite_vol_mode_off: "Scanner only: Captua keeps this volume's images on the unit",
 	// A volume Captua keeps on the unit (NEH-320).
 	offsite_vol_kept: "Captua keeps this volume's images only on the unit",
 	kept_release_action: 'Include in the current mode',
@@ -1536,10 +1750,10 @@ export const en: Messages = {
 		return `last verified on ${date} at ${time}`;
 	},
 	offsite_unit_title: 'Image files',
-	offsite_unit_off: 'The offsite copy of the image files is not configured on this scanner.',
-	offsite_unit_mode_off: 'In the current mode, Captua keeps the image files only on this scanner.',
+	offsite_unit_off: 'The offsite copy of the image files is not configured on this unit.',
+	offsite_unit_mode_off: 'In the current mode, Captua keeps the image files only on this unit.',
 	offsite_unit_misconfigured:
-		'The offsite copy of the image files is not configured correctly on this scanner. Let whoever administers it know.',
+		'The offsite copy of the image files is not configured correctly on this unit. Let whoever administers it know.',
 	offsite_unit_empty: 'There are no image files to copy yet.',
 	offsite_unit_volumes: (received: number, volumes: number) =>
 		`${formatCount(received, 'en')} of ${formatCount(volumes, 'en')} ${volumes === 1 ? 'volume' : 'volumes'} stored offsite in full.`,
@@ -1626,23 +1840,23 @@ export const en: Messages = {
 		'Fisqua refused the capture manifest as too large, without naming a problem.',
 	fisqua_problem_from_fisqua: (message: string): string => `From Fisqua: ${message}`,
 	fisqua_incident_object_missing:
-		'Fisqua could not find some files in the offsite copy that Captua had already verified there. This needs investigating: ask whoever manages the scanner to check the offsite copy. The missing files are listed below.',
+		'Fisqua could not find some files in the offsite copy that Captua had already verified there. This needs investigating: ask whoever manages the unit to check the offsite copy. The missing files are listed below.',
 	fisqua_role_single: 'Single image',
 	fisqua_kind_capture: 'Master file',
 	fisqua_kind_preview: 'Preview',
 	fisqua_history: (n: number): string => `Earlier sends (${formatCount(n, 'en')})`,
 	fisqua_cfg_token:
-		'Fisqua does not accept the token configured on this scanner, so Captua has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the scanner to correct CAPTUA_FISQUA_TOKEN and restart Captua.',
+		'Fisqua does not accept the token configured on this unit, so Captua has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the unit to correct CAPTUA_FISQUA_TOKEN and restart Captua.',
 	fisqua_cfg_not_found:
-		'Fisqua does not recognize the address configured on this scanner, so Captua has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the scanner to correct CAPTUA_FISQUA_ENV, CAPTUA_FISQUA_BASE_URL or CAPTUA_OFFSITE_TENANT and restart Captua.',
+		'Fisqua does not recognize the address configured on this unit, so Captua has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the unit to correct CAPTUA_FISQUA_ENV, CAPTUA_FISQUA_BASE_URL or CAPTUA_OFFSITE_TENANT and restart Captua.',
 	fisqua_cfg_redirect:
-		'The Fisqua address configured on this scanner redirects to another address. Captua does not follow it, so that the token is not sent elsewhere, and has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the scanner to correct CAPTUA_FISQUA_ENV or CAPTUA_FISQUA_BASE_URL and restart Captua.',
+		'The Fisqua address configured on this unit redirects to another address. Captua does not follow it, so that the token is not sent elsewhere, and has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the unit to correct CAPTUA_FISQUA_ENV or CAPTUA_FISQUA_BASE_URL and restart Captua.',
 	fisqua_cfg_version:
-		'Fisqua does not read the capture manifests this version of Captua writes, so Captua has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the scanner to update Captua or Fisqua.',
+		'Fisqua does not read the capture manifests this version of Captua writes, so Captua has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the unit to update Captua or Fisqua.',
 	fisqua_cfg_other:
-		"Fisqua does not accept this scanner's configuration, so Captua has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the scanner to check its Fisqua settings and restart Captua.",
+		"Fisqua does not accept this unit's configuration, so Captua has stopped sending volumes to Fisqua and checking their status. Ask whoever manages the unit to check its Fisqua settings and restart Captua.",
 	fisqua_unit_title: 'Fisqua',
-	fisqua_unit_off: 'Sending to Fisqua is not configured on this scanner.',
+	fisqua_unit_off: 'Sending to Fisqua is not configured on this unit.',
 	fisqua_unit_env_production:
 		"Captua sends each volume's capture manifest to Fisqua once the volume is in review and its offsite copy is complete.",
 	fisqua_unit_env_staging:
@@ -1738,9 +1952,9 @@ export const en: Messages = {
 	offsite_err_listing:
 		'Captua could not reach the offsite copy, so it checked and removed nothing. Try again later.',
 	offsite_err_no_read_remote:
-		'This scanner is not set up to restore: it needs read access to the offsite copy. Ask whoever installed the scanner to set it up.',
+		'This unit is not set up to restore: it needs read access to the offsite copy. Ask whoever installed the unit to set it up.',
 	offsite_err_not_in_own_folder:
-		"Some of this volume's files are not yet in the volume's own folder, so Captua cannot free or restore them. Captua moves them there at startup: restart the scanner and try again. If Captua still cannot free or restore them after the restart, tell an administrator.",
+		"Some of this volume's files are not yet in the volume's own folder, so Captua cannot free or restore them. Captua moves them there at startup: restart the unit and try again. If Captua still cannot free or restore them after the restart, tell an administrator.",
 	offsite_err_job_running:
 		'Captua is already freeing or restoring files of this volume. Wait for it to finish.',
 	offsite_err_drive_unavailable:
@@ -1762,8 +1976,8 @@ export const en: Messages = {
 		"Captua could not be reached while it worked. It may still be working: check the volume's offsite copy line in a few minutes.",
 	offsite_reason_no_preview_digest: (n: number): string =>
 		n === 1
-			? '1 preview has no SHA-256 checksum recorded yet. Captua keeps it on the SD card, because that checksum can only be computed from the file on the scanner.'
-			: `${formatCount(n, 'en')} previews have no SHA-256 checksum recorded yet. Captua keeps them on the SD card, because that checksum can only be computed from the file on the scanner.`,
+			? '1 preview has no SHA-256 checksum recorded yet. Captua keeps it on the SD card, because that checksum can only be computed from the file on the unit.'
+			: `${formatCount(n, 'en')} previews have no SHA-256 checksum recorded yet. Captua keeps them on the SD card, because that checksum can only be computed from the file on the unit.`,
 	offsite_reason_not_in_bucket: (n: number): string =>
 		n === 1
 			? '1 file is not in the offsite copy.'
@@ -1798,8 +2012,8 @@ export const en: Messages = {
 			: `Captua could not remove ${formatCount(n, 'en')} files from the SD card.`,
 	offsite_reason_outside_storage: (n: number): string =>
 		n === 1
-			? "1 file has a path outside the scanner's storage."
-			: `${formatCount(n, 'en')} files have a path outside the scanner's storage.`,
+			? "1 file has a path outside the unit's storage."
+			: `${formatCount(n, 'en')} files have a path outside the unit's storage.`,
 	offsite_reason_local_file_differs: (n: number): string =>
 		n === 1
 			? 'For 1 file, the SD card already holds a different file with the same name; Captua left it as it was.'
@@ -2095,9 +2309,26 @@ export const en: Messages = {
 	unit_mode_offline: 'Scanner only',
 	unit_mode_backup: 'Offsite copy only',
 	unit_mode_fisqua: 'Fisqua',
-	unit_section_title: 'Unit mode',
-	unit_section_desc:
+	unit_section_title: 'This unit',
+	unit_section_desc: "This unit's mode, Captua version, time zone and kind of camera.",
+	unit_mode_card_desc:
 		'Decides what leaves this unit and where its volumes come from. Changing it moves no volume or record.',
+	// ── This unit: version, time zone, kind of camera (NEH-347) ───────────
+	this_unit_version: 'Captua version',
+	this_unit_version_unknown: 'Not available',
+	this_unit_tz_label: 'Time zone',
+	this_unit_tz_desc:
+		"Captua uses this time zone for the dates and times on the unit's own screen. Updating Captua keeps it.",
+	this_unit_tz_unknown: 'Not available',
+	this_unit_tz_save: 'Save time zone',
+	this_unit_tz_saved: 'Time zone saved.',
+	this_unit_tz_err_unknown: 'Captua does not recognize that time zone. Choose one from the list.',
+	this_unit_tz_err_unavailable:
+		"This unit's version of Captua cannot change the time zone. Update Captua, then try again.",
+	this_unit_tz_err_failed: 'The time zone could not be changed. Try again.',
+	this_unit_camera_kind: 'Kind of camera',
+	this_unit_camera_kind_unknown: 'Not available',
+	this_unit_camera_kind_link: 'Change it in Settings › Cameras',
 	unit_mode_legend: 'Mode',
 	unit_mode_offline_desc:
 		'Captua keeps the images and the catalog only on this unit. Volumes are created here.',
@@ -2106,6 +2337,11 @@ export const en: Messages = {
 	unit_mode_fisqua_desc:
 		"Volumes come from Fisqua's queue. Handovers, status and review decisions go over the link. Operators can't create volumes; an administrator can, and each change is logged.",
 	unit_current: 'Current mode',
+	unit_mode_set_by: (name: string, date: string) => `Chosen by ${name} on ${date}.`,
+	unit_mode_set_by_unit: (date: string) =>
+		`Captua chose it when the unit first started, on ${date}.`,
+	unit_mode_set_before:
+		'Chosen with a version of Captua before 0.4.0, which did not record who chose it or when.',
 	unit_projects_title: 'Projects',
 	unit_projects_desc: 'Only in "Scanner only" mode. Off: every volume is in one list.',
 	unit_projects_toggle: 'Use projects',
@@ -2403,6 +2639,8 @@ export const en: Messages = {
 	fisqua_link_last_outcome: (text: string) => `Last attempt: ${text}`,
 	fisqua_link_offsite_job_running:
 		'Captua is freeing space on the SD card or restoring files to it. Link the unit once that has finished.',
+	fisqua_link_offsite_save_running:
+		'Captua is saving the offsite settings. Link the unit once that has finished.',
 	fisqua_link_finishing_offsite_jobs:
 		'Code approved. Before it links the unit, Captua is finishing freeing space on the SD card or restoring files to it. This can take a few minutes.',
 	fisqua_link_offsite_jobs_still_running:
@@ -2431,6 +2669,25 @@ export const en: Messages = {
 	network_badge_no_cable: 'No cable',
 	network_badge_not_connected: 'Not connected',
 	network_badge_not_available: 'Not available',
+	network_badge_off: 'Off',
+	network_badge_sign_in: 'Needs sign-in',
+	network_badge_not_installed: 'Not installed',
+	network_remote_title: 'Remote access',
+	network_remote_desc: 'How the support team reaches this unit over the internet.',
+	network_remote_not_connected:
+		'Remote access is on but not connected. It connects again when the unit is online.',
+	network_remote_off:
+		'Remote access is turned off on this unit, so the support team cannot reach it.',
+	network_remote_needs_login:
+		'Remote access is installed but not signed in, so the support team cannot reach this unit. Ask whoever installed the unit.',
+	network_remote_not_installed: 'Remote access is not installed on this unit.',
+	network_remote_unavailable: 'The remote access service is not answering. Try again in a moment.',
+	network_remote_warnings: (n: number) =>
+		n === 1
+			? 'Remote access reports 1 problem.'
+			: `Remote access reports ${formatCount(n, 'en')} problems.`,
+	network_fact_name: 'Name',
+	network_fact_addresses: 'Addresses',
 	network_eth_empty:
 		'Plug in a network cable to use a wired connection. When a cable is available it is the recommended option: it is steadier than Wi-Fi and needs no password.',
 	network_wifi_empty_can: 'Join a network from the list below.',
@@ -2849,7 +3106,77 @@ export const en: Messages = {
 		`${source} and ${target} are in different projects. The records will move to the project of ${target}.`,
 	adopt_err_ask_installer: 'Ask whoever installed the unit.',
 
+	// ── Offsite settings (Settings → Offsite copy, NEH-341) ──────────────────
+	offsite_set_title: 'Offsite settings',
+	offsite_set_desc:
+		'The bucket and the keys this unit uses for its offsite copy. Bring them on a USB stick, or type them here.',
+	offsite_set_none: 'No offsite settings are saved on this unit.',
+	offsite_set_bucket: 'Bucket',
+	offsite_set_tenant: 'Tenant',
+	offsite_set_key_id: 'Key ID',
+	offsite_set_app_key: 'Application key',
+	offsite_set_public_key: 'Catalog public key',
+	offsite_set_key_note:
+		'The keys are saved on this unit. Anyone with administrator access to the unit can read them.',
+	offsite_set_import: 'Import from a USB stick',
+	offsite_set_import_desc:
+		'Fill in the template on your computer, save it as captua-offsite.txt at the top level of a USB stick, plug the stick into the unit and mount it under Storage. Then choose it here.',
+	offsite_set_choose_drive: 'USB stick',
+	offsite_set_no_drive: 'No drive is mounted. Mount the stick under Storage first.',
+	offsite_set_enter: 'Enter by hand',
+	offsite_set_template: 'Download the template',
+	offsite_set_save: 'Check and save',
+	offsite_set_saving: 'Checking the bucket…',
+	offsite_set_replace: 'Replace the stored key',
+	offsite_set_replace_desc: 'This unit already has a different key. Saving replaces it.',
+	offsite_set_saved_restarting: 'Saved. Captua restarts to use the new settings.',
+	offsite_set_saved_restart_needed: 'Saved. Restart the unit to use the new settings.',
+	offsite_set_unchanged: "These are already the unit's settings. Nothing was changed.",
+	offsite_set_stick_deleted: 'Captua deleted the file from the stick.',
+	offsite_set_stick_not_deleted:
+		'Captua could not delete the file from the stick. Delete it yourself before the stick leaves the unit.',
+	offsite_set_stick_kept: 'The file is still on the stick.',
+	offsite_set_switch_mode: 'Choose "Offsite copy only" in Settings › This unit',
+	offsite_err_busy: 'Captua is capturing or sending right now. Try again in a few minutes.',
+	offsite_err_pairing: 'Captua is linking this unit to Fisqua. Try again when that ends.',
+	offsite_err_restart_first:
+		'The unit must restart before its offsite settings can change. Restart it under Power, then try again.',
+	offsite_err_unverified:
+		'Captua may have saved the settings but could not check them. Restart the unit, then check the settings here.',
+	offsite_err_overridden:
+		'The settings were saved, but other settings on the unit take their place. Ask whoever installed the unit.',
+	offsite_err_fisqua: 'This unit is linked to Fisqua, which gives it its offsite settings.',
+	offsite_err_unit_not_ready:
+		'This unit cannot save offsite settings until it is updated. Ask whoever installed the unit.',
+	offsite_err_held:
+		'The offsite copy is on hold on this unit. The settings can be saved once the hold is lifted.',
+	offsite_err_other_tenant:
+		'This unit already writes under another tenant, which cannot be changed here. Ask whoever installed the unit.',
+	offsite_err_replace:
+		'This unit already has a different key. Check "Replace the stored key" to save the new one.',
+	offsite_set_err_listing:
+		'Captua could not open the bucket with these settings. Check the bucket, the key ID, the application key and the tenant, and that the unit is online.',
+	offsite_err_saved_key_unusable:
+		'The settings were saved, but the key the unit keeps cannot open the bucket. If this key ID has a new application key, check "Replace the stored key" and save again.',
+	offsite_err_not_saved: 'The settings were not saved. Nothing on the unit changed.',
+	offsite_err_not_a_drive: 'Choose a USB stick mounted under Storage.',
+	offsite_err_file_missing: 'There is no captua-offsite.txt at the top level of the stick.',
+	offsite_err_file_not_settings:
+		'captua-offsite.txt on the stick is not a settings file made from the template.',
+	offsite_err_file_unreadable: 'Captua cannot read captua-offsite.txt on the stick.',
+	offsite_err_file_not_deletable:
+		'Captua could not delete captua-offsite.txt from the stick afterwards, so it did not import it. Use a stick formatted as FAT32 or exFAT.',
+	offsite_err_bad_line: (line: number): string =>
+		`Line ${line} of captua-offsite.txt is neither a comment nor a setting.`,
+	offsite_err_unknown_key: (line: number): string =>
+		`Line ${line} of captua-offsite.txt has a setting the template does not have.`,
+	offsite_err_duplicate: (field: string): string => `${field} appears more than once.`,
+	offsite_err_missing: (field: string): string => `${field} is missing.`,
+	offsite_err_empty: (field: string): string => `${field} has no value.`,
+	offsite_err_bad_value: (field: string): string => `${field} is not valid.`,
+	offsite_err_other: 'Captua could not save the offsite settings.',
+
 	// ── API client messages ──────────────────────────────────────────────────
-	api_power_ack: 'Command received. The scanner will run it in a few seconds.',
+	api_power_ack: 'Command received. The unit will run it in a few seconds.',
 	api_request_failed: 'Request failed'
 };

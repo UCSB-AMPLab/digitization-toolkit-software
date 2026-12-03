@@ -7,7 +7,7 @@
 // backend reports, never its English. While set-up is needed nothing
 // dismisses the screen; opened by hand, "Cancel" and Escape do.
 //
-// Version: 0.3.0
+// Version: 0.4.0
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { tick } from 'svelte';
@@ -129,14 +129,15 @@ const text = () => view()?.textContent ?? '';
 const card = (index: number) =>
 	document.querySelector(`[data-card="${index}"]`) as HTMLElement | null;
 const pick = (index: number) =>
-	card(index)?.querySelector('button[data-pick]') as HTMLButtonElement | null;
+	(card(index)?.querySelector('button[data-pick]') as HTMLButtonElement | null) ?? null;
 // A label's words: its accessible name in the badge form, its text otherwise.
 const wordsOf = (el: Element | null | undefined) =>
 	el ? (el.getAttribute('aria-label') ?? el.textContent?.trim() ?? null) : null;
 const labelOf = (index: number) => wordsOf(card(index)?.querySelector('.feed-label'));
 const turnOf = (index: number) =>
-	card(index)?.querySelector('button[data-turn]') as HTMLButtonElement | null;
-const imgOf = (index: number) => card(index)?.querySelector('img') as HTMLImageElement | null;
+	(card(index)?.querySelector('button[data-turn]') as HTMLButtonElement | null) ?? null;
+const imgOf = (index: number) =>
+	(card(index)?.querySelector('img') as HTMLImageElement | null) ?? null;
 
 function nameOf(b: Element): string {
 	const label = b.getAttribute('aria-label');
@@ -650,5 +651,14 @@ describe('WhichCamera: leaving the capture screen', () => {
 		renderWhich({ cancellable: true, setup: setup([]) });
 		await settle();
 		expect(button(en.camwhich_leave)).toBeNull();
+	});
+});
+
+describe('WhichCamera: the keyboard focus', () => {
+	it('is inside the question once it opens (NEH-423)', async () => {
+		renderWhich();
+		await settle();
+		expect(view()).not.toBeNull();
+		expect(view()!.contains(document.activeElement)).toBe(true);
 	});
 });

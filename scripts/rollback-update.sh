@@ -45,12 +45,16 @@
 #      failure here is retryable from the same backup.
 #   4b. Puts back the frontend image recorded for the restored version, when
 #      update.sh's record names it unambiguously and it is still on the unit.
+#   4c. Installs the pixi environment for the restored backend/pixi.lock when
+#      it differs from the one the update installed (NEH-428), as the update
+#      installs it; this needs the network for packages missing from pixi's
+#      cache.
 #   5. Restarts the service and reports what happened, component by component:
-#      the database and the code are restored; the pixi environment is NOT
-#      rebuilt (that needs the registries), so the summary says whether it and
-#      the frontend image correspond to the restored version, using the
-#      pre-update-state-* record update.sh writes (NEH-218). A successful
-#      rollback also removes update.sh's unresolved-deployment record.
+#      the database and the code are restored, and the summary says whether
+#      the pixi environment and the frontend image correspond to the restored
+#      version, using the pre-update-state-* record update.sh writes (NEH-218).
+#      The frontend image is never rebuilt here. A successful rollback also
+#      removes update.sh's unresolved-deployment record.
 #
 # On a unit that its update to 0.3.3 moved to the captua names (the rename
 # record, /var/lib/captua-rename), a rollback to the version from before the
@@ -75,7 +79,7 @@
 #
 # WARNING: restoring a dump DISCARDS any data written since that dump was taken.
 #
-# Version: 0.3.3
+# Version: 0.4.0
 
 set -e
 
@@ -107,116 +111,9 @@ captua_env() {
     fi
 }
 
-# Durable state, the same code as update.sh's (this script runs from a copy
-# of itself, beside which only captua-names.sh and captua-rename.sh are kept).
-# The removal of stale partial dumps and the rename record's writes use it.
-#   state_write <mode> <path> <content>
-#               a fresh temporary file, <path>.tmp, created exclusively
-#               with <mode>, written, fsynced, renamed over
-#               <path>; then the directory, and the directory above it,
-#               fsynced.
-#   state_remove <path>
-#               <path> unlinked (absent is fine), then the directories
-#               fsynced, so a removal that guards a later step holds before
-#               that step.
-#   state_sync <path>
-#               a file written some other way fsynced, with its directories.
-#   state_publish <from> <to>
-#               <from> fsynced and renamed to <to> in the same directory,
-#               then the directories fsynced (update.sh publishes its
-#               verified dumps this way; this script takes no dump).
-# Non-zero on any failure.
-# (Test only: with CAPTUA_TEST_DURABLE_LOG or DTK_TEST_DURABLE_LOG set, each
-# call appends "durable <write|remove|sync> <path>" to that file once its
-# fsyncs are done, so the suites can check the order against the steps.)
-STATE_PY='
-import os, sys
-op, mode, path = sys.argv[1], int(sys.argv[2], 8), sys.argv[3]
-d = os.path.dirname(path) or "."
-def fsync_dir(p):
-    fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-if op == "write":
-    data = sys.argv[4].encode()
-    # <path>.tmp: one update or rollback runs at a time (the lock), so a
-    # file left there is a stale one, removed; anything else there (a
-    # directory) fails the write.
-    tmp = path + ".tmp"
-    if os.path.lexists(tmp) and not os.path.isdir(tmp):
-        os.unlink(tmp)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
-    try:
-        os.fchmod(fd, mode)
-        while data:
-            data = data[os.write(fd, data):]
-        os.fsync(fd)
-    except BaseException:
-        os.close(fd)
-        os.unlink(tmp)
-        raise
-    os.close(fd)
-    os.rename(tmp, path)
-elif op == "remove":
-    try:
-        os.unlink(path)
-    except FileNotFoundError:
-        pass
-elif op == "sync":
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-elif op == "publish":
-    # <path> (fsynced by the caller) renamed to argv[4], in the same
-    # directory; logged as the name it now has.
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.rename(path, sys.argv[4])
-    path = sys.argv[4]
-else:
-    sys.exit("unknown operation " + op)
-# Test only: CAPTUA_TEST_FSYNC_FAIL=<text> (DTK_ too) fails a write or a
-# sync, after its rename, at the directory fsync, when the file holds
-# <text>; with CAPTUA_TEST_FSYNC_FAIL_MARK=<file>, only once, while <file>
-# does not exist (it is then created).
-fail_text = os.environ.get("CAPTUA_TEST_FSYNC_FAIL") or os.environ.get("DTK_TEST_FSYNC_FAIL")
-if fail_text and op in ("write", "sync"):
-    try:
-        with open(path, errors="replace") as f:
-            held = f.read()
-    except OSError:
-        held = ""
-    mark = os.environ.get("CAPTUA_TEST_FSYNC_FAIL_MARK") or os.environ.get("DTK_TEST_FSYNC_FAIL_MARK")
-    if fail_text in held and not (mark and os.path.exists(mark)):
-        if mark:
-            open(mark, "w").close()
-        sys.exit("test: the directory fsync failed")
-fsync_dir(d)
-fsync_dir(os.path.dirname(os.path.abspath(d)))
-log = os.environ.get("CAPTUA_TEST_DURABLE_LOG") or os.environ.get("DTK_TEST_DURABLE_LOG")
-if log:
-    with open(log, "a") as f:
-        f.write("durable %s %s\n" % (op, path))
-'
-state_write() {
-    python3 -c "$STATE_PY" write "$1" "$2" "$3"
-}
-state_remove() {
-    python3 -c "$STATE_PY" remove 0 "$1"
-}
-state_sync() {
-    python3 -c "$STATE_PY" sync 0 "$1"
-}
-state_publish() {
-    python3 -c "$STATE_PY" publish 0 "$1" "$2"
-}
+# Durable state (state_write, state_remove, state_sync, state_publish) is in
+# scripts/captua-rename.sh, sourced below from beside this script, as
+# update.sh sources it.
 
 # The old and new names (scripts/captua-names.sh), and the rename record
 # with the rows' work that update.sh shares (scripts/captua-rename.sh),
@@ -272,6 +169,10 @@ rb_paths() {
     # script has to correct it when it takes the code back, or the unit
     # reports a version it is no longer running (NEH-272).
     LAST_DEPLOYED_SHA_FILE="$BACKUP_DIR/last-deployed-SHA"
+    # The frontend image that served it ("sha:" and "image:" lines, as
+    # update.sh writes it and its previous_frontend_image reads it). Step 4b
+    # rewrites it for the version restored.
+    LAST_DEPLOYED_FRONTEND_FILE="$BACKUP_DIR/last-deployed-frontend"
     # update.sh's record of an unresolved deployment, and the flag a systemd
     # drop-in turns into a start condition for the unit (update.sh,
     # UNRESOLVED_FILE). A rollback that restores both code and the database
@@ -1836,13 +1737,30 @@ trap - EXIT
 # runs on exit: with the unresolved flag left, the page stays up (or comes
 # up) saying the update failed; otherwise a page this run wanted is stopped.
 #
+# nginx serves the same page while it is up and nothing answers behind it
+# (NEH-411): mark_update_page also copies the installed page into
+# NGINX_PAGE_DIR, which the Pi's nginx container mounts (docker-compose.pi.yml,
+# nginx.conf), so the page covers the stop and the start as well. It stays
+# until the backend answers /health after the last start (end_nginx_page), and
+# the exit hook removes it on every other way out.
+#
 # Each call tolerates a helper without the verbs, or none, and never changes
 # how the script ends. Since the update.sh that runs an update is the copy
 # from before its pull, the page first appears on the update after the one
 # that installs this code: from then on this script, the helper and start.sh
 # all know the page, and so does any version a failed update restores.
+# nginx's copy of the update page, and the installed page it is copied from.
+NGINX_PAGE_DIR="/run/captua-nginx-page"
+UPDATE_PAGE_SRC="/usr/local/share/captua-update-page"
 mark_update_page() {
     ( umask 022; : > "$UPDATE_PAGE_MARKER" ) 2>/dev/null || true
+    # nginx's copy (NEH-411): state.json first, index.html last and whole,
+    # since nginx answers with the page only while index.html is there.
+    ( umask 022
+      mkdir -p "$NGINX_PAGE_DIR" \
+          && printf '{"state":"updating"}\n' > "$NGINX_PAGE_DIR/state.json" \
+          && cp "$UPDATE_PAGE_SRC/index.html" "$NGINX_PAGE_DIR/index.html.tmp" \
+          && mv -f "$NGINX_PAGE_DIR/index.html.tmp" "$NGINX_PAGE_DIR/index.html" ) 2>/dev/null || true
 }
 show_update_page() {
     if [ -x "$SYSTEM_HELPER" ]; then
@@ -1856,7 +1774,13 @@ end_update_page() {
     fi
     rm -f "$UPDATE_PAGE_MARKER" 2>/dev/null || true
 }
+# nginx's copy of the page goes, index.html first; the directory stays, since
+# nginx has it mounted and would not see one made again.
+end_nginx_page() {
+    rm -f "$NGINX_PAGE_DIR/index.html" "$NGINX_PAGE_DIR/index.html.tmp" "$NGINX_PAGE_DIR/state.json" 2>/dev/null || true
+}
 show_update_page_if_unresolved() {
+    end_nginx_page
     if [ -e "$UNRESOLVED_FLAG" ]; then
         rm -f "$UPDATE_PAGE_MARKER" 2>/dev/null || true
         show_update_page
@@ -2135,19 +2059,22 @@ if [ -n "$TARGET_SHA" ]; then
     # Only inside this branch: with no commit recorded the code is not
     # rolled back at all, the new code is still deployed, and the existing
     # record is already correct.
-    if printf '%s\n' "$TARGET_SHA" > "$LAST_DEPLOYED_SHA_FILE" 2>/dev/null; then
+    # Left naming the newer version over the restored database, it would
+    # also make the next update restore that version's code over it on a
+    # failure, so a write that fails stops here, before the database is
+    # touched.
+    if state_write 644 "$LAST_DEPLOYED_SHA_FILE" "$TARGET_SHA"$'\n'; then
         echo "    Deploy record updated: $TARGET_SHA"
     else
-        echo "  ⚠ Could not update $LAST_DEPLOYED_SHA_FILE — it still names the"
-        echo "    version that was rolled back. The next update will report the"
-        echo "    wrong previous version; the rollback itself was fine."
+        echo "✗ Could not write $LAST_DEPLOYED_SHA_FILE, the record of the version"
+        echo "  deployed. The code is on $TARGET_SHA; the database was NOT restored and"
+        echo "  the appliance is stopped. Check free space on $BACKUP_DIR"
+        echo "  (df -h $BACKUP_DIR), then run this again:"
+        echo "      sudo $RESUME_CMD"
+        exit 1
     fi
-    # last-deployed-frontend is deliberately left alone. Its only reader
-    # (update.sh's previous_frontend_image) accepts it only when its
-    # "sha:" matches the deploy record, so rewriting that record above
-    # already makes a now-unrelated image read as nothing. Deleting it
-    # would discard a record that becomes correct again the moment that
-    # commit is redeployed.
+    # last-deployed-frontend is rewritten in step 4b, once the image is
+    # put back.
     echo ""
 fi
 # With the version before the move checked out: its environment, units and
@@ -2218,11 +2145,11 @@ if [ "$RB" -eq 1 ]; then
 fi
 trap '' HUP INT TERM PIPE
 write_restore_record() {
-    local head had_flag=0
+    local head had_flag=0 body
     head="$(sudo -u "$CAPTUA_USER" env HOME="$CAPTUA_USER_HOME" git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
     [ -e "$UNRESOLVED_FLAG" ] && had_flag=1
     mkdir -p "$UNRESOLVED_FLAG_DIR" && chmod 0700 "$UNRESOLVED_FLAG_DIR" \
-        && ( umask 077; : > "$UNRESOLVED_FLAG" ) || return 1
+        && state_write 600 "$UNRESOLVED_FLAG" "" || return 1
     # Nothing has been dropped yet: a flag this call created goes again if
     # the rest cannot be written, or it would block a unit with nothing to
     # resolve.
@@ -2230,19 +2157,19 @@ write_restore_record() {
         [ "$had_flag" -eq 1 ] || rm -f "$UNRESOLVED_FLAG"
         return 1
     fi
-    if ! ( umask 077
-      {
-          echo "kind: restore-failed"
-          echo "code-commit: $head"
-          echo "dump-to-restore: $DUMP_FILE"
-          echo "dump: $DUMP_FILE"
-          echo "rollback-command: sudo $RESUME_CMD"
-          echo "recorded-by: rollback-update.sh"
-          if [ "$ACCEPT_LOST_STEMS" -eq 1 ] && [ -n "$STEMS_AT_RISK" ]; then
-              echo "lost-stems-accepted: $STEMS_AT_RISK_FILE"
-          fi
-          echo "recorded-at: $(date +%Y-%m-%dT%H:%M:%S%z)"
-      } > "$UNRESOLVED_FILE.tmp" ) || ! mv -f "$UNRESOLVED_FILE.tmp" "$UNRESOLVED_FILE"; then
+    body="$(
+        echo "kind: restore-failed"
+        echo "code-commit: $head"
+        echo "dump-to-restore: $DUMP_FILE"
+        echo "dump: $DUMP_FILE"
+        echo "rollback-command: sudo $RESUME_CMD"
+        echo "recorded-by: rollback-update.sh"
+        if [ "$ACCEPT_LOST_STEMS" -eq 1 ] && [ -n "$STEMS_AT_RISK" ]; then
+            echo "lost-stems-accepted: $STEMS_AT_RISK_FILE"
+        fi
+        echo "recorded-at: $(date +%Y-%m-%dT%H:%M:%S%z)"
+    )"
+    if ! state_write 600 "$UNRESOLVED_FILE" "$body"$'\n'; then
         [ "$had_flag" -eq 1 ] || rm -f "$UNRESOLVED_FLAG"
         return 1
     fi
@@ -2437,6 +2364,27 @@ if [ -n "$STATE_RECORD" ]; then
     echo ""
 fi
 
+# last-deployed-frontend, for the version restored: the image just put back,
+# in the format update.sh writes, so that the next update records it as the
+# image that served $TARGET_SHA. Left naming the version rolled back from, it
+# would name an image that is not serving. When the image was not put
+# back, no record is kept rather than a wrong one, and the summary's frontend
+# line says so. With no commit recorded the code was not rolled back, and the
+# record still describes what runs.
+FRONTEND_RECORD_NOTE=""
+if [ "$CODE_ROLLED_BACK" -eq 1 ]; then
+    if [ -n "$STATE_RECORD" ] && [ -z "$FRONTEND_WHY" ] \
+            && [[ "$REC_IMG_PRE" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            && state_write 644 "$LAST_DEPLOYED_FRONTEND_FILE" "sha: $TARGET_SHA"$'\n'"image: $REC_IMG_PRE"$'\n'; then
+        echo "→ Frontend record: $LAST_DEPLOYED_FRONTEND_FILE names $TARGET_SHA and $REC_IMG_PRE."
+        echo ""
+    elif state_remove "$LAST_DEPLOYED_FRONTEND_FILE" 2>/dev/null || rm -f "$LAST_DEPLOYED_FRONTEND_FILE" 2>/dev/null; then
+        FRONTEND_RECORD_NOTE="$LAST_DEPLOYED_FRONTEND_FILE removed, since the image that serves $TARGET_SHA could not be confirmed"
+    else
+        FRONTEND_RECORD_NOTE="$LAST_DEPLOYED_FRONTEND_FILE could not be removed and may name the image of the version rolled back from"
+    fi
+fi
+
 # Code and database are both back (with a record, on the commit and from the
 # dump it names: checked before anything changed). The record and the flag
 # go before the start, which the flag would otherwise block.
@@ -2463,6 +2411,26 @@ if [ -e "$UNRESOLVED_FILE" ] || [ -e "$UNRESOLVED_FLAG" ]; then
     exit 1
 fi
 
+# The environment the restored backend/pixi.lock describes (NEH-428). When
+# the lock differs from the one the update installed, it is installed as the
+# update installs it, before the start. Going back from the captua names,
+# the reverse environment row has installed it already.
+PIXI_INSTALL=""
+if [ "$RB" -ne 1 ] && [ -n "$STATE_RECORD" ]; then
+    REC_LOCK="$(state_field installing-pixi-lock-sha256 "$STATE_RECORD")"
+    NOW_LOCK="$(file_digest "$PROJECT_ROOT/backend/pixi.lock" || true)"
+    if [ -n "$REC_LOCK" ] && [ -n "$NOW_LOCK" ] && [ "$REC_LOCK" != "$NOW_LOCK" ]; then
+        echo "→ Installing the pixi environment for the restored backend/pixi.lock..."
+        if install_backend_env; then
+            PIXI_INSTALL=done
+        else
+            PIXI_INSTALL=failed
+            echo "  ✗ pixi install failed. It needs the network when packages are missing"
+            echo "    from pixi's cache."
+        fi
+    fi
+fi
+
 if [ "$RB" -eq 1 ]; then
     rb_rows service
 fi
@@ -2485,15 +2453,23 @@ SERVICE_OK=0
 if systemctl is-active --quiet "$UNIT"; then
     SERVICE_OK=1
 fi
+# nginx keeps the update page until the backend answers /health (NEH-411),
+# for as long as update.sh waits for it.
+if [ "$SERVICE_OK" -eq 1 ]; then
+    RB_HEALTH_TIMEOUT="$(captua_env UPDATE_HEALTH_TIMEOUT 300)"
+    RB_HEALTH_FROM="$(date +%s)"
+    until backend_healthy || [ $(( $(date +%s) - RB_HEALTH_FROM )) -ge "$RB_HEALTH_TIMEOUT" ]; do
+        sleep 2
+    done
+fi
+end_nginx_page
 
 # ---------------------------------------------------------------------------
 # What does NOT correspond to the restored version?
 #    Steps 3-4 restore the git checkout and the database; 4b retags the
-#    frontend image when the record allows. The pixi environment was rebuilt
-#    by update.sh for the NEW code and is not rebuilt here (that needs the
-#    registries, and rollback is when a remote unit may be offline). Read what
-#    update.sh recorded and say, per component, whether it still matches — or
-#    that we cannot tell.
+#    frontend image when the record allows, and 4c installs the environment
+#    for a restored lock that differs. Read what update.sh recorded and say,
+#    per component, whether it matches, or that we cannot tell.
 # ---------------------------------------------------------------------------
 # Pixi environment. The lock digest says what the update installed against,
 # not what is installed now: start.sh runs "pixi run start", which can
@@ -2509,6 +2485,12 @@ if [ -n "$STATE_RECORD" ]; then
     elif [ "$REC_LOCK" = "$NOW_LOCK" ]; then
         PIXI_STATUS="corresponds"
         PIXI_DETAIL="backend/pixi.lock is identical in both versions"
+    elif [ "$PIXI_INSTALL" = done ]; then
+        PIXI_STATUS="corresponds"
+        PIXI_DETAIL="installed again for the restored backend/pixi.lock"
+    elif [ "$PIXI_INSTALL" = failed ]; then
+        PIXI_STATUS="differs"
+        PIXI_DETAIL="the install for the restored backend/pixi.lock failed; it needs the network when packages are missing from pixi's cache"
     else
         PIXI_STATUS="lockdiffers"
         PIXI_DETAIL="backend/pixi.lock differs from the one the update installed. The environment may still be the newer one, or may already have been reinstalled for the restored lock when the service started; this script does not check which"
@@ -2525,7 +2507,8 @@ if [ -n "$STATE_RECORD" ]; then
     REC_IMG="$(state_field previously-deployed-frontend-image "$STATE_RECORD")"
     NOW_IMG="$(frontend_image_id || true)"
     if [ -z "$REC_IMG" ]; then
-        IMG_DETAIL="no record of which image was serving when $TARGET_SHA was deployed"
+        IMG_STATUS="norecord"
+        IMG_DETAIL="no record of which image was serving when $TARGET_SHA was deployed; the image was left as it is"
     elif [ -z "$NOW_IMG" ]; then
         IMG_DETAIL="the running frontend container's image could not be read"
     elif [ "$REC_IMG" = "$NOW_IMG" ]; then
@@ -2547,6 +2530,7 @@ report_component() {
         lockdiffers)
             printf '  %-10s NOT CONFIRMED: %s.\n' "$1" "$3"
             echo "      To make sure: $4" ;;
+        norecord) printf '  %-10s %s.\n' "$1" "$3" ;;
         *)
             printf '  %-10s UNKNOWN: %s.\n' "$1" "$3"
             echo "      Cannot confirm it matches the restored version. If in doubt: $4" ;;
@@ -2569,6 +2553,7 @@ else
     echo "  Code:      NOT changed (no pre-update commit was recorded)"
 fi
 report_component "Pixi env:" "$PIXI_STATUS" "$PIXI_DETAIL" "$PIXI_FIX"
+[ -z "$FRONTEND_RECORD_NOTE" ] || IMG_DETAIL="${IMG_DETAIL:+$IMG_DETAIL; }$FRONTEND_RECORD_NOTE"
 report_component "Frontend:" "$IMG_STATUS" "$IMG_DETAIL" "$IMG_FIX"
 if [ -n "$RECORD_NOTE" ]; then
     echo "  Record:    $RECORD_NOTE"

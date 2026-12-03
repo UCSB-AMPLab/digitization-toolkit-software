@@ -31,7 +31,7 @@ tests/unit/test_testing_space_access.py walks the application's routes and
 fails when a route has no entry, an entry has no route, or a path, query
 or body field named like material is not declared as a target.
 
-Version: 0.3.0
+Version: 0.4.0
 """
 
 from __future__ import annotations
@@ -282,6 +282,9 @@ ROUTES: Dict[Tuple[str, str], Entry] = {
     ("PUT", "/system/unit"): Entry(),
     # Admin and operator; not the testing account.
     ("PUT", "/system/unit/capture-key"): Entry(),
+    # Read by every role and the testing account; set by an admin.
+    ("GET", "/system/timezone"): Entry(testing=True),
+    ("PUT", "/system/timezone"): Entry(),
     ("GET", "/system/testing"): Entry(),
     ("PUT", "/system/testing"): Entry(),
     ("PATCH", "/system/testing/account"): Entry(),
@@ -290,6 +293,10 @@ ROUTES: Dict[Tuple[str, str], Entry] = {
     ("GET", "/system/testing/usb"): Entry(testing=True),
     # The offsite keys adoptions retired. A testing volume has no offsite key, so none is listed.
     ("GET", "/system/offsite/retired-keys"): Entry(),
+    ("GET", "/system/offsite"): Entry(),
+    ("POST", "/system/offsite"): Entry(),
+    ("GET", "/system/offsite/template"): Entry(),
+    ("POST", "/system/offsite/import"): Entry(),
     # An unfinished adoption of captures and its repair (app.core.adopt_repair). A testing volume is never adopted.
     ("GET", "/system/adoption"): Entry(),
     ("POST", "/system/adoption/repair"): Entry(),
@@ -330,6 +337,7 @@ ROUTES: Dict[Tuple[str, str], Entry] = {
     ("GET", "/network/wifi/join"): Entry(testing=True),
     ("POST", "/network/wifi/join"): Entry(),
     ("DELETE", "/network/wifi/saved/{uuid}"): Entry(),
+    ("GET", "/network/tailscale"): Entry(testing=True),
 }
 
 for _entry in ROUTES.values():

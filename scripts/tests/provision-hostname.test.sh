@@ -29,9 +29,15 @@
 #
 # The cases that expect the names not to resolve pass --wait 1.
 #
+# The script decides that avahi-utils is installed by finding avahi-publish on
+# PATH. The PATH it runs with therefore holds no system directory: the system
+# tools it needs are linked one by one into $WORK/sysbin, so avahi-publish is
+# found only where a case puts it, whether or not the machine running the
+# suite has avahi-utils (a unit does).
+#
 # Nothing touches the machine's own hostname, hosts file, avahi or systemd.
 #
-# Version: 0.1.0-beta
+# Version: 0.4.0
 
 set -u
 
@@ -116,6 +122,15 @@ EOF
 printf '#!/bin/sh\nexec /bin/sleep 0.05\n' > "$FAKEBIN/sleep"
 chmod +x "$FAKEBIN"/*
 
+# The system tools provision-hostname.sh runs, and nothing else.
+SYSBIN="$WORK/sysbin"
+mkdir -p "$SYSBIN"
+for tool in bash sh awk basename cat chmod chown cmp cp cut date dirname grep \
+        head ln ls mkdir mktemp mv readlink rm sed sort stat tail touch tr wc; do
+    path="$(command -v "$tool")" || { echo "provision-hostname.test.sh: $tool not found"; exit 2; }
+    ln -s "$path" "$SYSBIN/$tool"
+done
+
 HOSTS_STOCK='127.0.0.1	localhost
 ::1		localhost ip6-localhost ip6-loopback
 ff02::1		ip6-allnodes
@@ -152,7 +167,7 @@ with_avahi() {
     chmod +x "$R/avahibin/avahi-publish"
 }
 run() {
-    OUT="$(PATH="$FAKEBIN:$R/avahibin:/usr/bin:/bin:/usr/sbin:/sbin" \
+    OUT="$(PATH="$FAKEBIN:$R/avahibin:$SYSBIN" \
         bash "$SCRIPT" --prefix "$R" --env-file "$R/captua/.env" "$@" 2>&1 </dev/null)"
     RC=$?
 }
@@ -614,7 +629,7 @@ case "$*" in *"/.hosts."*) kill -TERM "$PPID" ;; esac
 exit 0
 EOF
 chmod +x "$R/sigbin/cp"
-OUT="$(PATH="$R/sigbin:$FAKEBIN:$R/avahibin:/usr/bin:/bin:/usr/sbin:/sbin" \
+OUT="$(PATH="$R/sigbin:$FAKEBIN:$R/avahibin:$SYSBIN" \
     bash "$SCRIPT" --prefix "$R" --env-file "$R/captua/.env" --switch --wait 1 2>&1 </dev/null)"
 RC=$?
 eq "$RC" 143 "exit status"
@@ -733,6 +748,8 @@ KIOSK="$(dirname "$HERE")/start-kiosk.sh"
 KBIN="$WORK/kioskbin"
 mkdir -p "$KBIN"
 printf '#!/bin/sh\nexit 0\n' > "$KBIN/curl"
+# start-kiosk.sh runs chromium-browser or chromium, whichever is on PATH.
+printf '#!/bin/sh\nexit 0\n' > "$KBIN/chromium-browser"
 # cage records its arguments and which lock files exist when it starts.
 cat > "$KBIN/cage" <<'EOF'
 #!/bin/sh

@@ -7,8 +7,15 @@
 	// offered on every row but the testing account's and the administrator's
 	// own, whose password changes from the account menu with the current one.
 	// On success a line on the page says so.
+	// The backend refuses an administrator's change of their own role or
+	// status and their own deletion, so the own row offers no Delete, and its
+	// edit dialog shows the role and the status as they are, disabled, with a
+	// line saying that another administrator makes these changes (NEH-451).
+	// A refused edit, creation or deletion is shown in its dialog, which stays
+	// open, in the interface's words (userRefusalText), never as the backend's
+	// English text.
 	//
-	// Version: 0.3.0
+	// Version: 0.4.0
 
 	import { onMount } from 'svelte';
 	import { usersApi, type UserRead } from '$lib/api';
@@ -17,11 +24,8 @@
 	import { dismissible } from '$lib/dialog';
 	import { authStore } from '$lib/stores/auth';
 	import { setsUserPasswords } from '$lib/unit-mode';
-	import {
-		PASSWORD_MIN_LENGTH,
-		passwordTooShort,
-		isPasswordTooShortRefusal
-	} from '$lib/password-rule';
+	import { PASSWORD_MIN_LENGTH, passwordTooShort } from '$lib/password-rule';
+	import { userRefusalText } from '$lib/user-refusal';
 	import SetPasswordDialog from './SetPasswordDialog.svelte';
 
 	type UserRole = 'operator' | 'reviewer' | 'admin';
@@ -77,6 +81,14 @@
 	let showDeleteModal = $state(false);
 	let deletingUser = $state<UserRead | null>(null);
 	let isDeleting = $state(false);
+	let deleteError = $state('');
+
+	function isOwnAccount(user: Pick<UserRead, 'id'> | null | undefined): boolean {
+		return !!user && user.id === $authStore.user?.id;
+	}
+
+	// The edit dialog is for the administrator's own account: role and status are shown, disabled.
+	let editingOwnAccount = $derived(isEditMode && editingUserId === $authStore.user?.id);
 
 	// The user whose password the dialog sets, and the one whose was set last.
 	let passwordUser = $state<UserRead | null>(null);
@@ -84,7 +96,7 @@
 
 	function canSetPasswordOf(user: UserRead): boolean {
 		const me = $authStore.user;
-		return setsUserPasswords(me?.role) && user.role !== 'testing' && user.id !== me?.id;
+		return setsUserPasswords(me?.role) && user.role !== 'testing' && !isOwnAccount(user);
 	}
 
 	function openPasswordDialog(user: UserRead) {
@@ -157,7 +169,8 @@
 				await loadUsers();
 				showUserModal = false;
 			} catch (err) {
-				formError = err instanceof Error ? err.message : $m.users_err_save;
+				console.error('[Users] Error saving:', err);
+				formError = userRefusalText(err, $m, $m.users_err_save);
 			} finally {
 				isSaving = false;
 			}
@@ -195,11 +208,8 @@
 				await loadUsers();
 				showUserModal = false;
 			} catch (err) {
-				formError = isPasswordTooShortRefusal(err)
-					? $m.common_password_too_short(PASSWORD_MIN_LENGTH)
-					: err instanceof Error
-						? err.message
-						: $m.users_err_create;
+				console.error('[Users] Error creating:', err);
+				formError = userRefusalText(err, $m, $m.users_err_create);
 			} finally {
 				isSaving = false;
 			}
@@ -209,12 +219,14 @@
 	function openDeleteModal(user: UserRead) {
 		openMenuId = null;
 		deletingUser = user;
+		deleteError = '';
 		showDeleteModal = true;
 	}
 
 	async function handleConfirmDelete() {
 		if (!deletingUser) return;
 		isDeleting = true;
+		deleteError = '';
 		try {
 			await usersApi.delete(deletingUser.id);
 			await loadUsers();
@@ -222,6 +234,7 @@
 			deletingUser = null;
 		} catch (err) {
 			console.error('[Users] Error deleting:', err);
+			deleteError = userRefusalText(err, $m, $m.users_err_delete);
 		} finally {
 			isDeleting = false;
 		}
@@ -411,7 +424,7 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#each filteredUsers as user}
+					{#each filteredUsers as user (user.id)}
 						<tr class="table-row">
 							<td>
 								<div class="user-cell">
@@ -530,23 +543,28 @@
 														{$m.users_password_action}
 													</button>
 												{/if}
-												<div class="dropdown-sep"></div>
-												<button class="dropdown-item danger" onclick={() => openDeleteModal(user)}>
-													<svg
-														width="14"
-														height="14"
-														viewBox="0 0 24 24"
-														fill="none"
-														stroke="currentColor"
-														stroke-width="2"
+												{#if !isOwnAccount(user)}
+													<div class="dropdown-sep"></div>
+													<button
+														class="dropdown-item danger"
+														onclick={() => openDeleteModal(user)}
 													>
-														<polyline points="3 6 5 6 21 6" />
-														<path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-														<path d="M10 11v6M14 11v6" />
-														<path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-													</svg>
-													{$m.common_delete}
-												</button>
+														<svg
+															width="14"
+															height="14"
+															viewBox="0 0 24 24"
+															fill="none"
+															stroke="currentColor"
+															stroke-width="2"
+														>
+															<polyline points="3 6 5 6 21 6" />
+															<path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+															<path d="M10 11v6M14 11v6" />
+															<path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+														</svg>
+														{$m.common_delete}
+													</button>
+												{/if}
 											</div>
 										{/if}
 									</div>
@@ -717,6 +735,7 @@
 						<button
 							class="active-toggle"
 							class:active={formIsActive}
+							disabled={editingOwnAccount}
 							onclick={() => (formIsActive = !formIsActive)}
 						>
 							<div class="toggle-track">
@@ -742,10 +761,11 @@
 						{$m.users_field_assign_role}
 					</label>
 					<div class="roles-list">
-						{#each ROLES as roleOpt}
+						{#each ROLES as roleOpt (roleOpt.value)}
 							<button
 								class="role-option"
 								class:selected={formRole === roleOpt.value}
+								disabled={editingOwnAccount}
 								onclick={() => (formRole = roleOpt.value)}
 							>
 								<div class="role-option-icon">
@@ -787,6 +807,10 @@
 						{/each}
 					</div>
 				</div>
+
+				{#if editingOwnAccount}
+					<p class="own-account-note">{$m.users_own_account_note}</p>
+				{/if}
 
 				{#if formError}
 					<div class="form-error">
@@ -864,6 +888,10 @@
 					({deletingUser.email}){/if}?
 				{$m.common_irreversible}
 			</p>
+
+			{#if deleteError}
+				<p class="form-error" role="alert">{deleteError}</p>
+			{/if}
 
 			<div class="modal-actions">
 				<button class="btn-ghost" onclick={() => (showDeleteModal = false)} disabled={isDeleting}>
@@ -1419,8 +1447,20 @@
 		min-height: 0;
 	}
 
-	.role-option:hover {
+	.role-option:hover:not(:disabled) {
 		border-color: rgba(90, 140, 98, 0.4);
+	}
+	/* One's own account: the role and the status are shown as they are. */
+	.role-option:disabled,
+	.active-toggle:disabled {
+		cursor: default;
+		opacity: 0.6;
+	}
+	.own-account-note {
+		margin: 0;
+		font-size: var(--text-sm);
+		color: var(--color-light-grey);
+		line-height: 1.4;
 	}
 	.role-option.selected {
 		background-color: rgba(90, 140, 98, 0.08);

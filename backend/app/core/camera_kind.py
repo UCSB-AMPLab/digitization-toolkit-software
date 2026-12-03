@@ -4,9 +4,11 @@ The kind is resolved once, in the lifespan, before the start-up guard
 (capture.service.assert_camera_backend_configured), in this order:
 
 1. the administrator's stored choice (PUT /system/camera-kind);
-2. an explicit CAMERA_BACKEND in the process environment or an env file,
-   passed on as written, so the guard still refuses a value the build
-   does not have;
+2. an explicit CAMERA_BACKEND in the process environment or an env file
+   that names a driver this build has (capture.service.KNOWN_CAMERA_BACKENDS),
+   passed on as written. A value that names none is logged, set aside, and
+   reported (`ignored_environment`), and the kind is chosen as for an unset
+   value, so the service starts (NEH-405);
 3. detection: the kind of the cameras connected now, when there is
    exactly one kind;
 4. the kind the unit last started with, else picamera2.
@@ -21,6 +23,13 @@ this unit cannot import is never the fallback. A backend built
 without the lifespan (a hardware test, a script) with CAMERA_BACKEND unset
 is resolved the same way by the guard itself.
 
+The kind picamera2 (Pi cameras) has two drivers. Where picamera2 can be
+imported it is the picamera2 driver; where it cannot and rpicam-still is on
+PATH (Raspberry Pi OS Trixie), it is the rpicam-still driver, `subprocess`
+in capture.service (pi_camera_driver, NEH-455). The kind an administrator
+sees, stores and is remembered as last used stays picamera2 either way, and
+the kind counts as available with either driver.
+
 Detection claims no device. libcamera's camera list
 (Picamera2.global_camera_info) enumerates without acquiring a camera.
 Canon bodies are found by the vendor and product ids of every USB
@@ -30,6 +39,14 @@ product id in CHDK_PRODUCT_IDS is a chdk body; any other Canon device is
 a gphoto2 body. A probe that cannot run, or a scan in which any device
 cannot be classified, gives unknown (None) counts, logged; detection
 never raises.
+
+One exception, at start-up only: where picamera2 cannot be imported (on
+Raspberry Pi OS Trixie the system's picamera2 is built for Python 3.13,
+not the backend's 3.11) and rpicam-still is on PATH, the Pi cameras are
+counted from `rpicam-still --list-cameras` (_rpicam_count), which
+acquires each camera it lists for a moment. It runs in resolve, before
+any driver is built and so before anything holds a camera; report, at
+request time, never runs it.
 
 GET /cameras/capabilities reports the same counts at request time
 (report). For the kind in effect, a driver that holds its bodies (the
@@ -94,6 +111,8 @@ class Resolution(NamedTuple):
     kind: str
     source: str
     detection: Optional[dict]
+    # The explicit CAMERA_BACKEND set aside because it names no driver, as written.
+    ignored: Optional[str] = None
 
 
 def _canonical(value) -> str:
@@ -369,14 +388,56 @@ def _real_rpicam_available() -> bool:
     return shutil.which("rpicam-still") is not None
 
 
+def _real_rpicam_count() -> int:
+    """How many cameras `rpicam-still --list-cameras` lists. ProbeUnavailable when it fails, times out or prints what cannot be read.
+
+    The listing and its rules are capture.rpicam_cameras's (read_camera_list).
+    """
+    from capture.rpicam_cameras import CameraListUnreadable, read_camera_list
+
+    try:
+        return len(read_camera_list())
+    except CameraListUnreadable as exc:
+        raise ProbeUnavailable(str(exc)) from None
+
+
 # Replaced in tests.
 _availability = _real_availability
 _rpicam_available = _real_rpicam_available
+_rpicam_count = _real_rpicam_count
+
+
+# The driver name of rpicam-still in capture.service._BACKEND_CONSTRUCTORS.
+RPICAM = "subprocess"
+
+
+def pi_camera_driver() -> Optional[str]:
+    """The driver that serves the Pi camera kind (picamera2) on this unit.
+
+    "picamera2" where picamera2 can be imported; "subprocess" (rpicam-still)
+    where it cannot and rpicam-still is on PATH, as on Raspberry Pi OS
+    Trixie, whose picamera2 is built for Python 3.13 and not the backend's
+    3.11 (NEH-455); None with neither. The one place this is decided:
+    _kinds_available reads it for the kind's availability, and
+    capture.service.get_camera_backend for the driver it builds.
+    """
+    if _availability().get(PICAMERA2, False):
+        return PICAMERA2
+    if _rpicam_available():
+        return RPICAM
+    return None
+
+
+def _kinds_available() -> dict:
+    """Per kind, whether this unit has a driver for it: its library, or for Pi cameras either of their drivers."""
+    available = dict(_availability())
+    available[PICAMERA2] = pi_camera_driver() is not None
+    return available
 
 
 def driver_available(kind: str) -> bool:
-    """Whether this unit can import the driver library for `kind`."""
-    return bool(_availability().get(kind, False))
+    """Whether this unit has a driver for `kind` (_kinds_available)."""
+    return bool(_kinds_available().get(kind, False))
 
 
 def detect() -> dict:
@@ -400,16 +461,39 @@ def resolve() -> Resolution:
     if choice is not None:
         return Resolution(choice, STORED, None)
     explicit = _explicit(_capture_settings().CAMERA_BACKEND)
+    ignored = None
     if explicit is not None:
-        return Resolution(explicit, ENVIRONMENT, None)
+        from capture.service import KNOWN_CAMERA_BACKENDS
+
+        if _canonical(explicit) in KNOWN_CAMERA_BACKENDS:
+            return Resolution(explicit, ENVIRONMENT, None)
+        ignored = explicit
+        logger.warning("CAMERA_BACKEND is set to %r, which is not a driver this build has (%s); "
+                       "ignored, and the kind is chosen as if it were unset",
+                       explicit, ", ".join(KNOWN_CAMERA_BACKENDS))
+    resolution = _resolve_without_explicit()
+    return resolution._replace(ignored=ignored)
+
+
+def _resolve_without_explicit() -> Resolution:
+    """Detection, then the kind last used, then picamera2."""
     detection = detect()
-    available = _availability()
-    choosing = dict(detection["connected"])
+    available = _kinds_available()
+    # Where picamera2 cannot be imported, its Pi count is unknown. With
+    # rpicam-still on PATH, the cameras rpicam-still lists are that count;
+    # a listing that fails, times out or cannot be read leaves it unknown.
     # A unit with neither picamera2 nor rpicam-still cannot drive Pi
-    # cameras, so for choosing a kind its unknown Pi count is 0. With
-    # rpicam-still present it stays unknown.
-    if choosing[PICAMERA2] is None and not available[PICAMERA2] and not _rpicam_available():
-        choosing[PICAMERA2] = 0
+    # cameras, so for choosing a kind its unknown Pi count is 0.
+    if detection["connected"][PICAMERA2] is None and pi_camera_driver() != PICAMERA2:
+        if pi_camera_driver() == RPICAM:
+            listed = _probe(_rpicam_count, "rpicam-still camera list")
+            if listed is not None:
+                detection = _summary({**detection["connected"], PICAMERA2: int(listed)})
+            choosing = dict(detection["connected"])
+        else:
+            choosing = {**detection["connected"], PICAMERA2: 0}
+    else:
+        choosing = dict(detection["connected"])
     chosen = _summary(choosing)["detected"]
     if chosen is not None and not available[chosen]:
         logger.warning("Cameras of kind %s are connected, but this unit lacks the %s driver; not choosing it",
@@ -442,10 +526,13 @@ def apply_at_startup() -> Resolution:
     for settings in targets.values():
         if settings.CAMERA_BACKEND != resolution.kind:
             settings.CAMERA_BACKEND = resolution.kind
-    global _applied_choice
+    global _applied_choice, _ignored_environment
     _applied_choice = resolution.kind if resolution.source == STORED else None
+    _ignored_environment = resolution.ignored
     _in_effect = {"kind": _canonical(resolution.kind), "source": resolution.source}
     logger.info("Camera kind %s (%s)", _in_effect["kind"], resolution.source)
+    if _in_effect["kind"] == PICAMERA2 and pi_camera_driver() == RPICAM:
+        logger.info("Pi cameras through rpicam-still: picamera2 cannot be imported")
     return resolution
 
 
@@ -457,6 +544,15 @@ _applied_choice: Optional[str] = None
 
 def applied_choice() -> Optional[str]:
     return _applied_choice
+
+
+# The explicit CAMERA_BACKEND this process set aside at its start (None: none
+# was), set once by apply_at_startup.
+_ignored_environment: Optional[str] = None
+
+
+def ignored_environment() -> Optional[str]:
+    return _ignored_environment
 
 
 # Whether this process has remembered the kind of a driver it built.
@@ -530,19 +626,26 @@ def _held(backend) -> Optional[int]:
 #   mixed      two or more kinds with a measured count > 0
 #   mismatch   the kind in effect has a measured 0 and another kind a measured
 #              count > 0; an unknown count never makes a mismatch
-#   available  per kind, whether its driver library can be imported here
+#   available  per kind, whether this unit has a driver for it: its library
+#              can be imported, or, for picamera2, rpicam-still serves it
+#              where picamera2 cannot be imported (pi_camera_driver)
 #   stored     the administrator's stored choice, or null
 #   pending_restart  the stored choice differs from the one this process
 #              started with (null counts as a value): the next start
 #              applies it
+#   ignored_environment  the CAMERA_BACKEND this start set aside because it
+#              names no driver, as written; null when none was
 #
-# Start-up detection (resolve) differs in two ways: with neither picamera2
-# importable nor rpicam-still on PATH the Pi count is 0, not unknown; and a
-# kind whose driver is not available is never chosen, though `detected`
-# still names it.
+# Start-up detection (resolve) differs in three ways: with picamera2 not
+# importable and rpicam-still on PATH, the Pi count is what
+# `rpicam-still --list-cameras` lists (unknown when that fails); with
+# neither, the Pi count is 0, not unknown; and a kind whose driver is not
+# available is never chosen, though `detected` still names it.
 #
-# rpicam-still (subprocess) counts under picamera2 and lists nothing of its
-# own, so with the libcamera list unavailable its count is unknown.
+# rpicam-still (subprocess) counts under picamera2. Listing acquires each
+# camera, so nothing is listed here: with the libcamera list unavailable, the
+# count is the one the rpicam-still driver keeps from its own listing
+# (held_body_count), unknown until that driver has listed its cameras.
 def report(backend) -> dict:
     """The kind fields of GET /cameras/capabilities and GET /system/camera-kind. Never raises; claims no device.
 
@@ -565,7 +668,8 @@ def report(backend) -> dict:
         "pending_restart": stored != _applied_choice,
         "detected": found["detected"],
         "connected": connected,
-        "available": _availability(),
+        "available": _kinds_available(),
         "mixed": found["mixed"],
         "mismatch": mine == 0 and any(_measured_positive(n) for k, n in connected.items() if k != key),
+        "ignored_environment": _ignored_environment,
     }

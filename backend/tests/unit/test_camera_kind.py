@@ -375,10 +375,41 @@ def test_an_explicit_value_wins_over_detection(monkeypatch):
 
 @pytest.mark.unit
 def test_an_explicit_value_is_passed_on_as_written(monkeypatch):
-    """The start-up guard reads it and refuses a value the build does not have."""
-    _explicit(monkeypatch, "gphoto")
+    """A value the build has, in whatever case and spacing, reaches the guard as written."""
+    _explicit(monkeypatch, " GPhoto2 ")
     r = camera_kind.resolve()
-    assert (r.kind, r.source) == ("gphoto", "environment")
+    assert (r.kind, r.source, r.ignored) == (" GPhoto2 ", "environment", None)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("value", ["gphoto", "libgphoto2", "none"])
+def test_an_unknown_explicit_value_is_ignored_for_detection(monkeypatch, caplog, value):
+    """NEH-405: a value no driver has is logged and set aside; detection chooses the kind."""
+    _explicit(monkeypatch, value)
+    _probes(monkeypatch, canon=[A2500])
+    with caplog.at_level(logging.WARNING, logger="app.core.camera_kind"):
+        r = camera_kind.resolve()
+    assert (r.kind, r.source, r.ignored) == ("chdk", "detected", value)
+    assert repr(value) in caplog.text
+    for known in capture_service.KNOWN_CAMERA_BACKENDS:
+        assert known in caplog.text
+
+
+@pytest.mark.unit
+def test_an_unknown_explicit_value_falls_back_as_an_unset_one_does(monkeypatch):
+    _explicit(monkeypatch, "gphoto")
+    _probes(monkeypatch)
+    camera_kind.record_last_used("gphoto2")
+    r = camera_kind.resolve()
+    assert (r.kind, r.source, r.ignored) == ("gphoto2", "last_used", "gphoto")
+
+
+@pytest.mark.unit
+def test_a_stored_choice_reads_no_explicit_value_and_ignores_none(monkeypatch):
+    _explicit(monkeypatch, "gphoto")
+    camera_kind.store_choice("chdk")
+    r = camera_kind.resolve()
+    assert (r.kind, r.source, r.ignored) == ("chdk", "stored", None)
 
 
 @pytest.mark.unit
@@ -521,6 +552,344 @@ def test_rpicam_is_looked_up_on_the_path_without_running_it(monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda name: asked.append(name) or None)
     assert camera_kind._real_rpicam_available() is False
     assert asked == ["rpicam-still"]
+
+
+# ---------------------------------------------------------------------------
+# Counting Pi cameras with rpicam-still where picamera2 cannot be imported
+# (NEH-453: Raspberry Pi OS Trixie, whose picamera2 is built for Python 3.13)
+# ---------------------------------------------------------------------------
+
+def _listing(monkeypatch, result):
+    """Stub rpicam-still's camera list: a count, or an exception it raises. Returns the list of calls."""
+    calls = []
+
+    def count():
+        calls.append(True)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(camera_kind, "_rpicam_count", count)
+    return calls
+
+
+NO_PICAMERA2 = camera_kind.ProbeUnavailable("picamera2 cannot be imported")
+
+
+@pytest.mark.unit
+def test_no_camera_listed_and_two_canon_bodies_detect_gphoto2(monkeypatch):
+    _explicit(monkeypatch, None)
+    _drivers(monkeypatch, picamera2=False, rpicam=True)
+    _probes(monkeypatch, libcamera=NO_PICAMERA2, canon=[OTHER_CANON, OTHER_CANON])
+    calls = _listing(monkeypatch, 0)
+    r = camera_kind.resolve()
+    assert (r.kind, r.source) == ("gphoto2", "detected")
+    assert r.detection["connected"] == {"picamera2": 0, "gphoto2": 2, "chdk": 0}
+    assert len(calls) == 1
+
+
+@pytest.mark.unit
+def test_one_camera_listed_is_a_pi_count_of_one(monkeypatch):
+    _explicit(monkeypatch, None)
+    _drivers(monkeypatch, picamera2=False, rpicam=True)
+    _probes(monkeypatch, libcamera=NO_PICAMERA2, canon=[])
+    _listing(monkeypatch, 1)
+    r = camera_kind.resolve()
+    assert r.detection["connected"]["picamera2"] == 1
+    assert r.detection["detected"] == "picamera2"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("failure", [
+    camera_kind.ProbeUnavailable("rpicam-still --list-cameras exited with status 255"),
+    camera_kind.ProbeUnavailable("rpicam-still --list-cameras did not finish in 5 s"),
+    RuntimeError("anything else"),
+])
+def test_a_listing_that_fails_keeps_the_pi_count_unknown(monkeypatch, caplog, failure):
+    _explicit(monkeypatch, None)
+    _drivers(monkeypatch, picamera2=False, rpicam=True)
+    _probes(monkeypatch, libcamera=NO_PICAMERA2, canon=[OTHER_CANON])
+    _listing(monkeypatch, failure)
+    camera_kind.record_last_used("chdk")
+    with caplog.at_level(logging.WARNING, logger="app.core.camera_kind"):
+        r = camera_kind.resolve()
+    assert (r.kind, r.source) == ("chdk", "last_used")
+    assert r.detection["connected"]["picamera2"] is None
+    assert "could not be counted (picamera2)" in caplog.text
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("libcamera", [0, 1, NO_PICAMERA2])
+def test_with_picamera2_importable_rpicam_still_is_never_run(monkeypatch, libcamera):
+    _explicit(monkeypatch, None)
+    _drivers(monkeypatch, picamera2=True, rpicam=True)
+    _probes(monkeypatch, libcamera=libcamera, canon=[OTHER_CANON])
+    calls = _listing(monkeypatch, 0)
+    camera_kind.resolve()
+    assert calls == []
+
+
+@pytest.mark.unit
+def test_without_rpicam_still_on_the_path_it_is_never_run(monkeypatch):
+    _explicit(monkeypatch, None)
+    _drivers(monkeypatch, picamera2=False, rpicam=False)
+    _probes(monkeypatch, libcamera=NO_PICAMERA2, canon=[OTHER_CANON])
+    calls = _listing(monkeypatch, 0)
+    r = camera_kind.resolve()
+    assert (r.kind, r.source) == ("gphoto2", "detected")
+    assert calls == []
+
+
+@pytest.mark.unit
+def test_the_report_never_runs_rpicam_still(monkeypatch):
+    _drivers(monkeypatch, picamera2=False, rpicam=True)
+    _probes(monkeypatch, libcamera=NO_PICAMERA2, canon=[OTHER_CANON])
+    calls = _listing(monkeypatch, 0)
+    monkeypatch.setattr(camera_kind, "_in_effect", {"kind": "gphoto2", "source": "detected"})
+    got = camera_kind.report(None)
+    assert got["connected"]["picamera2"] is None
+    assert calls == []
+
+
+class _Done:
+    def __init__(self, returncode=0, stdout="", stderr=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+def _run_returning(monkeypatch, outcome):
+    """Replace subprocess.run: return `outcome`, or raise it. Returns the list of (argv, kwargs) it was called with."""
+    import subprocess
+
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return calls
+
+
+TWO_LISTED = """Available cameras
+-----------------
+0 : imx519 [4656x3496 10-bit RGGB] (/base/axi/pcie@120000/rp1/i2c@88000/imx519@1a)
+    Modes: 'SRGGB10_CSI2P' : 1280x720 [80.01 fps - (1048, 1042)/2560x1440 crop]
+                             4656x3496 [9.00 fps - (0, 0)/4656x3496 crop]
+
+1 : imx519 [4656x3496 10-bit RGGB] (/base/axi/pcie@120000/rp1/i2c@80000/imx519@1a)
+    Modes: 'SRGGB10_CSI2P' : 1280x720 [80.01 fps - (1048, 1042)/2560x1440 crop]
+                             4656x3496 [9.00 fps - (0, 0)/4656x3496 crop]
+
+"""
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("done, count", [
+    (_Done(stdout="No cameras available!\n"), 0),
+    (_Done(stderr="No cameras available!\n"), 0),
+    (_Done(stdout=TWO_LISTED), 2),
+    (_Done(stderr=TWO_LISTED.split("\n1 :")[0]), 1),
+])
+def test_the_listing_is_counted(monkeypatch, done, count):
+    calls = _run_returning(monkeypatch, done)
+    assert camera_kind._real_rpicam_count() == count
+    (argv, kwargs), = calls
+    assert argv == ["rpicam-still", "--list-cameras"]
+    assert not kwargs.get("shell")
+    assert 0 < kwargs["timeout"] <= 10
+    assert kwargs.get("capture_output") is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("outcome", [
+    _Done(returncode=255, stderr="ERROR: *** no cameras available ***\n"),
+    _Done(stdout=""),
+    _Done(stdout="something else entirely\n"),
+    _Done(stdout="Available cameras\n-----------------\n"),
+    _Done(stdout="Available cameras\n-----------------\n0 : imx519 [x] (/a)\n2 : imx519 [x] (/b)\n"),
+    _Done(stdout="No cameras available!\nAvailable cameras\n-----------------\n0 : imx519 [x] (/a)\n"),
+])
+def test_a_listing_that_cannot_be_read_is_unavailable(monkeypatch, outcome):
+    _run_returning(monkeypatch, outcome)
+    with pytest.raises(camera_kind.ProbeUnavailable):
+        camera_kind._real_rpicam_count()
+
+
+@pytest.mark.unit
+def test_a_listing_that_times_out_or_cannot_start_is_unavailable(monkeypatch):
+    import subprocess
+
+    for failure in (subprocess.TimeoutExpired(["rpicam-still"], 5), FileNotFoundError("rpicam-still"),
+                    PermissionError("rpicam-still")):
+        _run_returning(monkeypatch, failure)
+        with pytest.raises(camera_kind.ProbeUnavailable):
+            camera_kind._real_rpicam_count()
+
+
+# ---------------------------------------------------------------------------
+# Pi cameras through rpicam-still where picamera2 cannot be imported (NEH-455)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.unit
+@pytest.mark.parametrize("picamera2, rpicam, driver", [
+    (True, True, "picamera2"),
+    (True, False, "picamera2"),
+    (False, True, "subprocess"),
+    (False, False, None),
+])
+def test_the_driver_that_serves_pi_cameras(monkeypatch, picamera2, rpicam, driver):
+    _drivers(monkeypatch, picamera2=picamera2, rpicam=rpicam)
+    assert camera_kind.pi_camera_driver() == driver
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("picamera2, rpicam, available", [
+    (True, False, True),
+    (False, True, True),
+    (False, False, False),
+])
+def test_pi_cameras_are_available_through_either_driver(monkeypatch, picamera2, rpicam, available):
+    _drivers(monkeypatch, picamera2=picamera2, rpicam=rpicam)
+    assert camera_kind.driver_available("picamera2") is available
+    _probes(monkeypatch, libcamera=0, canon=[])
+    monkeypatch.setattr(camera_kind, "_in_effect", {"kind": "picamera2", "source": "default"})
+    assert camera_kind.report(None)["available"]["picamera2"] is available
+
+
+@pytest.mark.unit
+def test_two_pi_cameras_listed_by_rpicam_still_are_chosen(monkeypatch):
+    _explicit(monkeypatch, None)
+    _drivers(monkeypatch, picamera2=False, rpicam=True)
+    _probes(monkeypatch, libcamera=NO_PICAMERA2, canon=[])
+    _listing(monkeypatch, 2)
+    r = camera_kind.resolve()
+    assert (r.kind, r.source) == ("picamera2", "detected")
+    assert r.detection["connected"] == {"picamera2": 2, "gphoto2": 0, "chdk": 0}
+
+
+@pytest.mark.unit
+def test_pi_cameras_beside_canon_bodies_fall_back_to_the_last_kind_used(monkeypatch, caplog):
+    _explicit(monkeypatch, None)
+    _drivers(monkeypatch, picamera2=False, rpicam=True)
+    _probes(monkeypatch, libcamera=NO_PICAMERA2, canon=[OTHER_CANON, OTHER_CANON])
+    _listing(monkeypatch, 2)
+    camera_kind.record_last_used("gphoto2")
+    with caplog.at_level(logging.WARNING, logger="app.core.camera_kind"):
+        r = camera_kind.resolve()
+    assert (r.kind, r.source) == ("gphoto2", "last_used")
+    assert r.detection["mixed"] is True
+    assert "more than one kind" in caplog.text
+
+
+@pytest.mark.unit
+def test_with_neither_driver_the_pi_kind_is_not_chosen(monkeypatch):
+    _explicit(monkeypatch, None)
+    _drivers(monkeypatch, picamera2=False, rpicam=False)
+    _probes(monkeypatch, libcamera=NO_PICAMERA2, canon=[])
+    camera_kind.record_last_used("picamera2")
+    r = camera_kind.resolve()
+    assert (r.kind, r.source) == ("picamera2", "default")
+
+
+class _PiDriver:
+    built = []
+
+    def __init__(self, logger):
+        type(self).built.append(type(self).__name__)
+
+    def get_backend_name(self):
+        return type(self).__name__
+
+
+class _Picamera2Driver(_PiDriver):
+    pass
+
+
+class _RpicamDriver(_PiDriver):
+    pass
+
+
+def _pi_constructors(monkeypatch):
+    _PiDriver.built = []
+    monkeypatch.setitem(capture_service._BACKEND_CONSTRUCTORS, "picamera2", _Picamera2Driver)
+    monkeypatch.setitem(capture_service._BACKEND_CONSTRUCTORS, "subprocess", _RpicamDriver)
+    return _PiDriver.built
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("rpicam", [True, False])
+def test_where_picamera2_imports_its_driver_is_built_and_never_rpicam(monkeypatch, rpicam):
+    built = _pi_constructors(monkeypatch)
+    _drivers(monkeypatch, picamera2=True, rpicam=rpicam)
+    _explicit(monkeypatch, "picamera2")
+    assert capture_service.get_camera_backend().get_backend_name() == "_Picamera2Driver"
+    assert built == ["_Picamera2Driver"]
+
+
+@pytest.mark.unit
+def test_where_picamera2_cannot_be_imported_rpicam_still_serves_the_pi_kind(monkeypatch):
+    built = _pi_constructors(monkeypatch)
+    _drivers(monkeypatch, picamera2=False, rpicam=True)
+    _explicit(monkeypatch, "picamera2")
+    assert capture_service.get_camera_backend().get_backend_name() == "_RpicamDriver"
+    assert built == ["_RpicamDriver"]
+    assert capture_service.settings.CAMERA_BACKEND == "picamera2"
+
+
+@pytest.mark.unit
+def test_with_neither_the_picamera2_driver_is_built_as_before(monkeypatch):
+    built = _pi_constructors(monkeypatch)
+    _drivers(monkeypatch, picamera2=False, rpicam=False)
+    _explicit(monkeypatch, "picamera2")
+    capture_service.get_camera_backend()
+    assert built == ["_Picamera2Driver"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("picamera2", [True, False])
+def test_an_explicit_subprocess_value_builds_rpicam_as_before(monkeypatch, picamera2):
+    built = _pi_constructors(monkeypatch)
+    _drivers(monkeypatch, picamera2=picamera2, rpicam=True)
+    _explicit(monkeypatch, "subprocess")
+    capture_service.get_camera_backend()
+    assert built == ["_RpicamDriver"]
+
+
+@pytest.mark.unit
+def test_the_kind_remembered_is_picamera2_when_rpicam_still_serves_it(monkeypatch):
+    built = _pi_constructors(monkeypatch)
+    _drivers(monkeypatch, picamera2=False, rpicam=True)
+    _explicit(monkeypatch, "picamera2")
+    monkeypatch.setattr(capture_service, "_backend", None)
+    capture_service.get_backend()
+    assert built == ["_RpicamDriver"]
+    assert camera_kind.last_used() == "picamera2"
+
+
+@pytest.mark.unit
+def test_start_up_says_which_driver_serves_pi_cameras(monkeypatch, caplog):
+    _explicit(monkeypatch, None)
+    _drivers(monkeypatch, picamera2=False, rpicam=True)
+    _probes(monkeypatch, libcamera=NO_PICAMERA2, canon=[])
+    _listing(monkeypatch, 2)
+    with caplog.at_level(logging.INFO, logger="app.core.camera_kind"):
+        camera_kind.apply_at_startup()
+    assert "Pi cameras through rpicam-still: picamera2 cannot be imported" in caplog.text
+
+
+@pytest.mark.unit
+def test_start_up_with_picamera2_importable_names_no_rpicam_driver(monkeypatch, caplog):
+    _explicit(monkeypatch, None)
+    _drivers(monkeypatch, picamera2=True, rpicam=True)
+    _probes(monkeypatch, libcamera=2, canon=[])
+    calls = _listing(monkeypatch, 2)
+    with caplog.at_level(logging.INFO, logger="app.core.camera_kind"):
+        r = camera_kind.apply_at_startup()
+    assert (r.kind, r.source) == ("picamera2", "detected")
+    assert "rpicam-still" not in caplog.text
+    assert calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -668,12 +1037,29 @@ def test_start_up_with_probes_failing_still_starts(monkeypatch):
 
 
 @pytest.mark.unit
-def test_start_up_refusing_a_value_remembers_nothing(monkeypatch):
+def test_start_up_with_an_unknown_value_starts_on_the_detected_kind(monkeypatch):
+    """NEH-405: the service starts, so systemd has no failure to restart."""
+    from app.core import config
+
     app_main, scans = _stub_lifespan(monkeypatch)
     _explicit(monkeypatch, "gphoto")
-    with pytest.raises(capture_service.UnknownCameraBackend):
-        _serve(app_main)
+    _probes(monkeypatch, canon=[OTHER_CANON])
+    _serve(app_main)
+    assert scans == ["gphoto2"]
+    assert capture_service.settings.CAMERA_BACKEND == "gphoto2"
+    assert config.settings.CAMERA_BACKEND == "gphoto2"
+    assert camera_kind.in_effect() == {"kind": "gphoto2", "source": "detected"}
+    assert camera_kind.ignored_environment() == "gphoto"
+    # Nothing was built: the start-up scan is stubbed, so nothing is remembered.
     assert camera_kind.last_used() is None
+
+
+@pytest.mark.unit
+def test_start_up_with_a_known_value_ignores_nothing(monkeypatch):
+    app_main, scans = _stub_lifespan(monkeypatch)
+    _explicit(monkeypatch, "chdk")
+    _serve(app_main)
+    assert camera_kind.ignored_environment() is None
 
 
 @pytest.mark.unit
@@ -932,8 +1318,42 @@ def test_every_signed_in_role_reads_the_kind_without_a_backend(client, monkeypat
                            "pending_restart": False, "detected": "gphoto2",
                            "connected": {"picamera2": 0, "gphoto2": 2, "chdk": 0},
                            "available": {"picamera2": True, "gphoto2": True, "chdk": True},
-                           "mixed": False, "mismatch": False}
+                           "mixed": False, "mismatch": False, "ignored_environment": None}
     assert built == []
+
+
+@pytest.mark.unit
+def test_a_start_with_an_unknown_value_reports_it_as_written_on_both_routes(client, monkeypatch):
+    """The value is the raw one, spaces and case kept: nothing seeds the reporting global."""
+    from tests.unit.test_capture_manifest_export import _as
+
+    app_main, scans = _stub_lifespan(monkeypatch)
+    _explicit(monkeypatch, " GPhoto ")
+    _probes(monkeypatch, canon=[OTHER_CANON])
+    _serve(app_main)
+    assert scans == ["gphoto2"]
+    monkeypatch.setattr(capture_service, "get_backend", lambda: _Backend("gphoto2"))
+    monkeypatch.setattr(capture_service, "_backend", None)
+    for route in ("/system/camera-kind", "/cameras/capabilities"):
+        resp = _as(client, "operator").get(route)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["ignored_environment"] == " GPhoto ", route
+        assert (body["configured"], body["source"]) == ("gphoto2", "detected"), route
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("route", ["/system/camera-kind", "/cameras/capabilities"])
+def test_the_routes_report_an_ignored_value(client, monkeypatch, route):
+    from tests.unit.test_capture_manifest_export import _as
+
+    monkeypatch.setattr(capture_service, "get_backend", lambda: _Backend("gphoto2"))
+    monkeypatch.setattr(capture_service, "_backend", None)
+    _effect(monkeypatch, "gphoto2", source="detected")
+    monkeypatch.setattr(camera_kind, "_ignored_environment", "gphoto", raising=False)
+    resp = _as(client, "operator").get(route)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ignored_environment"] == "gphoto"
 
 
 @pytest.mark.unit
@@ -1209,7 +1629,8 @@ def test_with_no_choice_stored_nothing_is_pending(client, monkeypatch, helper):
 def test_put_of_a_kind_without_its_driver_is_refused(client, monkeypatch, helper, kind):
     from app.core import unit_activity
 
-    _drivers(monkeypatch, **{kind: False})
+    # Pi cameras lack a driver only with neither picamera2 nor rpicam-still.
+    _drivers(monkeypatch, **{kind: False}, **({"rpicam": False} if kind == "picamera2" else {}))
     _effect(monkeypatch, "picamera2" if kind != "picamera2" else "gphoto2")
     resp = _admin(client).put("/system/camera-kind", json={"kind": kind})
     assert resp.status_code == 409, resp.text
@@ -1217,6 +1638,17 @@ def test_put_of_a_kind_without_its_driver_is_refused(client, monkeypatch, helper
     assert camera_kind.stored_choice() is None
     assert unit_activity.restart_pending() is False
     assert helper.runs == []
+
+
+@pytest.mark.unit
+def test_put_of_pi_cameras_is_accepted_where_rpicam_still_serves_them(client, monkeypatch, helper):
+    _drivers(monkeypatch, picamera2=False, rpicam=True)
+    _effect(monkeypatch, "gphoto2")
+    resp = _admin(client).put("/system/camera-kind", json={"kind": "picamera2"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["kind"] == "picamera2"
+    assert camera_kind.stored_choice() == "picamera2"
+    assert helper.runs == ["restart-backend"]
 
 
 @pytest.mark.unit

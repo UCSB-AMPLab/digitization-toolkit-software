@@ -13,7 +13,7 @@ fails is NULL too, and never fails the capture.
 
 Run with: python -m pytest tests/unit/test_camera_model_recorded.py
 
-Version: 0.3.0
+Version: 0.4.0
 """
 
 import logging
@@ -556,6 +556,11 @@ def _install_capture_fakes(monkeypatch, tmp_path, backend):
     monkeypatch.setattr(capture_service, "is_camera_connected", lambda idx: True)
     monkeypatch.setattr(capture_service, "single_capture_image", fake_single)
     monkeypatch.setattr(capture_service, "dual_capture_image", fake_dual)
+    # The cameras' pages are taken as set: test_capture_refusals_set_up.py covers that refusal.
+    from app.api import cameras as cameras_api
+    monkeypatch.setattr(cameras_api, "_refuse_a_capture_while_camera_setup_is_needed", lambda: None)
+    # No lens reads AF: test_capture_refusal_lens_af.py covers that refusal.
+    monkeypatch.setattr(cameras_api, "_refuse_a_capture_while_a_lens_reads_af", lambda indices, allowed: None)
     monkeypatch.setattr(project_manager_module,
                         "default_camera_config_from_registry", fake_config)
     # The lookup reads the backend the capture used; it never constructs one.

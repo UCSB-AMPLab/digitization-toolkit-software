@@ -12,7 +12,7 @@
 # back.sh, which sources the unit's scripts/captua-rename.sh as the rollback
 # does and calls rename_back with the rows it is given.
 #
-# Version: 0.3.3
+# Version: 0.4.0
 
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -27,8 +27,7 @@ cat > "$WORK/back.sh" <<'EOF'
 set -e
 PROJECT_ROOT="$1"; shift
 SCRIPT_DIR="$PROJECT_ROOT/scripts"
-# state_write and the other durable writes, as update.sh defines them.
-eval "$(awk '/^STATE_PY=/ { p = 1 } p { print } p && /^state_publish\(\) \{/ { q = 1 } q && /^}/ { exit }' "$SCRIPT_DIR/update.sh")"
+# captua-rename.sh defines state_write and the other durable writes.
 . "$SCRIPT_DIR/captua-names.sh"
 . "$SCRIPT_DIR/captua-rename.sh"
 set -a; . "$PROJECT_ROOT/.env"; set +a

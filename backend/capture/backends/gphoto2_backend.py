@@ -15,7 +15,8 @@ Key design decisions:
   - Flash guard: disables camera flash (flashmode=Off) at session open and before
     every capture. Flash (UV/visible) causes photochemical degradation of archival
     paper and ink - use external continuous lighting instead.
-  - Focus mode detection: warns if lens is not in MF (AF causes ~12s PTP hangs).
+  - Focus mode detection: warns if lens is not in MF (on AF the camera can refuse
+    the shutter, and the capture then waits for its deadline).
   - Bounded capture: trigger_capture() then a stepped wait_for_event() loop
     instead of one blocking capture() call. The deadline scales with the
     configured exposure and is checked between libgphoto2 calls, each of which
@@ -45,7 +46,11 @@ Two connected bodies that answer one serial are not told apart before both
 have been read, so the first of them to open may be given the format stored
 under that serial. Canon bodies have distinct serials.
 
-Version: 0.3.0
+Each camera's recent libgphoto2 log lines are kept and written to the log
+directory when a capture fails or times out (camera_log_lines, which says how
+lines are attributed and bounded); CAMERA_LOG_LINES switches it off.
+
+Version: 0.4.0
 """
 
 import contextlib
@@ -85,6 +90,7 @@ from .base import (
 from .errors import CameraNotConnectedError, CaptureTimeoutError, PreviewFrameFailedError
 from ..utils import atomic_write
 from . import usb_topology
+from . import camera_log_lines
 
 
 def _write_raw_preview(raw_path: Path, preview_path: Path, logger) -> bool:
@@ -282,6 +288,59 @@ _PREVIEW_RETRY_DELAY_S = 0.1
 # delayed behind a capture on the lock. A failure after a longer silence
 # starts a new run, so an old failure cannot close a session at once.
 _PREVIEW_FAILURE_GAP_S = 2 * _ROUTINE_SCAN_MIN_S
+
+# The one assumption the record of a session's failed preview attempts makes
+# about timing: a failure whose record arrives after the record of a failure
+# that started more than _PREVIEW_FAILURE_HORIZON_S after it may be dropped
+# and then cannot join its run. Nothing between a failed frame call and its
+# record takes that long. The poll pauses _PREVIEW_RETRY_DELAY_S before its
+# retry and, when the port's device node has gone, re-detects the bus first;
+# before recording it waits for _map_lock, which a bus scan holds for the
+# length of the scan (gp.Camera.autodetect(), tens of milliseconds as
+# measured on the bench, with no deadline of its own), and reads the device
+# node.
+_PREVIEW_FAILURE_HORIZON_S = 600.0
+
+# The record keeps the failures that started no more than this long before
+# the newest one. Once a run is found to span the window the record keeps it
+# found (_note_preview_failure), so dropping a failure only matters to a run
+# not yet found. Such a run has a stretch that spans the window and lasts less
+# than _ROUTINE_SCAN_MIN_S + _PREVIEW_FAILURE_GAP_S: from its first failure
+# to the first that is _ROUTINE_SCAN_MIN_S or more after it. When the last of
+# that stretch's failures is recorded, every failure recorded before it
+# started no more than _PREVIEW_FAILURE_HORIZON_S after it, unless the
+# assumption above fails, so within this bound of every failure in the
+# stretch: none of them has been dropped, and the stretch is found.
+_PREVIEW_FAILURES_KEPT_S = (
+    _PREVIEW_FAILURE_HORIZON_S + _ROUTINE_SCAN_MIN_S + _PREVIEW_FAILURE_GAP_S
+)
+
+
+# No ordering of two clients can close a session early or keep it open late:
+# attempts and successes are numbered under the camera lock, the decision is
+# made afresh each time from the failed attempts after the latest success,
+# placed at their start times rather than when they were recorded, it holds
+# when some chain of them spans the window, which adding a failure can only
+# make true and dropping an old one does not undo, so the order in which they
+# are recorded does not change it, and every acquisition for a preview
+# attempt, the retry's included, closes a due session before using it.
+def _due_preview_run(failures) -> "tuple[float, float] | None":
+    """Start times of the first and last failure of a run that spans the window, or None.
+
+    failures holds (attempt number, start time) pairs in any order. A run is
+    a chain of failures, sorted by start time, each within
+    _PREVIEW_FAILURE_GAP_S of the one before; the session is due to be
+    closed when some run spans _ROUTINE_SCAN_MIN_S or more.
+    """
+    starts = sorted(start for _, start in failures)
+    first = starts[0]
+    for earlier, later in zip(starts, starts[1:]):
+        if later - earlier > _PREVIEW_FAILURE_GAP_S:
+            first = later
+        elif later - first >= _ROUTINE_SCAN_MIN_S:
+            return first, later
+    return None
+
 
 _USB_PORT_RE = re.compile(r"usb:([0-9]{3}),([0-9]{3})")
 
@@ -498,19 +557,28 @@ def _wait_log(port, reason):
 
 
 class _CameraLock:
-    """A per-index lock reports the time a caller waits for that camera."""
+    """A per-index lock reports the time a caller waits for that camera.
 
-    def __init__(self, index):
+    While it is held, the holding thread is bound to the index in log_lines,
+    so the libgphoto2 lines that thread causes are kept for that camera.
+    """
+
+    def __init__(self, index, log_lines=None):
         self._lock = threading.Lock()
         self._index = index
+        self._log_lines = log_lines
 
     def acquire(self, blocking=True, timeout=-1):
         with _wait_log(f"camera {self._index}", "camera lock") as detail:
             acquired = self._lock.acquire(blocking, timeout)
             detail["acquired"] = acquired
+            if acquired and self._log_lines is not None:
+                self._log_lines.bind(self._index)
             return acquired
 
     def release(self):
+        if self._log_lines is not None:
+            self._log_lines.unbind(self._index)
         self._lock.release()
 
     def locked(self):
@@ -589,12 +657,24 @@ class CaptureAttributionError(RuntimeError):
 
 def _new_camera(model, port):
     abilities = gp.CameraAbilitiesList()
-    abilities.load()
+    # Bus-wide: these loads log about every driver and port, not this camera.
+    with camera_log_lines.unattributed():
+        abilities.load()
     cam = gp.Camera()
-    cam.set_abilities(abilities[abilities.lookup_model(model)])
-    ports = gp.PortInfoList()
-    ports.load()
-    cam.set_port_info(ports[ports.lookup_path(port)])
+    try:
+        cam.set_abilities(abilities[abilities.lookup_model(model)])
+        ports = gp.PortInfoList()
+        with camera_log_lines.unattributed():
+            ports.load()
+        cam.set_port_info(ports[ports.lookup_path(port)])
+    except BaseException:
+        # The traceback keeps this frame alive after the raise; the camera
+        # is released here, inside unattributed(), so no later collection
+        # destroys it under some other binding. The exception is not bound
+        # to a name here, so the frame holds no reference back to it.
+        with camera_log_lines.unattributed():
+            cam = None
+        raise
     return cam
 
 
@@ -808,7 +888,11 @@ def _init_once(model, port, attachment, may_reset=False):
         detail["_defer"] = pending
     started = _monotonic()
     paused = False
+    # The failure's text: holding the exception itself in this frame would
+    # make a cycle (exception, traceback, frame) the garbage collector frees
+    # later, under whatever binding its thread then has.
     failure = None
+    cam = None
     initialized = handed_back = False
     try:
         # A queued preview observes a slow failure recorded by the preceding owner.
@@ -827,7 +911,11 @@ def _init_once(model, port, attachment, may_reset=False):
         except BaseException as exc:
             if not initialized:
                 paused = _record_init_failure(port, attachment, exc, held_s)
-            failure = exc
+                # Released here, inside unattributed(): the traceback keeps
+                # this frame alive after the raise.
+                with camera_log_lines.unattributed():
+                    cam = None
+            failure = str(exc)
             raise
         _clear_init_failure(port, attachment)
         handed_back = True
@@ -841,17 +929,19 @@ def _init_once(model, port, attachment, may_reset=False):
             if paused:
                 _WAIT_LOG.info(
                     "[gphoto2] %s: preview init back-off held=%.3fs interval=%gs error=%r (%s)",
-                    _journal_camera(port), held_s, _INIT_BACKOFF_S, str(failure), port,
+                    _journal_camera(port), held_s, _INIT_BACKOFF_S, failure, port,
                 )
         except BaseException:
             handed_back = False
             raise
         finally:
             if initialized and not handed_back:
-                try:
-                    cam.exit()
-                except BaseException:
-                    pass
+                with camera_log_lines.unattributed():
+                    try:
+                        cam.exit()
+                    except BaseException:
+                        pass
+                    cam = None
 
 
 def _close_failed_capture(method):
@@ -866,6 +956,10 @@ def _close_failed_capture(method):
                 pass
             raise
     return run
+
+
+# The focusmode values that are manual focus; every other value is AF.
+_MANUAL_FOCUS_MODES = ("Manual", "MF")
 
 
 class _PTPSession:
@@ -1079,10 +1173,11 @@ class _PTPSession:
         """Log a warning if the lens is not in manual focus mode."""
         focusmode = self._get_config("focusmode")
         self._focus_mode = focusmode
-        if focusmode and focusmode not in ("Manual", "MF"):
+        if focusmode and focusmode not in _MANUAL_FOCUS_MODES:
             self._logger.warning(
                 f"[gphoto2] {self.port}: focusmode={focusmode!r} - "
-                "AF causes ~12s PTP hangs. Flip lens barrel switch to MF."
+                "on AF the camera can refuse the shutter and the capture "
+                "then waits for its deadline; set the lens to MF."
             )
 
     def _read_body_model(self, cfg) -> "str | None":
@@ -1231,7 +1326,7 @@ class _PTPSession:
             if elapsed >= deadline_s:
                 hint = ""
                 mode = self._focus_mode
-                if mode and mode not in ("Manual", "MF"):
+                if mode and mode not in _MANUAL_FOCUS_MODES:
                     hint = (
                         f" - focusmode={mode!r}: AF hangs capture, "
                         "flip the lens barrel switch to MF"
@@ -1378,13 +1473,23 @@ class _PTPSession:
         return {k: self._get_config(k) for k in keys}
 
     def close(self):
+        """Close the session; its libgphoto2 lines are kept for no camera.
+
+        Every close runs unattributed: by then the position may already be
+        published for the body that replaced this session's. The last
+        reference to the camera is dropped inside the same block, because
+        its destruction (gp_camera_unref) logs too.
+        """
         if self._cam is not None:
-            cam, self._cam = self._cam, None
-            try:
-                with _wait_log(self.port, "session close"):
-                    cam.exit()
-            except Exception:
-                pass
+            with camera_log_lines.unattributed():
+                cam, self._cam = self._cam, None
+                try:
+                    with _wait_log(self.port, "session close"):
+                        cam.exit()
+                except Exception:
+                    pass
+                finally:
+                    del cam
             self._logger.info(f"[gphoto2] Closed session: {self.model} on {self.port}")
 
 
@@ -1416,6 +1521,10 @@ class GPhoto2Backend(CameraBackend):
         thread act on an identity while the body was still claimed.
     """
 
+    # Set in __init__; None for a backend built without it.
+    _log_lines = None
+    _camera_log_dir = None
+
     def __init__(self, logger):
         if not _GP_AVAILABLE:
             raise RuntimeError(
@@ -1433,6 +1542,11 @@ class GPhoto2Backend(CameraBackend):
         # the serials seeded from the bindings file, until the first complete
         # identification settles whether any of those bodies is still here
         self._seeded_serials: set[str] = set()
+        # the indices a rescan has emptied and the serials it has unpinned in
+        # this process; a save that merges an unread bindings file never
+        # restores a pin on one of them (see _save_pins)
+        self._released_indexes: set[int] = set()
+        self._released_serials: set[str] = set()
         # usb port -> body serial, as last read on that port
         self._serial_by_port: dict[str, str] = {}
         # A role belongs to the last identity read on this published port.
@@ -1453,15 +1567,28 @@ class GPhoto2Backend(CameraBackend):
         self._last_scan_at: "float | None" = None
         # camera_index -> open _PTPSession
         self._sessions: dict[int, _PTPSession] = {}
-        # camera_index -> (session, _monotonic() of the first and of the last
-        # failed preview poll in the current run of failures on it); read and
-        # written under _preview_record_lock (see _note_preview_failure)
-        self._preview_failing_since: dict[
-            int, tuple[_PTPSession, float, float]
+        # camera_index -> (session, the failed preview attempts on it after
+        # the latest good attempt at the index, as (attempt number, start
+        # time) pairs, the first and last start time of the run that spans
+        # the window once one has been found, or None); read and written
+        # under _preview_record_lock (see _note_preview_failure)
+        self._preview_failures: dict[
+            int,
+            tuple[
+                _PTPSession,
+                list[tuple[int, float]],
+                "tuple[float, float] | None",
+            ],
         ] = {}
-        # guards _preview_failing_since alone, so a poll that cannot have the
-        # camera lock can still record its failure; it may be taken with a
-        # camera lock held, and no other lock is taken while it is held
+        # the number of the last attempt on any session (_preview_attempt)
+        self._preview_attempts = 0
+        # camera_index -> the number of the latest attempt that used the
+        # session at that index successfully (_end_preview_failure_run_at)
+        self._preview_good_attempt: dict[int, int] = {}
+        # guards _preview_failures, _preview_attempts and
+        # _preview_good_attempt alone, so a poll that cannot have the camera
+        # lock can still record its failure; it may be taken with a camera
+        # lock held, and no other lock is taken while it is held
         self._preview_record_lock = threading.Lock()
         # usb port -> the index that currently holds a PTP claim on it. This
         # is the record of what is claimed *now*, which self._sessions is not:
@@ -1488,7 +1615,60 @@ class GPhoto2Backend(CameraBackend):
 
         # Writes a row to the system log (_write_system_log); a test replaces it.
         self._system_log = _write_system_log
+        # Each camera's recent libgphoto2 log lines, or None when switched off.
+        self._log_lines, self._camera_log_dir = self._start_camera_log_lines()
         self._load_pins()
+
+    def _start_camera_log_lines(self):
+        """The process recorder and its directory, or (None, None) when off
+        or when the gphoto2 module has no log callback API.
+
+        Read like the other settings here, function-locally: a test process
+        with no app config keeps the lines on and writes them nowhere.
+        """
+        enabled, log_dir = True, None
+        try:
+            from app.core.config import settings
+
+            enabled = bool(getattr(settings, "CAMERA_LOG_LINES", True))
+            log_dir = settings.log_dir / camera_log_lines.DIR_NAME
+        except Exception:
+            pass
+        if not enabled:
+            return None, None
+        recorder = camera_log_lines.RECORDER
+        try:
+            if not recorder.install(gp):
+                # No libgphoto2 log API: no lines arrive, so none are kept.
+                return None, None
+        except Exception as exc:
+            self.logger.warning(
+                f"[gphoto2] the libgphoto2 log callback was not registered ({exc!r})"
+            )
+            return None, None
+        return recorder, log_dir
+
+    def _write_camera_log_lines(self, camera_index: int, session, exc) -> None:
+        """Write camera_index's recent lines after a failed capture; never raises."""
+        if self._log_lines is None or self._camera_log_dir is None:
+            return
+        try:
+            # The identity known for the position now: the session's serial,
+            # else the one the position's occupant was last known by.
+            body = (getattr(session, "serial", "") or None) or \
+                self._log_lines.occupant_serial(camera_index)
+            reason = (
+                "capture timed out" if isinstance(exc, CaptureTimeoutError)
+                else f"capture failed ({type(exc).__name__})"
+            )
+            self._log_lines.write_failure(
+                self._camera_log_dir, camera_index, body, reason, self.logger
+            )
+        except Exception as write_exc:
+            self.logger.warning(
+                f"[gphoto2] Camera {camera_index}: the camera log lines were not "
+                f"written ({write_exc!r})"
+            )
 
     # ------------------------------------------------------------------
     # Persistent index -> body bindings
@@ -1608,22 +1788,29 @@ class GPhoto2Backend(CameraBackend):
                 snapshot = {
                     str(index): serial for index, serial in self._pins.items()
                 }
+                released_indexes = set(getattr(self, "_released_indexes", ()))
+                released_serials = set(getattr(self, "_released_serials", ()))
             if getattr(self, "_bindings_unread", False):
                 # This backend never read the file (the root could not take
                 # writes when it started), so its pins were seeded from
                 # nothing. The file is read now, under the same lock, and its
-                # pins kept wherever neither the index nor the body is one of
-                # this backend's: the current pins win, and the operator's
-                # bindings for the rest are not overwritten. The pins in
-                # memory are left as they are.
+                # pins kept wherever neither the index nor the body is, or has
+                # been released from, one of this backend's: the current pins
+                # win, a pin a rescan dropped stays dropped, and the
+                # operator's bindings for the rest are not overwritten. The
+                # pins in memory are left as they are.
                 try:
                     on_disk = self._parse_bindings(path) if path.exists() else {}
                 except Exception as exc:
                     self.logger.warning(f"[gphoto2] {path} is unreadable ({exc}); not merged")
                     on_disk = {}
-                taken = set(snapshot.values())
+                taken = set(snapshot.values()) | released_serials
                 for index, serial in on_disk.items():
-                    if str(index) not in snapshot and serial not in taken:
+                    if (
+                        str(index) not in snapshot
+                        and index not in released_indexes
+                        and serial not in taken
+                    ):
                         snapshot[str(index)] = serial
                         taken.add(serial)
                 snapshot = dict(sorted(snapshot.items(), key=lambda kv: int(kv[0])))
@@ -1737,7 +1924,8 @@ class GPhoto2Backend(CameraBackend):
         identity knowledge can pass it back in.
         """
         if detected is None:
-            raw = gp.Camera.autodetect()
+            with camera_log_lines.unattributed():
+                raw = gp.Camera.autodetect()
             detected = [(raw[i][0], raw[i][1]) for i in range(len(raw))]
             self._usb_attachments = {port: _usb_attachment(port) for _, port in detected}
             self._last_detected = list(detected)
@@ -1769,6 +1957,9 @@ class GPhoto2Backend(CameraBackend):
                     index += 1
             port_map[index] = (model, port)
         self._log_port_map_changes(port_map)
+        if self._log_lines is not None:
+            for index, (_model, port) in port_map.items():
+                self._log_lines.occupy(index, port, serial_by_port.get(port))
         if not port_map:
             self.logger.warning("[gphoto2] No cameras detected by autodetect().")
         return port_map
@@ -1975,6 +2166,7 @@ class GPhoto2Backend(CameraBackend):
                     f"[gphoto2] Camera {camera_index}: pinned to body "
                     f"{serial!r} (on {port})"
                 )
+        self._note_occupant(camera_index, port, serial)
         if pinned_now:
             self._save_pins()
         return changed
@@ -2034,11 +2226,14 @@ class GPhoto2Backend(CameraBackend):
             if not parked or not free:
                 return
             self._pins[free[0]] = self._pins.pop(parked[0])
+            self._released_indexes.add(parked[0])
 
     def _get_camera_lock(self, camera_index: int) -> threading.Lock:
         with self._map_lock:
             if camera_index not in self._session_locks:
-                self._session_locks[camera_index] = _CameraLock(camera_index)
+                self._session_locks[camera_index] = _CameraLock(
+                    camera_index, self._log_lines
+                )
             return self._session_locks[camera_index]
 
     # ------------------------------------------------------------------
@@ -2225,6 +2420,8 @@ class GPhoto2Backend(CameraBackend):
     def _record_port_move(self, old, new):
         if old == new:
             return
+        if self._log_lines is not None:
+            self._log_lines.move_port(old, new)
         with self._map_lock:
             self._serial_by_port.pop(old, None)
             self._body_model_by_port.pop(old, None)
@@ -2240,6 +2437,7 @@ class GPhoto2Backend(CameraBackend):
 
     def _finish_identification(self, cam, port, index):
         token = None
+        reader = None
         try:
             token = _OPEN_LABELS.set(self._open_labels(index, port))
             reader = object.__new__(_EventReader)
@@ -2251,6 +2449,10 @@ class GPhoto2Backend(CameraBackend):
                 with _wait_log(port, "identification close"):
                     cam.exit()
             finally:
+                # The caller drops its own reference, the last one, inside
+                # unattributed() (camera_log_lines).
+                if reader is not None:
+                    reader._cam = None
                 if token is not None:
                     _OPEN_LABELS.reset(token)
 
@@ -2423,6 +2625,10 @@ class GPhoto2Backend(CameraBackend):
                             except Exception:
                                 pass
                         self._release_port(camera_index, port)
+                        # The last reference, dropped before the next
+                        # position's lock: its destruction logs too.
+                        with camera_log_lines.unattributed():
+                            cam = None
                 if serial:
                     learned = self._learn_serial(camera_index, read_port, serial) or learned
                     if identified is not None:
@@ -2483,6 +2689,9 @@ class GPhoto2Backend(CameraBackend):
             )
             session._label = self._open_labels(camera_index, session.port)[session.port]
             self._sessions[camera_index] = session
+            self._note_occupant(
+                camera_index, session.port, getattr(session, "serial", "")
+            )
             return session
         except gp.GPhoto2Error as exc:
             # -105 Unknown model usually means ports changed (USB re-enumeration
@@ -2513,8 +2722,16 @@ class GPhoto2Backend(CameraBackend):
                 )
                 session._label = self._open_labels(camera_index, session.port)[session.port]
                 self._sessions[camera_index] = session
+                self._note_occupant(
+                    camera_index, session.port, getattr(session, "serial", "")
+                )
                 return session
             raise
+
+    def _note_occupant(self, camera_index: int, port, serial) -> None:
+        """Tell the log lines which body is at camera_index now."""
+        if self._log_lines is not None:
+            self._log_lines.occupy(camera_index, port, serial)
 
     def _close_session(self, camera_index: int):
         session = self._sessions.pop(camera_index, None)
@@ -2676,6 +2893,9 @@ class GPhoto2Backend(CameraBackend):
     # capture_image() takes focus_check (NEH-339); capture.service passes it
     # only to a backend class that sets this.
     supports_focus_check = True
+    # capture_image() takes body_identified (NEH-404); capture.service passes
+    # it only to a backend class that sets this.
+    identifies_bodies_at_capture = True
 
     def capture_image(
         self,
@@ -2683,6 +2903,7 @@ class GPhoto2Backend(CameraBackend):
         camera_config,
         capture_output: bool = False,
         focus_check: bool = False,
+        body_identified=None,
     ) -> str:
         """Capture one image to output_path. Returns (path as str, None).
 
@@ -2709,6 +2930,12 @@ class GPhoto2Backend(CameraBackend):
             focus_check: One trigger attempt and a _FOCUS_CHECK_DEADLINE_S
                 deadline after an accepted trigger
                 (see _PTPSession.capture). False uses the exposure-sized deadline.
+            body_identified: Called once under the camera lock, before the
+                shutter, with the hardware id of the body the open session
+                holds (_body_hardware_id); when that identity is unknown or
+                ambiguous, with None and the positional id the device rows
+                give such a body at this index. capture.service reads the
+                rotation there (project_manager.body_rotation).
 
         Returns:
             (path, None): the saved image file's path as a string (`.cr2`
@@ -2721,7 +2948,22 @@ class GPhoto2Backend(CameraBackend):
         lock = self._get_camera_lock(camera_index)
 
         with lock:
-            session = self._get_or_open_session(camera_index)
+            try:
+                session = self._get_or_open_session(camera_index)
+            except CameraNotConnectedError:
+                raise
+            except Exception as exc:
+                self._write_camera_log_lines(camera_index, None, exc)
+                raise
+            if body_identified is not None:
+                identity = self._body_hardware_id(camera_index, session)
+                if identity is not None:
+                    body_identified(identity)
+                else:
+                    # The id the device rows give a body with no usable identity.
+                    body_identified(
+                        None, _hardware_id(session.model, f"idx{camera_index}")
+                    )
             # The format this capture is meant to take: the one its
             # configuration names, else the one stored for the body the open
             # session holds, resolved here under the camera lock.
@@ -2756,14 +2998,19 @@ class GPhoto2Backend(CameraBackend):
                     f"[gphoto2] Camera {camera_index}: captured {actual_path.name} "
                     f"in {elapsed:.2f}s"
                 )
-                # The session works, so any run of failed preview polls on it
-                # is over.
-                self._end_preview_failure_run(camera_index, session)
+                # The session works, so any run of failed preview polls at
+                # this index is over.
+                self._end_preview_failure_run_at(
+                    camera_index, self._preview_attempt()[0]
+                )
                 mismatch = self._check_produced_format(
                     camera_index, session, intended, actual_path
                 )
                 result = (str(actual_path), None)
             except BaseException as exc:
+                # Written before the close, while the session's identity is at hand.
+                if isinstance(exc, Exception):
+                    self._write_camera_log_lines(camera_index, session, exc)
                 try:
                     self._close_session(camera_index)
                 except BaseException:
@@ -2957,6 +3204,10 @@ class GPhoto2Backend(CameraBackend):
                             except Exception:
                                 pass
                         self._release_port(idx, port)
+                        # The last reference, dropped before the next
+                        # position's lock: its destruction logs too.
+                        with camera_log_lines.unattributed():
+                            cam = None
                     # The claim is gone, so what it read may now be
                     # published.
                     if serial:
@@ -3072,8 +3323,10 @@ class GPhoto2Backend(CameraBackend):
                     dropped = {
                         i: s for i, s in self._pins.items() if s not in present
                     }
-                    for index in dropped:
+                    for index, serial in dropped.items():
                         del self._pins[index]
+                        self._released_indexes.add(index)
+                        self._released_serials.add(serial)
                     if dropped:
                         self.logger.info(
                             f"[gphoto2] rescan: dropped pins {dropped} for "
@@ -3134,14 +3387,16 @@ class GPhoto2Backend(CameraBackend):
         from the evidence the backend holds at that moment. A run of failed
         polls that lasts _ROUTINE_SCAN_MIN_S closes the session (see
         _note_preview_failure), at once when the camera lock is free and
-        otherwise at the next acquisition here (_close_session_if_run_due).
+        otherwise at the next acquisition here (_close_session_if_run_due),
+        the retry's included.
         """
         lock = self._get_camera_lock(camera_index)
         with lock:
             self._close_session_if_run_due(camera_index)
             session = self._get_or_open_session(camera_index, False)
+            attempt = self._preview_attempt()
             try:
-                return self._preview_frame(camera_index, session)
+                return self._preview_frame(camera_index, session, attempt)
             except gp.GPhoto2Error as exc:
                 first_exc = exc
                 self.logger.warning(
@@ -3160,18 +3415,21 @@ class GPhoto2Backend(CameraBackend):
                     f"preview retry failed: {exc}"
                 )
                 self._raise_no_frame_or_not_connected(
-                    camera_index, session, first_exc,
+                    camera_index, session, attempt, first_exc,
                     f"re-detect failed: {exc}; not retried",
                 )
 
         if not lock.acquire(blocking=False):
             self._raise_no_frame_or_not_connected(
-                camera_index, session, first_exc, "camera busy; not retried"
+                camera_index, session, attempt, first_exc,
+                "camera busy; not retried",
             )
         try:
+            self._close_session_if_run_due(camera_index)
             session = self._get_or_open_session(camera_index, False)
+            attempt = self._preview_attempt()
             try:
-                return self._preview_frame(camera_index, session)
+                return self._preview_frame(camera_index, session, attempt)
             except gp.GPhoto2Error as exc:
                 self.logger.error(
                     f"[gphoto2] Camera {camera_index}: preview capture failed: {exc}"
@@ -3179,12 +3437,13 @@ class GPhoto2Backend(CameraBackend):
                 failed = exc
         finally:
             lock.release()
-        self._raise_no_frame_or_not_connected(camera_index, session, failed)
+        self._raise_no_frame_or_not_connected(camera_index, session, attempt, failed)
 
     def _raise_no_frame_or_not_connected(
         self,
         camera_index: int,
         session: "_PTPSession",
+        attempt: tuple[int, float],
         cause: Exception,
         note: str = "",
     ):
@@ -3195,8 +3454,9 @@ class GPhoto2Backend(CameraBackend):
         body is not there: the map as published now (read under _map_lock;
         no bus scan is made) has no entry at camera_index, or has an entry
         other than session's own model and port, or session's port has no
-        usbfs node (_port_node_exists). Otherwise records the failure in the
-        run (_record_preview_failure) and raises PreviewFrameFailedError.
+        usbfs node (_port_node_exists). Otherwise records the failure of the
+        poll's last attempt (attempt, from _preview_attempt) in the run
+        (_record_preview_failure) and raises PreviewFrameFailedError.
         This is the only place in the backend that raises
         PreviewFrameFailedError. The caller must not hold the camera lock.
         """
@@ -3209,7 +3469,7 @@ class GPhoto2Backend(CameraBackend):
         elif not _port_node_exists(session.port):
             reason = f"the device node for {session.port} is gone"
         else:
-            self._record_preview_failure(camera_index, session)
+            self._record_preview_failure(camera_index, session, attempt)
             raise PreviewFrameFailedError(
                 f"DSLR preview capture failed: {cause}"
                 + (f" ({note})" if note else "")
@@ -3239,26 +3499,60 @@ class GPhoto2Backend(CameraBackend):
             )
             self._close_session(camera_index)
 
-    def _preview_frame(self, camera_index: int, session: "_PTPSession") -> bytes:
-        """One capture_preview() on session; a good frame clears the failure record.
+    def _preview_attempt(self) -> tuple[int, float]:
+        """Number and start time (_monotonic()) of an attempt about to be made on a session.
 
-        Caller holds the camera lock.
+        Caller holds the camera lock and makes the attempt before releasing
+        it, so at one index the numbers order the attempts as they used the
+        session, whenever each is later recorded.
+        """
+        with self._preview_record_lock:
+            self._preview_attempts += 1
+            return self._preview_attempts, _monotonic()
+
+    def _preview_frame(
+        self,
+        camera_index: int,
+        session: "_PTPSession",
+        attempt: tuple[int, float],
+    ) -> bytes:
+        """One capture_preview() on session; a good frame ends the run of failures.
+
+        Caller holds the camera lock; attempt is from _preview_attempt.
         """
         camera_file = session._cam.capture_preview()
         data = bytes(camera_file.get_data_and_size())
-        self._end_preview_failure_run(camera_index)
+        self._end_preview_failure_run_at(camera_index, attempt[0])
         return data
+
+    def _end_preview_failure_run_at(self, camera_index: int, number: int):
+        """End the run of failed polls at camera_index with a good attempt numbered number.
+
+        Caller holds the camera lock. A failed attempt numbered below the
+        latest good one is not counted in any run (_note_preview_failure).
+        """
+        with self._preview_record_lock:
+            if number > self._preview_good_attempt.get(camera_index, 0):
+                self._preview_good_attempt[camera_index] = number
+            recorded = self._preview_failures.get(camera_index)
+            if recorded is not None and max(n for n, _ in recorded[1]) < number:
+                del self._preview_failures[camera_index]
 
     def _end_preview_failure_run(
         self, camera_index: int, session: "_PTPSession | None" = None
     ):
         """Forget the run of failed polls at camera_index (only session's, if given)."""
         with self._preview_record_lock:
-            recorded = self._preview_failing_since.get(camera_index)
+            recorded = self._preview_failures.get(camera_index)
             if recorded is not None and (session is None or recorded[0] is session):
-                del self._preview_failing_since[camera_index]
+                del self._preview_failures[camera_index]
 
-    def _note_preview_failure(self, camera_index: int, session: "_PTPSession") -> bool:
+    def _note_preview_failure(
+        self,
+        camera_index: int,
+        session: "_PTPSession",
+        attempt: tuple[int, float],
+    ) -> bool:
         """Record a failed poll; True once the run of failures spans the scan interval.
 
         Takes _preview_record_lock and nothing else, so it may be called with
@@ -3266,31 +3560,56 @@ class GPhoto2Backend(CameraBackend):
         one session, each within _PREVIEW_FAILURE_GAP_S of the one before,
         with no good frame and no successful capture on that session in
         between; a failure after a longer gap, or on another session, starts
-        a new run. The window is _ROUTINE_SCAN_MIN_S because the capture
-        service asks is_camera_connected() before every poll and that
-        re-detects the bus at least that often: once a run has lasted that
-        long, the body has been seen on the bus again during it and the
-        session is what is failing, so it is to be closed and the next poll
-        re-opens it. A run of one poll never spans the window, so a single
-        failed poll never closes the session. The record stays in place
-        until the session is closed (_close_session_if_run_due) or the run
-        ends.
+        a new run. A failure is placed by its attempt (number and start time
+        from _preview_attempt), not by when it is recorded, and the record
+        keeps the failed attempts themselves, so a failure recorded late can
+        still join failures on either side of it into one run
+        (_due_preview_run). A failure numbered below the latest good attempt
+        at the index, or below the newest failure recorded on another
+        session, is not counted. The runs are looked for with the new
+        failure added and before failures that started more than
+        _PREVIEW_FAILURES_KEPT_S before the newest are dropped; once a run
+        spans the window the record keeps it found, whatever is recorded or
+        dropped after it, until a good attempt at the index ends the run
+        (_end_preview_failure_run_at), the session is closed, or failures on
+        a newer session replace the record. The window
+        is _ROUTINE_SCAN_MIN_S because the capture service asks
+        is_camera_connected() before every poll and that re-detects the bus
+        at least that often: once a run has lasted that long, the body has
+        been seen on the bus again during it and the session is what is
+        failing, so it is to be closed and the next poll re-opens it. A run
+        of one poll never spans the window, so a single failed poll never
+        closes the session. The record stays in place until the session is
+        closed (_close_session_if_run_due) or the run ends.
         """
-        now = _monotonic()
+        number, started = attempt
         with self._preview_record_lock:
-            recorded = self._preview_failing_since.get(camera_index)
-            if (
-                recorded is None
-                or recorded[0] is not session
-                or now - recorded[2] > _PREVIEW_FAILURE_GAP_S
-            ):
-                self._preview_failing_since[camera_index] = (session, now, now)
+            if number < self._preview_good_attempt.get(camera_index, 0):
                 return False
-            first = recorded[1]
-            self._preview_failing_since[camera_index] = (session, first, now)
-            return now - first >= _ROUTINE_SCAN_MIN_S
+            recorded = self._preview_failures.get(camera_index)
+            if recorded is not None and recorded[0] is session:
+                failures, due = recorded[1], recorded[2]
+            elif recorded is not None and number < max(n for n, _ in recorded[1]):
+                return False
+            else:
+                failures, due = [], None
+            failures.append((number, started))
+            if due is None:
+                due = _due_preview_run(failures)
+            newest = max(start for _, start in failures)
+            failures = [
+                failure for failure in failures
+                if newest - failure[1] <= _PREVIEW_FAILURES_KEPT_S
+            ]
+            self._preview_failures[camera_index] = (session, failures, due)
+            return due is not None
 
-    def _record_preview_failure(self, camera_index: int, session: "_PTPSession"):
+    def _record_preview_failure(
+        self,
+        camera_index: int,
+        session: "_PTPSession",
+        attempt: tuple[int, float],
+    ):
         """Record a failed poll in the run, closing session if the run now spans the window.
 
         Called with the camera lock not held, and never waits for it: the
@@ -3300,7 +3619,7 @@ class GPhoto2Backend(CameraBackend):
         lock in capture_preview() closes the session
         (_close_session_if_run_due).
         """
-        if not self._note_preview_failure(camera_index, session):
+        if not self._note_preview_failure(camera_index, session, attempt):
             return
         lock = self._get_camera_lock(camera_index)
         if not lock.acquire(blocking=False):
@@ -3311,27 +3630,23 @@ class GPhoto2Backend(CameraBackend):
             lock.release()
 
     def _close_session_if_run_due(self, camera_index: int):
-        """Close the cached session if its recorded run of failed polls spans the window.
+        """Close the cached session if a recorded run of its failed polls spans the window.
 
-        Caller holds the camera lock. A run spans the window when its first
-        and last failures are _ROUTINE_SCAN_MIN_S or more apart; a record
-        whose last failure is more than _PREVIEW_FAILURE_GAP_S old is not
-        acted on, as a new failure would start a new run. A record for a
-        session that is no longer the cached one closes nothing.
+        Caller holds the camera lock. A record in which a run has been found
+        to span the window (_note_preview_failure) closes the session at the
+        next acquisition, unless a good attempt at the index has ended the
+        run since (_end_preview_failure_run_at); nothing else expires it. A
+        record for a session that is no longer the cached one closes nothing.
         """
-        now = _monotonic()
         with self._preview_record_lock:
-            recorded = self._preview_failing_since.get(camera_index)
+            recorded = self._preview_failures.get(camera_index)
             if recorded is None:
                 return
-            session, first, last = recorded
-            if (
-                self._sessions.get(camera_index) is not session
-                or last - first < _ROUTINE_SCAN_MIN_S
-                or now - last > _PREVIEW_FAILURE_GAP_S
-            ):
+            session, _failures, due = recorded
+            if self._sessions.get(camera_index) is not session or due is None:
                 return
-            del self._preview_failing_since[camera_index]
+            del self._preview_failures[camera_index]
+        first, last = due
         self.logger.error(
             f"[gphoto2] Camera {camera_index}: every preview frame has failed "
             f"for {last - first:.0f}s; closing the session"
@@ -3364,6 +3679,30 @@ class GPhoto2Backend(CameraBackend):
                     f"[gphoto2] Camera {camera_index}: get_dslr_settings failed: {exc}"
                 )
                 raise RuntimeError(f"Failed to read DSLR settings: {exc}") from exc
+
+    def lens_reads_af(self, camera_index: int) -> "bool | None":
+        """Whether the body's focusmode reads AF now; None when it cannot be read.
+
+        Read live under the camera lock, one configuration fetch, because
+        the lens switch can be moved during a session. "Manual" and "MF" are
+        manual focus; any other value ("One Shot" on a T7) is AF. A widget
+        or a session that cannot be read answers None, and the capture
+        routes then refuse nothing.
+        """
+        lock = self._get_camera_lock(camera_index)
+        with lock:
+            try:
+                session = self._get_or_open_session(camera_index)
+                mode = session._get_config("focusmode")
+            except Exception as exc:
+                self.logger.warning(
+                    f"[gphoto2] Camera {camera_index}: focusmode could not be read: {exc!r}"
+                )
+                return None
+            if mode is None:
+                return None
+            session._focus_mode = mode
+            return mode not in _MANUAL_FOCUS_MODES
 
     def apply_dslr_settings(self, camera_index: int, settings: dict) -> dict:
         """Apply a partial dict of DSLR settings via PTP and return updated values.

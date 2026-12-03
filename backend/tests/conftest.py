@@ -1,7 +1,7 @@
 """
 Pytest configuration and fixtures for the Captua backend tests.
 
-Version: 0.3.0
+Version: 0.4.0
 """
 
 import os
@@ -432,13 +432,20 @@ def _no_real_chdk_keepalive_thread(request, monkeypatch):
     monkeypatch.setattr(chdk_backend, "_start_thread", _UnstartedThread)
 
 
+def _rpicam_listing_not_run():
+    from app.core import camera_kind
+
+    raise camera_kind.ProbeUnavailable("rpicam-still --list-cameras is not run in tests")
+
+
 @pytest.fixture(autouse=True)
 def _camera_kind_isolated(monkeypatch, tmp_path_factory):
     """No test reads or writes the unit's camera-kind store, or probes real hardware for cameras.
 
     The store (app.core.camera_kind) is a file of this test's own, made
     only when written; both detection probes find nothing unless a test
-    stubs them; and CAMERA_BACKEND is put back after the test on both live
+    stubs them; rpicam-still's camera list cannot be read (an unknown
+    count) unless a test stubs it; and CAMERA_BACKEND is put back after the test on both live
     settings objects, since the lifespan writes the kind it resolves there.
     """
     from app.core import camera_kind, config
@@ -452,9 +459,11 @@ def _camera_kind_isolated(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(camera_kind, "_probe_failures", {}, raising=False)
     monkeypatch.setattr(camera_kind, "_built_recorded", False, raising=False)
     monkeypatch.setattr(camera_kind, "_applied_choice", None, raising=False)
+    monkeypatch.setattr(camera_kind, "_ignored_environment", None, raising=False)
     monkeypatch.setattr(camera_kind, "_availability",
                         lambda: {"picamera2": True, "gphoto2": True, "chdk": True}, raising=False)
     monkeypatch.setattr(camera_kind, "_rpicam_available", lambda: True, raising=False)
+    monkeypatch.setattr(camera_kind, "_rpicam_count", _rpicam_listing_not_run, raising=False)
     for settings in {id(config.settings): config.settings, id(capture_service.settings): capture_service.settings}.values():
         monkeypatch.setattr(settings, "CAMERA_BACKEND", settings.CAMERA_BACKEND)
 

@@ -25,16 +25,22 @@
 #   curl       answers /health when the unit is active and the version
 #              started is one the case calls healthy.
 #   chown, sleep, ss   do nothing (ss reports the db port listening).
+#   sync       records the call as "fake sync".
 #   captua-system-helper  (the update page's verbs) records each call; systemctl
 #              also logs "page-marker present" after any call made while
-#              update.sh's or rollback-update.sh's update-page marker exists.
+#              update.sh's or rollback-update.sh's update-page marker exists,
+#              and "nginx-page present" while nginx's copy of the page does.
 #   install    GNU-style install -D, which macOS lacks.
 #   pgrep      finds no backend process, unless a case says one is stuck.
 #
 # Each case states the failure it injects, through the fakes or through
-# update.sh's test-only CAPTUA_UPDATE_FAIL_AT.
+# update.sh's test-only CAPTUA_UPDATE_FAIL_AT. FAKE_PRE, evaluated once the
+# case's state directory is laid out, can put something in the way of a write
+# (a directory at <file>.tmp, where the durable write creates its temporary
+# file). With CAPTUA_TEST_DURABLE_LOG set to the case's log, each durable write
+# is logged among the fakes' calls.
 #
-# Version: 0.3.3
+# Version: 0.4.0
 
 set -u
 
@@ -92,6 +98,7 @@ for f in chown sleep; do
     printf '#!/bin/sh\nexit 0\n' > "$FAKEBIN/$f"
 done
 printf '#!/bin/sh\necho "LISTEN 0 4096 127.0.0.1:5432 0.0.0.0:*"\n' > "$FAKEBIN/ss"
+printf '#!/bin/sh\necho "fake sync" >> "$CASE_DIR/log"\n' > "$FAKEBIN/sync"
 # flock -n <fd>, as util-linux has it (macOS has none): a BSD flock on the
 # caller's inherited descriptor, which outlives this process because the
 # caller keeps the descriptor open.
@@ -110,6 +117,7 @@ cat > "$FAKEBIN/systemctl" <<'EOF'
 #!/bin/bash
 echo "systemctl $*" >> "$CASE_DIR/log"
 [ ! -e "$CAPTUA_TEST_STATE/captua-update-page.wanted" ] || echo "page-marker present" >> "$CASE_DIR/log"
+[ ! -e "$CAPTUA_TEST_STATE/captua-nginx-page/index.html" ] || echo "nginx-page present" >> "$CASE_DIR/log"
 S="$CASE_DIR/sys"
 case "$1" in
     is-active) [ -f "$S/active" ] ;;
@@ -397,7 +405,10 @@ git init -q "$UP/super"
 mkdir -p "$UP/super/scripts"
 # /var/lib/captua, /etc/captua and /etc/systemd/system all point into the case's
 # state directory.
-TESTPATHS='s#/var/lib/captua#$CAPTUA_TEST_STATE#g; s#/etc/captua#$CAPTUA_TEST_STATE/etc-captua#g; s#/etc/systemd/system#$CAPTUA_TEST_STATE/systemd#g; s#/run/captua-update.lock#$CAPTUA_TEST_STATE/captua-update.lock#g; s#/run/dtk-update.lock#$CAPTUA_TEST_STATE/dtk-update.lock#g; s#/run/captua-update-page.wanted#$CAPTUA_TEST_STATE/captua-update-page.wanted#g'
+TESTPATHS='s#/var/lib/captua#$CAPTUA_TEST_STATE#g; s#/etc/captua#$CAPTUA_TEST_STATE/etc-captua#g; s#/etc/systemd/system#$CAPTUA_TEST_STATE/systemd#g; s#/run/captua-update.lock#$CAPTUA_TEST_STATE/captua-update.lock#g; s#/run/dtk-update.lock#$CAPTUA_TEST_STATE/dtk-update.lock#g; s#/run/captua-update-page.wanted#$CAPTUA_TEST_STATE/captua-update-page.wanted#g; s#/run/captua-nginx-page#$CAPTUA_TEST_STATE/captua-nginx-page#g'
+# The installed update page, which update.sh and rollback-update.sh copy for nginx.
+mkdir -p "$WORK/page-src"; cp "$SCRIPTS/update-page/index.html" "$WORK/page-src/"
+TESTPATHS="$TESTPATHS; s#/usr/local/share/captua-update-page#$WORK/page-src#g"
 # The update page's helper: a fake that records each call.
 TESTPATHS="$TESTPATHS; s#/usr/local/bin/captua-system-helper#$FAKEBIN/captua-system-helper#g"
 printf '#!/bin/sh\necho "helper $*" >> "$CASE_DIR/log"\nexit 0\n' > "$FAKEBIN/captua-system-helper"
@@ -414,6 +425,7 @@ printf '#!/bin/sh\nexit 0\n' > "$UP/super/scripts/provision-chdk-usb.sh"
 printf '#!/bin/sh\nexit 0\n' > "$UP/super/scripts/provision-rclone.sh"
 printf '#!/bin/sh\nexit 0\n' > "$UP/super/scripts/install-network-permissions.sh"
 printf '#!/bin/sh\nexit 0\n' > "$UP/super/scripts/install-system-helper.sh"
+printf '#!/bin/sh\nexit 0\n' > "$UP/super/scripts/provision-clock.sh"
 # Records its calls. The switch writes what the real one writes inside the
 # unit's reach: HOST_IP in the checkout's .env (when there is one) and the
 # record in /etc/captua, both places a restore or rollback works in, so a
@@ -500,6 +512,11 @@ if [ "$(git -C "$TEMPLATE" rev-parse HEAD)" != "$SHA_A" ] || [ ! -f "$TEMPLATE/b
 fi
 
 # ── Running one case ────────────────────────────────────────────────────────
+# setup_function <name>: the definition of <name> from scripts/setup.sh, which
+# cannot be run whole here.
+setup_function() {
+    sed -n "/^$1() {\$/,/^}\$/p" "$SCRIPTS/setup.sh"
+}
 # run_case <name> [update.sh args...]; the case's fake settings are in the
 # environment of the call. Leaves OUT (the script's output), RC, and the
 # case directory in CASE_DIR.
@@ -525,9 +542,19 @@ run_case() {
     touch "$CASE_DIR/sys/active" "$CASE_DIR/docker/db_running" "$CASE_DIR/docker/known_$OLD_IMG"
     echo "$OLD_IMG" > "$CASE_DIR/docker/tag_captua-frontend_latest"
     echo "$OLD_IMG" > "$CASE_DIR/docker/frontend_container"
+    # FAKE_SETUP_RECORD: the frontend record as setup.sh writes it, through
+    # setup.sh's own record_provisioned_frontend, from the image the tag names.
+    if [ -n "${FAKE_SETUP_RECORD:-}" ]; then
+        rm -f "$CAPTUA_TEST_STATE/backups/last-deployed-frontend"
+        PATH="$FAKEBIN:$PATH" COMPOSE="docker compose -f $PROJECT_ROOT/docker-compose.yml -f $PROJECT_ROOT/docker-compose.pi.yml" \
+            bash -c "$(setup_function record_provisioned_frontend)"'
+                record_provisioned_frontend "$1" "$2"' _ "${FAKE_UNIT_AT:-$SHA_A}" "$CAPTUA_TEST_STATE/backups/last-deployed-frontend"
+        cp "$CAPTUA_TEST_STATE/backups/last-deployed-frontend" "$CASE_DIR/setup-record" 2>/dev/null || : > "$CASE_DIR/setup-record"
+    fi
     echo "A" > "$CASE_DIR/sys/started"
     echo "lock-A" > "$CASE_DIR/pixi_env"
     echo "schema-A" > "$CASE_DIR/db_state"
+    [ -z "${FAKE_PRE:-}" ] || eval "$FAKE_PRE"
     OUT="$(PATH="$FAKEBIN:$PATH" SUDO_USER="$(whoami)" CAPTUA_UPDATE_HEALTH_TIMEOUT=0 \
         bash "$PROJECT_ROOT/scripts/update.sh" "$@" 2>&1 </dev/null)"
     RC=$?
@@ -580,7 +607,14 @@ page_checks() {
     stop="$(line_of "systemctl stop captua")"
     if [ "${2:-}" != after-stop ]; then
         eq "$(line_of "page-marker present")" "$(( ${stop:-0} + 1 ))" "the page marker first exists at the stop of captua"
+        eq "$(line_of "nginx-page present")" "$(( ${stop:-0} + 2 ))" "nginx's page first exists at the stop of captua"
     fi
+    # nginx's page is still there at the last start, and gone at the end.
+    if [ "$1" = stopped ]; then
+        l="$(grep -n '^systemctl start captua' "$CASE_DIR/log" | tail -n 1 | cut -d: -f1)"
+        eq "$(sed -n "$(( ${l:-0} + 1 ))p" "$CASE_DIR/log")" "nginx-page present" "nginx's page is there at the last start of captua"
+    fi
+    if [ -z "$(ls -A "$CAPTUA_TEST_STATE/captua-nginx-page" 2>/dev/null)" ]; then ok "nginx's page is gone at the end"; else fail "nginx's page remains"; fi
     down="$(awk -v s="${stop:-0}" 'NR > s && /compose .*down/ { print NR; exit }' "$CASE_DIR/log")"
     first="$(grep -n -x 'helper update-page-start' "$CASE_DIR/log" | head -n 1 | cut -d: -f1)"
     if [ -n "$stop" ] && [ -n "$down" ] && [ -n "$first" ] && [ "$first" -gt "$down" ]; then
@@ -795,6 +829,92 @@ has "THE FRONTEND IMAGE WAS NOT PUT BACK: Compose did not give the frontend imag
 tag_is "$NEW_IMG" "the new build (not put back)"
 no_marker
 
+# ── An ordinary rollback: the environment the restored lock describes ───────
+# A's backend/pixi.lock differs from B's, which the update installed: the
+# rollback, run from the checkout as after any completed update, installs
+# A's before it starts the unit, and says so (NEH-428).
+run_case "rollback after an update" --yes
+CASE="rollback after an update: the rollback"
+run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+eq "$RC" 0 "exit status"
+head_is "$SHA_A" A
+logged "pixi install --locked lock=lock-A"
+eq "$(cat "$CASE_DIR/pixi_env")" "lock-A" "pixi environment is A's again"
+before "pixi install --locked lock=lock-A" "systemctl start captua"
+has "Pixi env:  corresponds to the restored version (installed again for the restored backend/pixi.lock)"
+hasnt "NOT CONFIRMED"
+
+run_case "rollback after an update, offline" --yes
+CASE="rollback after an update, offline: the rollback"
+FAKE_PIXI_FAIL_LOCK=lock-A \
+    run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+head_is "$SHA_A" A
+logged "pixi install --locked lock=lock-A"
+has "Pixi env:  does NOT correspond: the install for the restored backend/pixi.lock failed; it needs the network when packages are missing from pixi's cache."
+# The checkout path as the script resolves it, which on macOS is under /private.
+has "/backend && pixi install --locked"
+has "      To fix: cd "
+hasnt "NOT CONFIRMED"
+
+# No record of the image that served A: one plain line, and no rebuild.
+run_case "rollback with no image recorded" --yes
+NO_IMG_STATE="$CAPTUA_TEST_STATE/backups/$(sed -n 's/^state: //p' "$CAPTUA_TEST_STATE/backups/pre-update-ref")"
+sed -i.bak 's/^previously-deployed-frontend-image:.*/previously-deployed-frontend-image: /' "$NO_IMG_STATE"
+rm -f "$NO_IMG_STATE.bak"
+CASE="rollback with no image recorded: the rollback"
+run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+eq "$RC" 0 "exit status"
+has "Frontend:  no record of which image was serving when $SHA_A was deployed; the image was left as it is; $CAPTUA_TEST_STATE/backups/last-deployed-frontend removed, since the image that serves $SHA_A could not be confirmed."
+hasnt "Frontend:  UNKNOWN"
+hasnt "If in doubt"
+unlogged "build frontend"
+
+# A unit as setup.sh leaves it: last-deployed-SHA and the frontend record that
+# setup.sh writes for the version it installed. The first rollback finds the
+# image that served that version (NEH-448, NEH-453).
+FAKE_SETUP_RECORD=1 run_case "rollback on a freshly installed unit" --yes
+CASE="rollback on a freshly installed unit: setup.sh's record"
+eq "$(cat "$CASE_DIR/setup-record")" "sha: $SHA_A"$'\n'"image: $OLD_IMG" "setup.sh records A and the image its tag names, in update.sh's format"
+CASE="rollback on a freshly installed unit: the update's state record"
+eq "$(sed -n 's/^previously-deployed-frontend-image: //p' "$CAPTUA_TEST_STATE/backups/$(sed -n 's/^state: //p' "$CAPTUA_TEST_STATE/backups/pre-update-ref")")" "$OLD_IMG" \
+    "update.sh reads setup.sh's record as the image that served A"
+CASE="rollback on a freshly installed unit: the rollback"
+run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+eq "$RC" 0 "exit status"
+head_is "$SHA_A" A
+tag_is "$OLD_IMG" "the image that served A"
+has "Frontend:  corresponds to the restored version (the running frontend image is the one recorded when $SHA_A was deployed)"
+hasnt "Frontend:  no record"
+
+# After update A→B and a rollback, last-deployed-frontend names A and the
+# image that served A, in update.sh's format; the next update reads it as
+# the image that served A (NEH-448).
+run_case "rollback records the frontend of the version restored" --yes
+CASE="rollback records the frontend of the version restored: the rollback"
+run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+eq "$RC" 0 "exit status"
+tag_is "$OLD_IMG" "the image that served A"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-frontend")" "sha: $SHA_A"$'\n'"image: $OLD_IMG" "last-deployed-frontend names A and its image"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA names A"
+CASE="rollback records the frontend of the version restored: the next update"
+run_again "$PROJECT_ROOT/scripts/update.sh" --yes
+eq "$RC" 0 "exit status"
+eq "$(sed -n 's/^previously-deployed-frontend-image: //p' "$CAPTUA_TEST_STATE/backups/$(sed -n 's/^state: //p' "$CAPTUA_TEST_STATE/backups/pre-update-ref")")" "$OLD_IMG" \
+    "update.sh reads the rollback's record as the image that served A"
+
+# The image cannot be put back: no record is kept, and the frontend line
+# says so.
+run_case "rollback whose image cannot be put back" --yes
+CASE="rollback whose image cannot be put back: the rollback"
+FAKE_RETAG_FAIL=1 run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+eq "$RC" 0 "exit status"
+has "THE FRONTEND IMAGE WAS NOT PUT BACK"
+if [ -e "$CAPTUA_TEST_STATE/backups/last-deployed-frontend" ]; then fail "a frontend record remains"; else ok "no frontend record"; fi
+case "$OUT" in
+    *"Frontend:  "*"last-deployed-frontend removed, since the image that serves $SHA_A could not be confirmed"*) ok "the frontend line says the record was removed" ;;
+    *) fail "the frontend line does not say the record was removed (output in $CASE_DIR/out)" ;;
+esac
+
 # ── Failure after pixi reinstalled (before the stop) ────────────────────────
 CAPTUA_UPDATE_FAIL_AT=pixi run_case "fail after pixi" --yes
 eq "$RC" 1 "exit status"
@@ -941,6 +1061,8 @@ has "--yes $(dump_name)"
 # ── The dump with the backend stopped fails: no migration, database untouched ─
 FAKE_DUMP_FAIL_AT=2 run_case "stopped-backend dump fails" --yes
 eq "$RC" 1 "exit status"
+eq "$(ls "$CAPTUA_TEST_STATE/backups" | grep -c '\.sql\.gz$')" 1 "only the trial dump has a final name"
+eq "$(ls "$CAPTUA_TEST_STATE/backups" | grep -c '\.partial$')" 0 "no partial dump is left"
 head_is "$SHA_A" A
 db_is schema-A
 unlogged "DROP DATABASE"
@@ -2219,6 +2341,133 @@ started "A B "
 eq "$(cat "$CAPTUA_TEST_STATE/backups/pre-update-SHA")" "$SHA_A" "pre-update-SHA names A"
 eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_STEP" "last-deployed-SHA names the step commit"
 eq "$(ls "$CAPTUA_TEST_STATE/backups" | grep -c "\.for-$SHA_A\.sql\.gz\$")" 1 "the dump is bound to A"
+
+# ── Recovery state written to disk before the step it guards (NEH-437) ────
+# The unresolved record and its flag are durable, then one sync, before the
+# migration begins.
+CAPTUA_TEST_DURABLE_LOG="$WORK/cases/durable_state_before_the_migration/log" \
+    run_case "durable state before the migration" --yes
+eq "$RC" 0 "exit status"
+before "durable write $CAPTUA_TEST_STATE/etc-captua/unresolved-deployment" "fake sync"
+before "durable write $CAPTUA_TEST_STATE/backups/unresolved-deployment" "fake sync"
+before "fake sync" "pixi run db-upgrade"
+before "durable write $CAPTUA_TEST_STATE/backups/pre-update-SHA" "systemctl stop captua"
+before "durable write $CAPTUA_TEST_STATE/backups/pre-update-ref" "systemctl stop captua"
+logged "durable write $CAPTUA_TEST_STATE/backups/last-deployed-SHA"
+logged "durable write $CAPTUA_TEST_STATE/backups/last-deployed-frontend"
+
+# A write that cannot be made stops the run before the step it guards, and
+# says which file. Each case puts a directory where the write's temporary
+# file goes.
+blocked() {  # blocked <file under the state directory>
+    printf 'mkdir -p "$CAPTUA_TEST_STATE/%s.tmp"' "$1"
+}
+FAKE_PRE="$(blocked backups/pre-update-SHA)" run_case "pre-update-SHA cannot be written" --yes
+eq "$RC" 1 "exit status"
+has "Could not write $CAPTUA_TEST_STATE/backups/pre-update-SHA"
+unlogged "systemctl stop captua"
+unlogged "pixi run db-upgrade"
+head_is "$SHA_A" A
+db_is schema-A
+active
+
+FAKE_PRE="$(blocked backups/pre-update-ref)" run_case "pre-update-ref cannot be written" --yes
+eq "$RC" 1 "exit status"
+has "Could not write $CAPTUA_TEST_STATE/backups/pre-update-ref"
+unlogged "systemctl stop captua"
+unlogged "pixi run db-upgrade"
+head_is "$SHA_A" A
+db_is schema-A
+active
+
+FAKE_PRE="$(blocked backups/unresolved-deployment)" run_case "the unresolved record cannot be written" --yes
+eq "$RC" 1 "exit status"
+has "Could not write $CAPTUA_TEST_STATE/backups/unresolved-deployment"
+unlogged "pixi run db-upgrade"
+head_is "$SHA_A" A
+db_is schema-A
+started "A A "
+
+FAKE_PRE="$(blocked etc-captua/unresolved-deployment)" run_case "the start flag cannot be written" --yes
+eq "$RC" 1 "exit status"
+has "Could not create $CAPTUA_TEST_STATE/etc-captua/unresolved-deployment"
+unlogged "pixi run db-upgrade"
+head_is "$SHA_A" A
+db_is schema-A
+started "A A "
+
+# After the new version answers /health: without last-deployed-SHA the run
+# stops as any failure after the start does, and the record stays.
+FAKE_PRE="$(blocked backups/last-deployed-SHA)" run_case "last-deployed-SHA cannot be written" --yes
+eq "$RC" 1 "exit status"
+has "Could not write $CAPTUA_TEST_STATE/backups/last-deployed-SHA"
+hasnt "Update complete!"
+marker_has "kind: started-failed"
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA still names A"
+
+# The frontend record is the one write after the start that does not stop
+# the run: the version serves, and no record is kept rather than a wrong one.
+FAKE_PRE="$(blocked backups/last-deployed-frontend)" run_case "last-deployed-frontend cannot be written" --yes
+eq "$RC" 0 "exit status"
+has "Update complete!"
+has "could not be recorded in"
+if [ -e "$CAPTUA_TEST_STATE/backups/last-deployed-frontend" ]; then fail "a frontend record remains"; else ok "no frontend record"; fi
+
+# The rollback: last-deployed-SHA is written before the DROP, and a write
+# that fails stops it there.
+run_case "rollback: last-deployed-SHA cannot be written" --yes
+CASE="rollback: last-deployed-SHA cannot be written: the rollback"
+mkdir -p "$CAPTUA_TEST_STATE/backups/last-deployed-SHA.tmp"
+run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+eq "$RC" 1 "exit status"
+has "Could not write $CAPTUA_TEST_STATE/backups/last-deployed-SHA"
+unlogged "psql DROP"
+db_is migrated
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_B" "last-deployed-SHA is not half-written"
+CASE="rollback: last-deployed-SHA cannot be written: run again"
+rmdir "$CAPTUA_TEST_STATE/backups/last-deployed-SHA.tmp"
+run_again "$CAPTUA_TEST_STATE/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+eq "$RC" 0 "exit status"
+db_is restored
+eq "$(cat "$CAPTUA_TEST_STATE/backups/last-deployed-SHA")" "$SHA_A" "last-deployed-SHA names A"
+
+run_case "rollback: its record cannot be written" --yes
+CASE="rollback: its record cannot be written: the rollback"
+mkdir -p "$CAPTUA_TEST_STATE/backups/unresolved-deployment.tmp"
+run_again "$PROJECT_ROOT/scripts/rollback-update.sh" --project-root="$PROJECT_ROOT" --yes "$(dump_name)"
+eq "$RC" 1 "exit status"
+has "Could not write $CAPTUA_TEST_STATE/backups/unresolved-deployment"
+unlogged "psql DROP"
+db_is migrated
+
+# A write killed between its temporary file and the rename leaves the old
+# file as it was. python3 here is the real one with os.rename replaced by a
+# SIGKILL of the process.
+CASE="durable write killed before the rename"
+KDIR="$WORK/cases/killed_write"
+mkdir -p "$KDIR/bin" "$KDIR/state"
+REAL_PY="$(command -v python3)"
+cat > "$KDIR/bin/python3" <<KILLPY
+#!/bin/bash
+[ "\$1" = -c ] || exec "$REAL_PY" "\$@"
+code="\$2"; shift 2
+exec "$REAL_PY" -c 'import os, signal, sys
+os.rename = lambda *a: os.kill(os.getpid(), signal.SIGKILL)
+code = sys.argv[1]; sys.argv = ["-c"] + sys.argv[2:]
+exec(compile(code, "<state>", "exec"))' "\$code" "\$@"
+KILLPY
+chmod +x "$KDIR/bin/python3"
+printf '%s\n' "$SHA_A" > "$KDIR/state/last-deployed-SHA"
+PATH="$KDIR/bin:$PATH" bash -c '. "$1/captua-names.sh"; . "$1/captua-rename.sh"; state_write 644 "$2" "$3"' \
+    _ "$SCRIPTS" "$KDIR/state/last-deployed-SHA" "$SHA_B"$'\n' >/dev/null 2>&1
+krc=$?
+if [ "$krc" -ne 0 ]; then ok "the write fails (status $krc)"; else fail "the write returned 0"; fi
+eq "$(cat "$KDIR/state/last-deployed-SHA")" "$SHA_A" "the old file is intact"
+CASE="durable write killed before the rename: the next write"
+bash -c '. "$1/captua-names.sh"; . "$1/captua-rename.sh"; state_write 644 "$2" "$3"' \
+    _ "$SCRIPTS" "$KDIR/state/last-deployed-SHA" "$SHA_B"$'\n'
+eq "$(cat "$KDIR/state/last-deployed-SHA")" "$SHA_B" "replaces the file"
+if [ -e "$KDIR/state/last-deployed-SHA.tmp" ]; then fail "the temporary file is left"; else ok "no temporary file is left"; fi
 
 # ── The test-only switch refuses an unknown point ───────────────────────────
 CAPTUA_UPDATE_FAIL_AT=nowhere run_case "unknown failure point" --yes

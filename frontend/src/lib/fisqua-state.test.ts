@@ -557,7 +557,7 @@ describe('volumeFisquaView', () => {
 				en
 			)!;
 			expect(view.configError).toBe(en[key]);
-			expect(view.configError).toContain('Ask whoever manages the scanner');
+			expect(view.configError).toContain('Ask whoever manages the unit');
 			expect(view.tone).toBe('attention');
 		}
 	);

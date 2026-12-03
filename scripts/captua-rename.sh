@@ -2,9 +2,10 @@
 # The rename record and the work both directions of the move between the
 # dtk names and the captua names share: update.sh's rename phase moves a
 # unit to the captua names, and rollback-update.sh moves it back. Sourced,
-# never run, after scripts/captua-names.sh; the sourcing script defines
-# state_write and state_remove (the durable writes), and sets PROJECT_ROOT,
-# COMPOSE, DATABASE_NAME, DATABASE_USER and RENAME_KILL_AT.
+# never run, after scripts/captua-names.sh; the sourcing script sets
+# PROJECT_ROOT, COMPOSE, DATABASE_NAME, DATABASE_USER and RENAME_KILL_AT. The
+# durable writes both scripts use (state_write and the others) are defined
+# here, below the record's description.
 #
 # The record. One file, RENAME_RECORD, beside the directories the phase
 # renames and never inside one of them, so that it is at the same path
@@ -88,7 +89,118 @@
 #             names, the names in them mapped back; the new ones removed.
 #   service   the old units enabled as the record's enabled line says.
 #
-# Version: 0.3.3
+# Version: 0.4.0
+
+# The durable writes, shared by update.sh and rollback-update.sh (which runs
+# from a copy of itself, beside which this file is kept). Each one leaves,
+# after a power cut, either the old file or the new one, on disk, before the
+# step it guards begins:
+#   state_write <mode> <path> <content>
+#               a fresh temporary file, <path>.tmp, created exclusively
+#               with <mode>, written, fsynced, renamed over <path>; then
+#               the directory, and the directory above it, fsynced.
+#   state_remove <path>
+#               <path> unlinked (absent is fine), then the directories
+#               fsynced.
+#   state_sync <path>
+#               a file written some other way fsynced, with its directories.
+#   state_publish <from> <to>
+#               <from> fsynced and renamed to <to> in the same directory,
+#               then the directories fsynced: how a verified dump becomes
+#               selectable (update.sh's take_dump).
+# Non-zero on any failure.
+# (Test only: with CAPTUA_TEST_DURABLE_LOG or DTK_TEST_DURABLE_LOG set, each
+# call appends "durable <write|remove|sync|publish> <path>" to that file once
+# its fsyncs are done, so the suites can check the order against the steps;
+# CAPTUA_TEST_FSYNC_FAIL, in the code, fails one at its directory fsync.)
+STATE_PY='
+import os, sys
+op, mode, path = sys.argv[1], int(sys.argv[2], 8), sys.argv[3]
+d = os.path.dirname(path) or "."
+def fsync_dir(p):
+    fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+if op == "write":
+    data = sys.argv[4].encode()
+    # <path>.tmp: one update or rollback runs at a time (the lock), so a
+    # file left there is a stale one, removed; anything else there (a
+    # directory) fails the write.
+    tmp = path + ".tmp"
+    if os.path.lexists(tmp) and not os.path.isdir(tmp):
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        os.fchmod(fd, mode)
+        while data:
+            data = data[os.write(fd, data):]
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        os.unlink(tmp)
+        raise
+    os.close(fd)
+    os.rename(tmp, path)
+elif op == "remove":
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+elif op == "sync":
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+elif op == "publish":
+    # <path> renamed to argv[4], in the same directory; logged as the name
+    # it now has.
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.rename(path, sys.argv[4])
+    path = sys.argv[4]
+else:
+    sys.exit("unknown operation " + op)
+# Test only: CAPTUA_TEST_FSYNC_FAIL=<text> (DTK_ too) fails a write or a
+# sync, after its rename, at the directory fsync, when the file holds
+# <text>; with CAPTUA_TEST_FSYNC_FAIL_MARK=<file>, only once, while <file>
+# does not exist (it is then created).
+fail_text = os.environ.get("CAPTUA_TEST_FSYNC_FAIL") or os.environ.get("DTK_TEST_FSYNC_FAIL")
+if fail_text and op in ("write", "sync"):
+    try:
+        with open(path, errors="replace") as f:
+            held = f.read()
+    except OSError:
+        held = ""
+    mark = os.environ.get("CAPTUA_TEST_FSYNC_FAIL_MARK") or os.environ.get("DTK_TEST_FSYNC_FAIL_MARK")
+    if fail_text in held and not (mark and os.path.exists(mark)):
+        if mark:
+            open(mark, "w").close()
+        sys.exit("test: the directory fsync failed")
+fsync_dir(d)
+fsync_dir(os.path.dirname(os.path.abspath(d)))
+log = os.environ.get("CAPTUA_TEST_DURABLE_LOG") or os.environ.get("DTK_TEST_DURABLE_LOG")
+if log:
+    with open(log, "a") as f:
+        f.write("durable %s %s\n" % (op, path))
+'
+state_write() {
+    python3 -c "$STATE_PY" write "$1" "$2" "$3"
+}
+state_remove() {
+    python3 -c "$STATE_PY" remove 0 "$1"
+}
+state_sync() {
+    python3 -c "$STATE_PY" sync 0 "$1"
+}
+state_publish() {
+    python3 -c "$STATE_PY" publish 0 "$1" "$2"
+}
 
 RENAME_RECORD="/var/lib/captua-rename"
 RENAME_ROWS="service docker checkout environment state volatile settings database paths systemd files kiosk boot origin finish"
@@ -1164,6 +1276,14 @@ rename_back_checkout() {
     rename_safe_directory "$root" "$n" "$o" || { echo "✗ Could not update git's safe.directory for root."; return 1; }
     rename_safe_directory "$owner" "$n" "$o" run_as_repo_owner || { echo "✗ Could not update git's safe.directory for the checkout's owner."; return 1; }
 }
+# The backend's environment installed from the lockfile of the code checked
+# out, as the checkout's owner, as an update installs it: this reverse row,
+# and an ordinary rollback whose restored lock differs from the one the
+# update installed (rollback-update.sh). It needs the network for any
+# package missing from pixi's cache.
+install_backend_env() {
+    ( cd "$PROJECT_ROOT/backend" && run_as_user "$PIXI_BIN" install --locked )
+}
 # The environment installed again from the lockfile of the code checked out
 # (the version before the phase), with what the record says it held beyond
 # the lockfile: the same commands as scripts/provision-backend-env.sh, which
@@ -1174,8 +1294,7 @@ rename_back_environment() {
         rm -rf "$envs" || { echo "✗ Could not remove $envs."; return 1; }
     fi
     echo "    installing the backend's environment at $PROJECT_ROOT/backend..."
-    ( cd "$PROJECT_ROOT/backend" && run_as_user "$PIXI_BIN" install --locked ) \
-        || { echo "✗ pixi install failed at $PROJECT_ROOT/backend."; return 1; }
+    install_backend_env || { echo "✗ pixi install failed at $PROJECT_ROOT/backend."; return 1; }
     if [ "$RENAME_ENV_PTH" = yes ]; then
         ( cd "$PROJECT_ROOT/backend" && run_as_user "$PIXI_BIN" run setup-camera-link ) \
             || { echo "✗ Could not link the system camera libraries into the environment."; return 1; }

@@ -35,7 +35,7 @@ def test_admin_cannot_delete_self(admin_client):
     client, admin = admin_client
     resp = client.delete(f"/auth/users/{admin.id}")
     assert resp.status_code == 400
-    assert "own account" in resp.json()["detail"]
+    assert "own account" in resp.json()["detail"]["message"]
 
 
 def test_delete_user_writes_audit_entry(admin_client, db_session):
@@ -62,4 +62,4 @@ def test_cannot_delete_last_active_admin(client, db_session):
     app.dependency_overrides[get_current_user] = lambda: caller
     resp = client.delete(f"/auth/users/{sole_admin.id}")
     assert resp.status_code == 400
-    assert "last active admin" in resp.json()["detail"]
+    assert "last active admin" in resp.json()["detail"]["message"]

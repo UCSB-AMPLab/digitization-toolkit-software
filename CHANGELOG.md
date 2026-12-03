@@ -4,6 +4,54 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog, and this project uses pre-1.0 semantic versioning.
 
+## [0.4.0] - 2026-12-02
+
+This release brings onto main the work done since 0.3.0 on the frontend's and the backend's dev lines, with their history. An administrator can enter the offsite settings and set the time zone from Settings, and Captua refuses a capture in three cases where it used to capture.
+
+### Added
+- Settings › Offsite copy has an "Offsite settings" card: an administrator enters the bucket, the keys, the tenant and the catalog public key by hand or from `captua-offsite.txt` on a USB stick. Captua lists the bucket with the keys given before it writes anything, runs provision-rclone.sh as the backend's user, restarts the backend after a save, and deletes the file from the stick. It refuses on a unit linked to Fisqua, for another tenant than the unit's, and for another key ID unless "Replace the stored key" is checked. The application key appears in no response, log or audit entry (NEH-341).
+- Settings › This unit, which was "Unit mode", shows the Captua version, the kind of camera and the time zone, and an administrator sets the time zone there, through the system helper's new `set-timezone` verb. The first-time set-up has a fourth step for it (NEH-347, NEH-366).
+- The mode card says who chose the unit's mode and when. A mode stored before 0.4.0 has neither (NEH-373; migration a3c5e7f9b1d4 adds two columns to unit_settings).
+- Settings › Network shows the unit's Tailscale status, read-only, to every signed-in user (NEH-254).
+- On units with Canon PowerShot A2500 cameras, an administrator assigns a camera its ID from the notice that says Captua cannot identify one of the cameras (NEH-363).
+- When a capture with gphoto2 fails or times out, Captua writes the camera's last libgphoto2 log lines to a file under the log folder's `camera-logs/`. `CAPTUA_CAMERA_LOG_LINES=false` turns this off (NEH-358).
+- When the backend dies on a fatal signal, Python writes a stack trace of every thread to the journal (NEH-429).
+- A unit can be installed on Raspberry Pi OS Lite (64-bit) on Debian 13 "Trixie". Where picamera2 cannot be imported, the backend counts the Pi cameras with `rpicam-still --list-cameras` when it chooses the kind of camera at start, the kiosk starts whichever of `chromium-browser` and `chromium` the system has, and `scripts/provision-clock.sh` keeps `fake-hwclock-load.service` from failing at boot (NEH-453).
+- On such a system, Captua drives Pi cameras through `rpicam-still` in place of picamera2: it lists them, takes the page and the rotation set for each, and captures JPEG with autofocus before each capture. There is no preview, no focus, zoom or calibration control, and no RAW. The hardware IDs are the ones picamera2 gives, so a unit keeps its camera pages across the two drivers (NEH-455).
+
+### Changed
+- A capture is refused with `409 lens_on_af` while a camera that reports its focus mode reads AF. The capture screen asks, and "Capture anyway" sends that one capture with `allow_lens_af` (NEH-335).
+- Both capture routes refuse with `409 camera_setup_needed` while the cameras' pages are not set or the cameras cannot be listed, and a new page or an insert with `409 colour_card_pending` while the volume's color card shots are due. Until now only the capture screen held these back (NEH-425, NEH-427).
+- Sign-in counts failed attempts for the account and for the client address separately: 5 for an account and 20 for an address in 15 minutes, locked for 5 minutes, answered with `429` and `account_locked` or `machine_locked`. A successful sign-in clears the account's count only. The account is counted by the username exactly as typed (NEH-274). The client address is the last one `X-Forwarded-For` names, and only when the request arrives from a proxy in `CAPTUA_TRUSTED_PROXIES` (default `172.30.0.0/24`, nginx's Docker network), and uvicorn runs with `--no-proxy-headers` (NEH-430).
+- A reload keeps a valid session in a browser that keeps no saved user: every guard asks the backend, and only a 401 or 403 counts as signed out (NEH-415).
+- An unrecognized `CAMERA_BACKEND` value no longer stops the backend at start. Captua ignores it, chooses the kind of camera as when none is set, and shows a notice (NEH-405).
+- While an update or a rollback has Captua stopped, nginx answers with the update page when nothing answers behind it, and under /api with the page server's 503 body. update.sh and rollback-update.sh put the page in /run/captua-nginx-page before the stop and remove it once the backend answers /health. During the update to 0.4.0 itself, 0.3.3's nginx still serves the stop without it. The hand-overs of port 80 between nginx and the page server stay uncovered (NEH-411).
+- After a rollback whose restored backend/pixi.lock differs from the one the update installed, rollback-update.sh installs the environment for it before the start, which needs the network for packages missing from pixi's cache, waits for /health, and says in its summary whether the environment corresponds (NEH-428).
+- nginx allows 1800 seconds on the two routes that save the offsite settings (NEH-341).
+- System activity has a description of what it lists, words each event in the interface language, and gives the date of an entry that is not from today. Changes of role, activations and deactivations, and a person's own password change are recorded (NEH-452).
+- Interface texts name no pedal, glass, scanner light, shutter button or USB cable: the capture key settings, the focus check, two rejection reasons and the notices for a camera that is not detected or sends no image. The English texts that said "the scanner" for the unit say "the unit" (NEH-335).
+- update.sh and rollback-update.sh write their recovery state through one durable write, shared in `scripts/captua-rename.sh`, and `sync` before the migration. A failed write of pre-update-SHA, pre-update-ref or last-deployed-SHA stops the run before the step it guards and names the file; a failed write of last-deployed-frontend after the service is healthy is a warning (NEH-437).
+
+### Fixed
+- A person whose account is deactivated is told so at sign-in, where the message used to say that the credentials were wrong (NEH-450).
+- The Users page says why a change was refused and offers no action on a person's own row that Captua refuses (NEH-451).
+- After a rollback, last-deployed-frontend names the version and image restored. It is removed when the image could not be confirmed (NEH-448).
+- On the capture screen, an answer that comes back after a change of volume is ignored. It could disable capture in the new volume, show the previous volume's name, or close an image window opened there (NEH-440).
+- A capture uses the rotation saved for the body that took the picture, read under the camera lock (NEH-404).
+- A camera pin that a rescan removed no longer comes back after a restart when the bindings file could not be read at start (NEH-403).
+- With two clients polling one camera, the gphoto2 preview session is closed from its failed attempts (NEH-385).
+- The CHDK record-mode check reads exactly one answer (NEH-357).
+- Dialogs moved to the page body keep the keyboard focus inside and return it to the control that opened them (NEH-423, NEH-413).
+
+### Security
+- python-multipart 0.0.34 (GHSA-wp53, GHSA-pp6c, GHSA-5rvq, GHSA-v9pg) and python-dotenv 1.2.2 (GHSA-mf9w) in `backend/pixi.lock`; pytest 9.0.3 (GHSA-6w46) for tests. `backend/requirements.txt`, which units do not install from, now carries the lock's versions, among them anyio 4.14.2 and idna 3.18.
+- @sveltejs/kit 2.70.4, svelte 5.55.10, devalue 5.9.4 and cookie 0.7.2 in the frontend that a unit serves; vite 8.1.7, vitest 4.1.12, ws 8.23.1, postcss 8.5.34 and smaller build and test packages. `npm audit --omit=dev` reports nothing. esrap stays at 2.2.9 in the lock: 2.2.10 and later produce broken output with svelte 5.55.10.
+
+### Tests and CI
+- The hostname suite gives the script only the tools it uses, so its results do not depend on whether avahi-utils is installed; CI runs it (NEH-447).
+- CI runs ESLint, the service suite and a suite that runs the pinned nginx image with nginx.conf (NEH-446, NEH-400).
+- The layout tests wait for what they measure (NEH-417, NEH-426, NEH-410).
+
 ## [0.3.3] - 2026-11-29
 
 On a unit, the service, the folders and the settings still carried a placeholder, dtk. This release gives them the software's name, captua. Nothing in the interface changes.

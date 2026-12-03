@@ -24,6 +24,7 @@ import { locale } from '$lib/i18n';
 import { en } from '$lib/i18n/en';
 import { es } from '$lib/i18n/es';
 import { clearChord } from '$lib/capture-key';
+import { cameraKind } from '$lib/camera-kind';
 
 // LiveViewport's PREVIEW_INTERVAL_MS and the shared NO_FRAME_SECONDS. The
 // run's first answer starts the clock, so the notice shows with the answer
@@ -34,7 +35,7 @@ const RUN_LIMIT = (NO_FRAME_SECONDS * 1000) / INTERVAL_MS + 1;
 // LiveViewport's LAST_PAIR_NO_FRAME_LIMIT.
 const LAST_PAIR_LIMIT = 3;
 const NO_IMAGE_EN =
-	'The camera is connected but is not sending an image. Turn the camera off and on again. If that does not help, unplug its USB cable and plug it back in.';
+	'The camera is connected but is not sending an image. Check that the camera is on and its cable is firmly connected, then press "Reconnect cameras".';
 
 const CAPS: CameraCapabilities = {
 	backend: 'gphoto2',
@@ -567,5 +568,50 @@ describe('LiveViewport — the error run is per camera (NEH-349)', () => {
 		await settle();
 		await poll(1);
 		await expect.poll(reconnecting).toBe(false);
+	});
+});
+
+// A Canon camera, on a USB cable and with a power switch, is asked to be
+// switched off and on, then to have its cable plugged in again; any other
+// kind, or a kind not yet read, gets the text that fits every camera.
+describe('LiveViewport — the no-image notice for the kind of camera', () => {
+	function kindReport(configured: string) {
+		return {
+			configured,
+			source: 'stored',
+			stored: null,
+			pendingRestart: false,
+			connected: { picamera2: null, gphoto2: null, chdk: null },
+			available: { picamera2: true, gphoto2: true, chdk: true },
+			mixed: false,
+			mismatch: false,
+			ignoredEnvironment: null
+		};
+	}
+
+	afterEach(() => {
+		cameraKind.set({ status: 'unread' });
+	});
+
+	for (const [kind, key] of [
+		['gphoto2', 'lv_camera_no_image_usb'],
+		['chdk', 'lv_camera_no_image_usb'],
+		['picamera2', 'lv_camera_no_image']
+	] as const) {
+		it(`${kind}: ${key}`, async () => {
+			cameraKind.set({ status: 'ready', report: kindReport(kind) });
+			const answers: Record<number, Answer> = { 0: 'frame', 1: 'frame' };
+			const { c } = await polling(answers);
+			answers[0] = 'no-frame';
+			await poll(RUN_LIMIT);
+			await expect.poll(() => paneText(c, 0)).toBe(en[key]);
+		});
+	}
+
+	it('the Canon text names the USB cable; the general one does not', () => {
+		expect(en.lv_camera_no_image_usb).toMatch(/USB cable/);
+		expect(es.lv_camera_no_image_usb).toMatch(/cable USB/);
+		expect(en.lv_camera_no_image).not.toMatch(/USB/);
+		expect(es.lv_camera_no_image).not.toMatch(/USB/);
 	});
 });

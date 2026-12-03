@@ -1,4 +1,4 @@
-# Version: 0.3.0
+# Version: 0.4.0
 
 import hmac
 import ipaddress
@@ -189,7 +189,9 @@ def _authorize_bootstrap(provided_token: Optional[str], config=settings) -> None
 #   FORWARDED_ALLOW_IPS (127.0.0.1 unless set), and leaves the header in
 #   the request. So a request whose `client` was taken from a header still
 #   carries that header and is refused, whatever FORWARDED_ALLOW_IPS says;
-#   one without any such header has the socket peer in `client`. A proxy on
+#   one without any such header has the socket peer in `client`. (pixi.toml
+#   starts uvicorn with --no-proxy-headers, so on a unit `client` is always
+#   the socket peer; the check holds either way.) A proxy on
 #   the unit, which connects from loopback and names its client in a
 #   header, is not local either. nginx connects from the Docker bridge
 #   (172.30.0.0/24), never from loopback, and sets X-Real-IP and
@@ -316,7 +318,7 @@ def _register(payload, request, credentials, bootstrap_token, background_tasks, 
     if payload.email is not None:
         conflict_filter = conflict_filter | (User.email == payload.email)
     if db.query(User).filter(conflict_filter).first():
-        raise HTTPException(status_code=409, detail="Username or email already exists")
+        raise HTTPException(status_code=409, detail=_refusal(USERNAME_OR_EMAIL_EXISTS))
 
     # First user becomes admin (bootstrap); all subsequent users start as reviewer.
     # Role is never taken from the request payload - use PATCH /auth/users/{id}/role to elevate.
@@ -344,6 +346,29 @@ def _register(payload, request, credentials, bootstrap_token, background_tasks, 
     return UserRead.model_validate(user)
 
 
+# The refusals of the user routes (NEH-451), answered {code, message}. Each
+# message is the English text the route sent before it had a code, which an
+# older frontend shows as it is; the Users page shows its own words for the
+# code. USER_NOT_FOUND is defined with PUT /auth/users/{user_id}/password.
+USERNAME_OR_EMAIL_EXISTS = "username_or_email_exists"
+OWN_ROLE_CHANGE = "own_role_change"
+OWN_DEACTIVATION = "own_deactivation"
+OWN_DELETION = "own_deletion"
+LAST_ACTIVE_ADMIN = "last_active_admin"
+_REFUSAL_MESSAGES = {
+    USERNAME_OR_EMAIL_EXISTS: "Username or email already exists",
+    OWN_ROLE_CHANGE: "Admins cannot change their own role",
+    OWN_DEACTIVATION: "Admins cannot deactivate their own account",
+    OWN_DELETION: "Admins cannot delete their own account",
+    LAST_ACTIVE_ADMIN: "Cannot delete the last active admin",
+}
+
+
+def _refusal(code: str, message: Optional[str] = None) -> dict:
+    """The {code, message} detail of a refusal; the message is the code's own unless given."""
+    return {"code": code, "message": message if message is not None else _REFUSAL_MESSAGES[code]}
+
+
 def _refuse_testing_account(user: User, status: int = 409) -> None:
     """The testing account is managed only through the unit's testing settings (app.core.testing_space)."""
     from app.core import testing_space
@@ -359,35 +384,94 @@ def _operators_changed(background_tasks: Optional[BackgroundTasks]) -> None:
         background_tasks.add_task(notify_operators_changed)
 
 
+def _trusted_proxies() -> list:
+    """The networks of TRUSTED_PROXIES; an entry that is not an address or a network is left out."""
+    networks = []
+    for entry in settings.TRUSTED_PROXIES.split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(entry, strict=False))
+        except ValueError:
+            logger.warning("TRUSTED_PROXIES: %r is not an address or a network; left out", entry)
+    return networks
+
+
+def _is_trusted_proxy(peer: str) -> bool:
+    try:
+        address = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    return any(address in network for network in _trusted_proxies())
+
+
 def _client_ip(request: Request) -> str:
-    """Best-effort real client IP for per-IP throttling.
+    """The client address the sign-in lockout counts under (NEH-430).
 
-    Behind nginx the socket peer is the proxy, so a naive request.client.host would
-    put every user in one bucket and let 5 failures lock the whole unit. nginx sets
-    X-Real-IP / X-Forwarded-For (see nginx.conf), so prefer those; fall back to the
-    socket peer for direct connections. Per-account throttling is the robust half;
-    this just makes the per-IP half meaningful behind the reverse proxy.
+    The socket peer, unless it is one of TRUSTED_PROXIES: then the address
+    the proxy names. nginx reaches the backend from the appliance's Docker
+    network and sets X-Real-IP to the address of the connection it received,
+    replacing any the browser sent, and appends that address to
+    X-Forwarded-For (nginx.conf); so X-Real-IP is read first, then the last
+    entry of X-Forwarded-For, never an entry the browser wrote. From any
+    other peer, the unit itself included, the headers are ignored: the
+    backend listens on port 8000 of every interface, and a client reaching it
+    there could otherwise name any address and spread its failures over as
+    many machine counts as it liked. The peer is the socket's because
+    uvicorn runs with --no-proxy-headers (pixi.toml); the per-account count
+    holds whatever the address.
     """
-    xri = request.headers.get("x-real-ip")
+    peer = request.client.host if request.client else "unknown"
+    if not _is_trusted_proxy(peer):
+        return peer
+    xri = request.headers.get("x-real-ip", "").strip()
     if xri:
-        return xri.strip()
-    xff = request.headers.get("x-forwarded-for")
+        return xri
+    xff = [part.strip() for part in request.headers.get("x-forwarded-for", "").split(",") if part.strip()]
     if xff:
-        return xff.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+        return xff[-1]
+    return peer
 
 
-THROTTLED_DETAIL = "Too many failed login attempts. Try again later."
+ACCOUNT_LOCKED = "account_locked"
+ACCOUNT_LOCKED_MESSAGE = "Too many failed login attempts for this account. Try again later."
+MACHINE_LOCKED = "machine_locked"
+MACHINE_LOCKED_MESSAGE = "Too many failed login attempts from this machine. Try again later."
+# A deactivated account's right password (NEH-450). The message is the text
+# the 403 carried before it had a code, which an older frontend shows as is.
+ACCOUNT_INACTIVE = "account_inactive"
+ACCOUNT_INACTIVE_MESSAGE = "User is inactive"
 
 
 def _throttle_keys(username: str, request: Request) -> tuple[str, str]:
-    """The login throttle's keys for an account and the request's client: `user:<username>` and `ip:<address>`."""
-    return f"user:{username.strip().lower()}", f"ip:{_client_ip(request)}"
+    """The login throttle's keys for an account and the request's client: `user:<username>` and `ip:<address>`.
+
+    The username goes into the key exactly as POST /auth/login compares it
+    with the stored one, unstripped and with its case, so two accounts whose
+    names differ only in case or spacing never share a count.
+    """
+    return f"user:{username}", f"ip:{_client_ip(request)}"
 
 
-def _throttled(retry: int) -> HTTPException:
-    """The 429 a throttled account or client is answered with, as POST /auth/login answers it."""
-    return HTTPException(status_code=429, detail=THROTTLED_DETAIL, headers={"Retry-After": str(retry)})
+def _lockout(acct_key: str, ip_key: str) -> Optional[HTTPException]:
+    """The 429 for a locked account or client, as POST /auth/login and POST
+    /auth/password-reset answer it, or None when neither is locked.
+
+    `detail.code` names the lock: `account_locked` when the account is locked,
+    whether or not the client is too, since that lock follows the person to
+    any other machine; `machine_locked` when only the client is. Retry-After
+    is the wait until both are free, the earliest a sign-in from this client
+    can be checked.
+    """
+    retry, locked = login_throttle.lockout(acct_key, ip_key)
+    if not locked:
+        return None
+    if acct_key in locked:
+        detail = {"code": ACCOUNT_LOCKED, "message": ACCOUNT_LOCKED_MESSAGE}
+    else:
+        detail = {"code": MACHINE_LOCKED, "message": MACHINE_LOCKED_MESSAGE}
+    return HTTPException(status_code=429, detail=detail, headers={"Retry-After": str(retry)})
 
 
 @router.post("/login")
@@ -395,11 +479,12 @@ def login(payload: UserLogin, request: Request, response: Response, db: Session 
     # Throttle brute force per account and per client IP on the untrusted LAN.
     acct_key, ip_key = _throttle_keys(payload.username, request)
 
-    retry = login_throttle.retry_after(acct_key, ip_key)
-    if retry > 0:
+    locked = _lockout(acct_key, ip_key)
+    if locked is not None:
         log_event(db, level="WARN", category="access", action="login_throttled",
-                  actor=payload.username, detail=f"locked; retry after {retry}s")
-        raise _throttled(retry)
+                  actor=payload.username,
+                  detail=f"{locked.detail['code']}; retry after {locked.headers['Retry-After']}s")
+        raise locked
 
     def refuse_credentials():
         login_throttle.record_failure(acct_key, ip_key)
@@ -419,12 +504,13 @@ def login(payload: UserLogin, request: Request, response: Response, db: Session 
     if not verify_password(payload.password, stored_hash):
         refuse_credentials()
     if not active:
+        # Only after the password is checked, so the answer says that an
+        # account is inactive only to someone who knows its password.
         log_event(db, level="WARN", category="access", action="login_failed",
-                  actor=username, detail="cuenta inactiva")
-        raise HTTPException(status_code=403, detail="User is inactive")
+                  actor=username, detail=ACCOUNT_INACTIVE)
+        raise HTTPException(status_code=403, detail={"code": ACCOUNT_INACTIVE, "message": ACCOUNT_INACTIVE_MESSAGE})
 
-    # Success: clear the throttle counters and upgrade a legacy/weak hash while we still hold the plaintext
-    login_throttle.reset(acct_key, ip_key)
+    # Upgrade a legacy/weak hash while we still hold the plaintext.
     if needs_rehash(stored_hash):
         # Written only over the hash that was verified: a password set
         # meanwhile is never replaced, and this login is refused.
@@ -436,6 +522,10 @@ def login(payload: UserLogin, request: Request, response: Response, db: Session 
         if upgraded != 1:
             refuse_credentials()
 
+    # The sign-in has succeeded: clear the account's failure count. The
+    # machine's count stays: one valid account must not reset the count of a
+    # station from which other accounts are being tried.
+    login_throttle.reset(acct_key)
     log_event(db, level="INFO", category="access", action="login_success",
               actor=username)
     token = create_access_token(subject=str(user_id), version=version)
@@ -554,11 +644,12 @@ def reset_password(
     # The current password counts against the login throttle as a sign-in
     # does: while the account or the client is locked the route answers as
     # POST /auth/login does without checking it, a wrong one is recorded
-    # against the same keys, and a change that is written clears them.
+    # against the same keys, and a change that is written clears the account's
+    # count, never the machine's, as a successful sign-in does.
     acct_key, ip_key = _throttle_keys(user.username, request)
-    retry = login_throttle.retry_after(acct_key, ip_key)
-    if retry > 0:
-        raise _throttled(retry)
+    locked = _lockout(acct_key, ip_key)
+    if locked is not None:
+        raise locked
     if not verify_password(payload.old_password, user.hashed_password):
         login_throttle.record_failure(acct_key, ip_key)
         raise HTTPException(status_code=401, detail="Old password incorrect")
@@ -579,7 +670,10 @@ def reset_password(
         db.rollback()
         raise HTTPException(status_code=401, detail="Invalid or expired token")
     db.commit()
-    login_throttle.reset(acct_key, ip_key)
+    login_throttle.reset(acct_key)
+    # Neither the password nor its hash is logged.
+    log_event(db, level="INFO", category="access", action="user_password_changed",
+              actor=user.username, subject=user.username)
     return {"detail": "password updated successfully"}
 
 
@@ -728,7 +822,7 @@ def get_user(
     """Get a user by ID. Admin only."""
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=404, detail=_refusal(USER_NOT_FOUND, "User not found"))
     return UserRead.model_validate(user)
 
 
@@ -744,17 +838,24 @@ def update_user_role(
 
     The testing role is never given (UserRoleUpdate does not accept it) and
     the testing account's role is never changed (409 `testing_account`).
+    A change logs `user_role_changed` with the administrator as actor, the
+    user as subject and "old -> new" as detail; the role the user already
+    has logs nothing.
     """
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=404, detail=_refusal(USER_NOT_FOUND, "User not found"))
     _refuse_testing_account(user)
     if user.id == current_user.id:
-        raise HTTPException(status_code=400, detail="Admins cannot change their own role")
+        raise HTTPException(status_code=400, detail=_refusal(OWN_ROLE_CHANGE))
+    old_role = user.role
     user.role = payload.role
     db.add(user)
     db.commit()
     db.refresh(user)
+    if old_role != payload.role:
+        log_event(db, level="INFO", category="access", action="user_role_changed",
+                  actor=current_user.username, subject=user.username, detail=f"{old_role} -> {payload.role}")
     _operators_changed(background_tasks)
     return UserRead.model_validate(user)
 
@@ -771,24 +872,31 @@ def set_user_active(
 
     Deactivating an active user raises their token_version in the same
     UPDATE, so every token issued to them before stays refused once they
-    are active again; making a user active leaves it.
+    are active again; making a user active leaves it. A change logs
+    `user_deactivated` or `user_activated` with the administrator as actor
+    and the user as subject; a status set to what it is logs nothing.
     """
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=404, detail=_refusal(USER_NOT_FOUND, "User not found"))
     _refuse_testing_account(user)
     if user.id == current_user.id:
-        raise HTTPException(status_code=400, detail="Admins cannot deactivate their own account")
+        raise HTTPException(status_code=400, detail=_refusal(OWN_DEACTIVATION))
     if is_active:
-        user.is_active = True
-        db.add(user)
+        changed = (db.query(User)
+                     .filter(User.id == user.id, User.is_active == False)
+                     .update({User.is_active: True}, synchronize_session=False))
     else:
-        (db.query(User)
-           .filter(User.id == user.id, User.is_active == True)
-           .update({User.is_active: False, User.token_version: User.token_version + 1},
-                   synchronize_session=False))
+        changed = (db.query(User)
+                     .filter(User.id == user.id, User.is_active == True)
+                     .update({User.is_active: False, User.token_version: User.token_version + 1},
+                             synchronize_session=False))
     db.commit()
     db.refresh(user)
+    if changed:
+        log_event(db, level="INFO", category="access",
+                  action="user_activated" if is_active else "user_deactivated",
+                  actor=current_user.username, subject=user.username)
     _operators_changed(background_tasks)
     return UserRead.model_validate(user)
 
@@ -856,11 +964,11 @@ def delete_user(
 ) -> dict:
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=404, detail=_refusal(USER_NOT_FOUND, "User not found"))
     # The testing account is managed through the unit's testing settings only.
     _refuse_testing_account(user)
     if user.id == current_user.id:
-        raise HTTPException(status_code=400, detail="Admins cannot delete their own account")
+        raise HTTPException(status_code=400, detail=_refusal(OWN_DELETION))
     # Refuse to remove the last active admin: a headless appliance with no active
     # admin can't manage users/storage/logs and can't mint a new admin (register
     # needs an admin token once users exist) — an unrecoverable lockout (NEH-57).
@@ -869,7 +977,7 @@ def delete_user(
             User.role == "admin", User.is_active == True, User.id != user.id
         ).count()
         if other_active_admins == 0:
-            raise HTTPException(status_code=400, detail="Cannot delete the last active admin")
+            raise HTTPException(status_code=400, detail=_refusal(LAST_ACTIVE_ADMIN))
     deleted_username = user.username
     db.delete(user)
     db.commit()

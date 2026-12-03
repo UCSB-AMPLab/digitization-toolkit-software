@@ -90,7 +90,7 @@
 # than one marker version carries one line for each.
 # captua-update-handover: 1
 #
-# Version: 0.3.3
+# Version: 0.4.0
 
 set -e
 
@@ -383,6 +383,9 @@ UNRESOLVED_FLAG="$UNRESOLVED_FLAG_DIR/unresolved-deployment"
 UNRESOLVED_DROPIN="/etc/systemd/system/captua.service.d/unresolved.conf"
 SYSTEM_HELPER="/usr/local/bin/captua-system-helper"
 UPDATE_PAGE_MARKER="/run/captua-update-page.wanted"
+# nginx's copy of the update page, and the installed page it is copied from.
+NGINX_PAGE_DIR="/run/captua-nginx-page"
+UPDATE_PAGE_SRC="/usr/local/share/captua-update-page"
 # Frontend image that was serving when LAST_DEPLOYED_SHA_FILE's commit was
 # successfully deployed ("sha:" and "image:" lines; written only on success).
 LAST_DEPLOYED_FRONTEND_FILE="$BACKUP_DIR/last-deployed-frontend"
@@ -466,119 +469,13 @@ write_dump() {
     ( umask 077; set -o pipefail; "$@" | gzip > "$file" )
 }
 
-# Durable state, for the files this script writes where the brief of each
-# use says so: the dumps (take_dump), the stale partial dumps
-# (prune_partial_dumps) and the crossed install's records (below). Each one
-# leaves, after a power cut, either the old file or the new one, on disk,
-# before the step it guards begins:
-#   state_write <mode> <path> <content>
-#               a fresh temporary file, <path>.tmp, created exclusively
-#               with <mode>, written, fsynced, renamed over <path>; then
-#               the directory, and the directory above it, fsynced.
-#   state_remove <path>
-#               <path> unlinked (absent is fine), then the directories
-#               fsynced.
-#   state_sync <path>
-#               a file written some other way fsynced, with its directories.
-#   state_publish <from> <to>
-#               <from> fsynced and renamed to <to> in the same directory,
-#               then the directories fsynced: how a verified dump becomes
-#               selectable (take_dump).
-# Non-zero on any failure; every caller stops there.
-# The same code is in rollback-update.sh, which runs from a copy of itself
-# and sources nothing from the checkout.
-# (Test only: with CAPTUA_TEST_DURABLE_LOG or DTK_TEST_DURABLE_LOG set, each
-# call appends "durable <write|remove|sync|publish> <path>" to that file once
-# its fsyncs are done, so the suites can check the order against the steps;
-# CAPTUA_TEST_FSYNC_FAIL, in the code, fails one at its directory fsync.)
-STATE_PY='
-import os, sys
-op, mode, path = sys.argv[1], int(sys.argv[2], 8), sys.argv[3]
-d = os.path.dirname(path) or "."
-def fsync_dir(p):
-    fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-if op == "write":
-    data = sys.argv[4].encode()
-    # <path>.tmp: one update or rollback runs at a time (the lock), so a
-    # file left there is a stale one, removed; anything else there (a
-    # directory) fails the write.
-    tmp = path + ".tmp"
-    if os.path.lexists(tmp) and not os.path.isdir(tmp):
-        os.unlink(tmp)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
-    try:
-        os.fchmod(fd, mode)
-        while data:
-            data = data[os.write(fd, data):]
-        os.fsync(fd)
-    except BaseException:
-        os.close(fd)
-        os.unlink(tmp)
-        raise
-    os.close(fd)
-    os.rename(tmp, path)
-elif op == "remove":
-    try:
-        os.unlink(path)
-    except FileNotFoundError:
-        pass
-elif op == "sync":
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-elif op == "publish":
-    # <path> renamed to argv[4], in the same directory; logged as the name
-    # it now has.
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.rename(path, sys.argv[4])
-    path = sys.argv[4]
-else:
-    sys.exit("unknown operation " + op)
-# Test only: CAPTUA_TEST_FSYNC_FAIL=<text> (DTK_ too) fails a write or a
-# sync, after its rename, at the directory fsync, when the file holds
-# <text>; with CAPTUA_TEST_FSYNC_FAIL_MARK=<file>, only once, while <file>
-# does not exist (it is then created).
-fail_text = os.environ.get("CAPTUA_TEST_FSYNC_FAIL") or os.environ.get("DTK_TEST_FSYNC_FAIL")
-if fail_text and op in ("write", "sync"):
-    try:
-        with open(path, errors="replace") as f:
-            held = f.read()
-    except OSError:
-        held = ""
-    mark = os.environ.get("CAPTUA_TEST_FSYNC_FAIL_MARK") or os.environ.get("DTK_TEST_FSYNC_FAIL_MARK")
-    if fail_text in held and not (mark and os.path.exists(mark)):
-        if mark:
-            open(mark, "w").close()
-        sys.exit("test: the directory fsync failed")
-fsync_dir(d)
-fsync_dir(os.path.dirname(os.path.abspath(d)))
-log = os.environ.get("CAPTUA_TEST_DURABLE_LOG") or os.environ.get("DTK_TEST_DURABLE_LOG")
-if log:
-    with open(log, "a") as f:
-        f.write("durable %s %s\n" % (op, path))
-'
-state_write() {
-    python3 -c "$STATE_PY" write "$1" "$2" "$3"
-}
-state_remove() {
-    python3 -c "$STATE_PY" remove 0 "$1"
-}
-state_sync() {
-    python3 -c "$STATE_PY" sync 0 "$1"
-}
-state_publish() {
-    python3 -c "$STATE_PY" publish 0 "$1" "$2"
-}
+# Durable state (state_write, state_remove, state_sync, state_publish), in
+# scripts/captua-rename.sh, sourced above: the dumps (take_dump), the stale
+# partial dumps (prune_partial_dumps), the recovery state files (pre-update-SHA,
+# pre-update-ref, the unresolved record and its flag, last-deployed-SHA,
+# last-deployed-frontend) and the crossed install's records (below) are
+# written through it. A write that fails stops the run before the step it
+# guards, unless its caller says why not.
 
 # ---------------------------------------------------------------------------
 # The rename phase. A unit that still carries the dtk names (0.3.2 and
@@ -3076,6 +2973,13 @@ clear_unresolved_marker() {
 # runs on exit: with the unresolved flag left, the page stays up (or comes
 # up) saying the update failed; otherwise a page this run wanted is stopped.
 #
+# nginx serves the same page while it is up and nothing answers behind it
+# (NEH-411): mark_update_page also copies the installed page into
+# NGINX_PAGE_DIR, which the Pi's nginx container mounts (docker-compose.pi.yml,
+# nginx.conf), so the page covers the stop and the start as well. It stays
+# until the backend answers /health after the last start (end_nginx_page), and
+# the exit hook removes it on every other way out.
+#
 # Each call tolerates a helper without the verbs, or none, and never changes
 # how the script ends. Since the update.sh that runs an update is the copy
 # from before its pull, the page first appears on the update after the one
@@ -3083,6 +2987,13 @@ clear_unresolved_marker() {
 # all know the page, and so does any version a failed update restores.
 mark_update_page() {
     ( umask 022; : > "$UPDATE_PAGE_MARKER" ) 2>/dev/null || true
+    # nginx's copy (NEH-411): state.json first, index.html last and whole,
+    # since nginx answers with the page only while index.html is there.
+    ( umask 022
+      mkdir -p "$NGINX_PAGE_DIR" \
+          && printf '{"state":"updating"}\n' > "$NGINX_PAGE_DIR/state.json" \
+          && cp "$UPDATE_PAGE_SRC/index.html" "$NGINX_PAGE_DIR/index.html.tmp" \
+          && mv -f "$NGINX_PAGE_DIR/index.html.tmp" "$NGINX_PAGE_DIR/index.html" ) 2>/dev/null || true
 }
 show_update_page() {
     if [ -x "$SYSTEM_HELPER" ]; then
@@ -3096,7 +3007,13 @@ end_update_page() {
     fi
     rm -f "$UPDATE_PAGE_MARKER" 2>/dev/null || true
 }
+# nginx's copy of the page goes, index.html first; the directory stays, since
+# nginx has it mounted and would not see one made again.
+end_nginx_page() {
+    rm -f "$NGINX_PAGE_DIR/index.html" "$NGINX_PAGE_DIR/index.html.tmp" "$NGINX_PAGE_DIR/state.json" 2>/dev/null || true
+}
 show_update_page_if_unresolved() {
+    end_nginx_page
     if [ -e "$UNRESOLVED_FLAG" ]; then
         rm -f "$UPDATE_PAGE_MARKER" 2>/dev/null || true
         show_update_page
@@ -3108,17 +3025,17 @@ show_update_page_if_unresolved() {
 
 # write_unresolved_marker [started-failed|restore-failed|restore-refused|migrated-not-restored]
 # Record the unresolved state (see UNRESOLVED_FILE): root's alone, 0600 from
-# the start, written to a temporary name and renamed.
+# the start, written durably (state_write).
 # The record, the flag and the drop-in, in that order of importance: the
 # record is what update.sh refuses on, the flag what keeps captua from starting.
 # Returns non-zero unless all three are in place, so a caller about to
 # migrate or DROP refuses to without the start guard. The record is written
 # even when the flag or the drop-in fails: it is what update.sh refuses on.
 write_unresolved_marker() {
-    local kind="${1:-started-failed}" head guard_ok=1
+    local kind="${1:-started-failed}" head guard_ok=1 body
     head="$(run_as_repo_owner git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
     if ! ( mkdir -p "$UNRESOLVED_FLAG_DIR" && chmod 0700 "$UNRESOLVED_FLAG_DIR" \
-            && ( umask 077; : > "$UNRESOLVED_FLAG" ) ) 2>/dev/null; then
+            && state_write 600 "$UNRESOLVED_FLAG" "" ) 2>/dev/null; then
         echo "  ⚠ Could not create $UNRESOLVED_FLAG: captua is NOT kept from starting."
         guard_ok=0
     fi
@@ -3126,32 +3043,30 @@ write_unresolved_marker() {
         echo "  ⚠ Could not install $UNRESOLVED_DROPIN: captua is NOT kept from starting."
         guard_ok=0
     fi
-    if ( umask 077
-         {
-             echo "kind: $kind"
-             echo "code-commit: $head"
-             if [ "$kind" = restore-failed ] || [ "$kind" = restore-refused ]; then
-                 echo "dump-to-restore: $RESTORE_DUMP"
-                 [ -z "$RESTORE_DB_NOT_DROPPED_WHY" ] || echo "refused-because: $RESTORE_DB_NOT_DROPPED_WHY"
-             else
-                 echo "failed-commit: $CURRENT_SHA"
-                 # The commit a failure restores to and pre-update-SHA names,
-                 # so the rollback accepts the record.
-                 echo "restore-target: $RESTORE_SHA"
-                 echo "migrated-revision: ${MIGRATED_REVISION:-(unknown)}"
-             fi
-             echo "dump: $RESTORE_DUMP"
-             echo "rollback-command: $ROLLBACK_CMD"
-             echo "recorded-at: $(date +%Y-%m-%dT%H:%M:%S%z)"
-         } > "$UNRESOLVED_FILE.tmp" ) 2>/dev/null \
-         && mv -f "$UNRESOLVED_FILE.tmp" "$UNRESOLVED_FILE" 2>/dev/null; then
+    body="$(
+        echo "kind: $kind"
+        echo "code-commit: $head"
+        if [ "$kind" = restore-failed ] || [ "$kind" = restore-refused ]; then
+            echo "dump-to-restore: $RESTORE_DUMP"
+            [ -z "$RESTORE_DB_NOT_DROPPED_WHY" ] || echo "refused-because: $RESTORE_DB_NOT_DROPPED_WHY"
+        else
+            echo "failed-commit: $CURRENT_SHA"
+            # The commit a failure restores to and pre-update-SHA names,
+            # so the rollback accepts the record.
+            echo "restore-target: $RESTORE_SHA"
+            echo "migrated-revision: ${MIGRATED_REVISION:-(unknown)}"
+        fi
+        echo "dump: $RESTORE_DUMP"
+        echo "rollback-command: $ROLLBACK_CMD"
+        echo "recorded-at: $(date +%Y-%m-%dT%H:%M:%S%z)"
+    )"
+    if state_write 600 "$UNRESOLVED_FILE" "$body"$'\n' 2>/dev/null; then
         # An explicit status: this runs inside the EXIT trap, where bash 5 gives a
         # `return` with no argument the status from before the trap (the failed
         # update's), not the status of the line above it.
         [ "$guard_ok" -eq 1 ] && return 0
         return 1
     fi
-    rm -f "$UNRESOLVED_FILE.tmp" 2>/dev/null || true
     return 1
 }
 
@@ -3739,7 +3654,7 @@ resolve_forward() {
         echo "  The record stays; the rollback is: $(record_field rollback-command)"
         return 1
     fi
-    if ! printf '%s\n' "$want" > "$LAST_DEPLOYED_SHA_FILE"; then
+    if ! state_write 644 "$LAST_DEPLOYED_SHA_FILE" "$want"$'\n'; then
         echo "✗ Could not write $LAST_DEPLOYED_SHA_FILE. Nothing else was changed."
         return 1
     fi
@@ -3772,10 +3687,10 @@ resolve_forward() {
     # commit, so a later rollback to it can put that image back. No record
     # rather than a wrong one when it cannot be read.
     img="$(frontend_image_id || true)"
-    if [ -n "$img" ] && { echo "sha: $want"; echo "image: $img"; } > "$LAST_DEPLOYED_FRONTEND_FILE" 2>/dev/null; then
+    if [ -n "$img" ] && state_write 644 "$LAST_DEPLOYED_FRONTEND_FILE" "sha: $want"$'\n'"image: $img"$'\n' 2>/dev/null; then
         echo "  Frontend image recorded for $want: $img"
     else
-        rm -f "$LAST_DEPLOYED_FRONTEND_FILE" 2>/dev/null || true
+        state_remove "$LAST_DEPLOYED_FRONTEND_FILE" 2>/dev/null || rm -f "$LAST_DEPLOYED_FRONTEND_FILE" 2>/dev/null || true
         echo "  ⚠ The running frontend image could not be read; no frontend record kept."
     fi
     if [ "$healthy" -eq 1 ]; then
@@ -4697,6 +4612,21 @@ echo ""
 echo ""
 
 # ---------------------------------------------------------------------------
+# 4g. Clock restore on Trixie: the drop-in that gives fake-hwclock-load.service
+#     RemainAfterExit=yes. That unit is a oneshot without it, so every later
+#     transaction that includes sysinit.target starts it again until systemd
+#     marks it failed with start-limit-hit. setup.sh runs once, at first
+#     provisioning, so a unit already installed on Trixie receives the drop-in
+#     from update.sh. Shared with setup.sh via scripts/provision-clock.sh.
+#     Idempotent, needs no network, restarts nothing, and writes nothing where
+#     the unit does not exist (Bookworm). Advisory: a drop-in that cannot be
+#     written leaves the unit marked failed after a boot, with the clock
+#     restored, and is no reason to stop an update.
+# ---------------------------------------------------------------------------
+"$SCRIPT_DIR/provision-clock.sh" || echo "  ⚠ The clock drop-in could not be written; the update goes on."
+echo ""
+
+# ---------------------------------------------------------------------------
 # 5. Trial backup, while the old stack is STILL RUNNING. pg_dump takes one
 #    transactional snapshot, so this is safe on a live database, and a backup
 #    that cannot be written (no space, a broken pg_dump) then aborts the update
@@ -4778,13 +4708,23 @@ if [ "$CROSSED" -eq 1 ]; then
 elif [ -n "$RESTORE_SHA" ]; then
     # The same commit a failure here restores to (0a), so that the rollback
     # the failure output names returns the code to it too.
-    echo "$RESTORE_SHA" > "$SHA_FILE"
+    if ! state_write 644 "$SHA_FILE" "$RESTORE_SHA"$'\n'; then
+        echo "✗ Could not write $SHA_FILE, the commit a rollback returns to."
+        echo "  Nothing has been stopped or migrated. Check free space on $BACKUP_DIR"
+        echo "  (df -h $BACKUP_DIR), then run the update again."
+        exit 1   # EXIT trap: the service was not stopped; it puts back the code
+    fi
     echo "  Rollback target recorded: $RESTORE_SHA"
 else
     # No record of the previously deployed version. Writing HEAD here would
     # make rollback-update.sh "roll back" to the very version being installed,
     # so record nothing: the DB restore still works without it.
-    rm -f "$SHA_FILE"
+    if ! state_remove "$SHA_FILE"; then
+        echo "✗ Could not remove $SHA_FILE, which names an earlier rollback target."
+        echo "  Nothing has been stopped or migrated. Remove it by hand"
+        echo "  (sudo rm $SHA_FILE), then run the update again."
+        exit 1
+    fi
     echo "  ⚠ No record of the previously deployed version — if this update"
     echo "    needs rolling back, rollback-update.sh will restore the database"
     echo "    but cannot switch the code back automatically."
@@ -4794,15 +4734,22 @@ fi
 # tell which record describes the dump it restores (several attempts can
 # share one previously-deployed commit). No record written, no reference:
 # rollback then reports the pixi environment and frontend image as unknown.
+# A rollback reads it to put back the environment and the frontend image:
+# a run that cannot write it, or remove one that names an earlier attempt,
+# stops here, before the service is stopped.
 if [ -f "$STATE_FILE" ]; then
-    if ! {
-        echo "state: $(basename "$STATE_FILE")"
-        echo "dump: $(basename "$DUMP_FILE")"
-    } > "$REF_FILE" 2>/dev/null; then
-        rm -f "$REF_FILE" || true
+    if ! state_write 644 "$REF_FILE" "state: $(basename "$STATE_FILE")"$'\n'"dump: $(basename "$DUMP_FILE")"$'\n'; then
+        echo "✗ Could not write $REF_FILE, which tells a rollback which"
+        echo "  environment and frontend image go with the backup. Nothing has been"
+        echo "  stopped or migrated. Check free space on $BACKUP_DIR (df -h $BACKUP_DIR),"
+        echo "  then run the update again."
+        exit 1
     fi
-else
-    rm -f "$REF_FILE" || true
+elif ! state_remove "$REF_FILE"; then
+    echo "✗ Could not remove $REF_FILE, which describes an earlier update. Nothing"
+    echo "  has been stopped or migrated. Remove it by hand (sudo rm $REF_FILE), then"
+    echo "  run the update again."
+    exit 1
 fi
 
 # Retention: keep only the newest $KEEP_DUMPS dumps, and the one the default
@@ -4904,11 +4851,12 @@ echo "  ✓ Backup written (${RESTORE_DUMP_BYTES} bytes, $(( $(date +%s) - DUMP_
 # It replaces the trial dump: rollback-update.sh takes the newest dump and the
 # one pre-update-ref names, and both must now be this one.
 if [ -f "$STATE_FILE" ]; then
-    if ! {
-        echo "state: $(basename "$STATE_FILE")"
-        echo "dump: $(basename "$RESTORE_DUMP")"
-    } > "$REF_FILE" 2>/dev/null; then
-        rm -f "$REF_FILE" || true
+    if ! state_write 644 "$REF_FILE" "state: $(basename "$STATE_FILE")"$'\n'"dump: $(basename "$RESTORE_DUMP")"$'\n'; then
+        echo "✗ Could not write $REF_FILE, which tells a rollback which"
+        echo "  environment and frontend image go with the backup. Nothing has been"
+        echo "  migrated. Check free space on $BACKUP_DIR (df -h $BACKUP_DIR), then run"
+        echo "  the update again."
+        exit 1   # EXIT trap: no migration ran, so it restores code and image and starts the previous version
     fi
 fi
 rm -f "$DUMP_FILE"
@@ -4948,6 +4896,11 @@ elif ! write_unresolved_marker migrated-not-restored; then
     echo "✗ Could not write $UNRESOLVED_FILE with its start flag and drop-in;"
     echo "  not migrating without them."
     exit 1
+else
+    # The record and the flag are on disk already (state_write); the drop-in
+    # is not written durably. One sync before the migration, so that a power
+    # cut during it finds all three.
+    sync
 fi
 MIGRATION_STARTED=1
 run_as_user "$PIXI_BIN" run db-upgrade
@@ -5005,6 +4958,7 @@ systemctl start captua
 fail_point started
 echo "  Waiting up to ${HEALTH_TIMEOUT}s for the backend to answer /health..."
 if wait_for_health "$HEALTH_TIMEOUT"; then
+    end_nginx_page
     NEW_SERVED=1
     echo "  Service running and the backend answers /health ✓"
     fail_point served
@@ -5063,20 +5017,24 @@ elif [ "$RENAMED" -eq 1 ]; then
 # Never write "unknown" — that would destroy a valid record (from
 # provisioning or a previous update) and break the next rollback.
 elif [ "$CURRENT_SHA" != "unknown" ]; then
-    echo "$CURRENT_SHA" > "$LAST_DEPLOYED_SHA_FILE"
+    # Without it the next update would take the previous version as the one
+    # to restore, over this version's database: the run stops, with the
+    # record kept, as after any failure once the new version has started.
+    if ! state_write 644 "$LAST_DEPLOYED_SHA_FILE" "$CURRENT_SHA"$'\n'; then
+        echo "✗ Could not write $LAST_DEPLOYED_SHA_FILE, the record of the version"
+        echo "  deployed. Check free space on $BACKUP_DIR (df -h $BACKUP_DIR)."
+        exit 1
+    fi
     # Immediately after: from here the deploy record names what is running.
     clear_unresolved_marker
     # Record the image that is serving now, against this commit, where the
     # provenance is known. Best-effort: a missing record only makes a later
-    # rollback report the image as unknown.
+    # rollback report the image as unknown, and the version is serving.
     DEPLOYED_IMAGE="$(frontend_image_id || true)"
-    if [ -n "$DEPLOYED_IMAGE" ] && {
-        echo "sha: $CURRENT_SHA"
-        echo "image: $DEPLOYED_IMAGE"
-    } > "$LAST_DEPLOYED_FRONTEND_FILE" 2>/dev/null; then
-        :
-    else
-        rm -f "$LAST_DEPLOYED_FRONTEND_FILE" || true
+    if [ -z "$DEPLOYED_IMAGE" ] || ! state_write 644 "$LAST_DEPLOYED_FRONTEND_FILE" "sha: $CURRENT_SHA"$'\n'"image: $DEPLOYED_IMAGE"$'\n'; then
+        state_remove "$LAST_DEPLOYED_FRONTEND_FILE" 2>/dev/null || rm -f "$LAST_DEPLOYED_FRONTEND_FILE" || true
+        echo "  ⚠ The frontend image serving $CURRENT_SHA could not be recorded in"
+        echo "    $LAST_DEPLOYED_FRONTEND_FILE; a rollback to it will leave the image as it is."
     fi
 else
     echo "⚠ Could not resolve the installed commit; last-deployed-SHA left unchanged."

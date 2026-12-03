@@ -1,4 +1,4 @@
-# Version: 0.3.0
+# Version: 0.4.0
 
 import logging
 import os
@@ -103,6 +103,11 @@ class Settings(BaseSettings):
     # which the journal records on the appliance (app.core.logging_setup).
     # LOG_DIR above is something else: the rotating capture logs' folder.
     LOG_LEVEL: str = Field(default="INFO", validation_alias=_names("LOG_LEVEL"))
+    # On: the gphoto2 backend keeps each camera's last libgphoto2 log lines in
+    # memory and writes them to LOG_DIR/camera-logs when a capture fails or
+    # times out (capture.backends.camera_log_lines, which states the caps).
+    # Off: no libgphoto2 log callback is registered and nothing is written.
+    CAMERA_LOG_LINES: bool = Field(default=True, validation_alias=_names("CAMERA_LOG_LINES"))
     
     PROJECTS_ROOT: str = ""
     # The camera driver: picamera2, subprocess, gphoto2 or chdk. Unset: the
@@ -118,6 +123,12 @@ class Settings(BaseSettings):
     BOOTSTRAP_TOKEN: str = ""
     ACCESS_TOKEN_EXPIRE_SECONDS: int = 28800  # 8 hours
     CORS_ORIGINS: list[str] = ["http://localhost:5173", "http://localhost:3000"]
+    # The proxies whose X-Real-IP and X-Forwarded-For name the client, as
+    # comma-separated addresses or networks: nginx, which reaches the backend
+    # from the appliance's Docker network (docker-compose.pi.yml). For any
+    # other peer the sign-in lockout counts the peer's own address
+    # (app.api.auth._client_ip).
+    TRUSTED_PROXIES: str = Field(default="172.30.0.0/24", validation_alias=_names("TRUSTED_PROXIES"))
     
     EXPORTS_ROOT: str = Field(default="", validation_alias=_names("EXPORTS_DIR"))
     # Application-level cap on uploaded image size. Defends the SD even if nginx (client_max_body_size 100m) is not in front of the app. Enforced while streaming.

@@ -1,4 +1,4 @@
-# Version: 0.3.1
+# Version: 0.4.0
 
 import json
 import logging
@@ -13,7 +13,8 @@ from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi import Path as PathParam
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator, model_validator
+from pydantic import (BaseModel, ConfigDict, Field, SecretStr, StrictBool, StringConstraints, field_validator,
+                      model_validator)
 from sqlalchemy.orm import Session
 
 from app.api.auth import RoleChecker, get_current_user
@@ -228,6 +229,14 @@ class CaptureKeyUpdate(BaseModel):
     capture_key: Optional[CaptureChord]
 
 
+def _unit_body(db: Session) -> dict:
+    """The GET /system/unit body: the unit mode's (app.core.unit_mode.as_api) and the release as `version`."""
+    from app.core import unit_mode
+    from app.core.version import release_version
+
+    return {**unit_mode.as_api(db), "version": release_version()}
+
+
 @router.get("/unit")
 def get_unit(
     current_user: User = Depends(allow_read_only),
@@ -247,20 +256,26 @@ def get_unit(
     `keptVolumes` lists every volume Captua keeps on the unit (NEH-320) as
     {id, name, files}, `files` being the count it would copy offsite.
     `colourCardShots` is whether operators are asked for colour card shots
-    (app.core.colour_card).
+    (app.core.colour_card). `modeSetBy` is the username of the admin whose
+    switch stored the current mode, and `modeSetAt` when it was stored (ISO
+    8601, UTC, with its offset); `modeSetBy` is null for the mode the unit
+    wrote itself at start-up, and both are null for a mode stored before
+    they were recorded. `version` is the Captua release the unit runs
+    (app.core.version.release_version).
 
     The testing account receives the same keys, with the mode and the
     projects setting (`mode`, `projectsEnabled`) only: `projectsShown` is
     true, since the account always works in its own projects and never in
     the default project, `defaultProjectId` is null and `prerequisites`
-    and `keptVolumes` are empty, since they name or count real work.
+    and `keptVolumes` are empty, since they name or count real work, and
+    `modeSetBy` is null, since it names an account of the unit.
     """
-    from app.core import unit_mode
     from app.core.testing_space import TESTING_ROLE
 
-    body = unit_mode.as_api(db)
+    body = _unit_body(db)
     if current_user.role == TESTING_ROLE:
-        body = {**body, "projectsShown": True, "defaultProjectId": None, "prerequisites": [], "keptVolumes": []}
+        body = {**body, "projectsShown": True, "defaultProjectId": None, "prerequisites": [], "keptVolumes": [],
+                "modeSetBy": None}
     return body
 
 
@@ -280,7 +295,9 @@ def put_unit(
     `mode_changed` when another change was committed meanwhile. Switching down from fisqua tells Fisqua the new mode, best
     effort. `projectsEnabled` is stored in any mode, and matters only in
     offline mode. Each change is logged: `unit_mode_changed`,
-    `unit_projects_changed`.
+    `unit_projects_changed`. A change of the stored mode records the admin
+    and the time as `modeSetBy` and `modeSetAt`; any other change, or one
+    that repeats the current mode, leaves them as they are.
 
     Leaving offline mode while volumes are kept on the unit (NEH-320) needs
     `keptVolumes`: absent, a 409 with the problem `kept_volumes_decision`
@@ -309,7 +326,7 @@ def put_unit(
         unit_mode.set_default_language(db, payload.defaultLanguage, actor=current_user.username)
     if payload.colourCardShots is not None:
         unit_mode.set_colour_card_shots(db, payload.colourCardShots, actor=current_user.username)
-    return unit_mode.as_api(db)
+    return _unit_body(db)
 
 
 @router.put("/unit/capture-key")
@@ -328,7 +345,85 @@ def put_capture_key(
 
     chord = payload.capture_key.model_dump() if payload.capture_key is not None else None
     unit_mode.set_capture_key(db, chord, actor=current_user.username)
-    return unit_mode.as_api(db)
+    return _unit_body(db)
+
+
+# ---------------------------------------------------------------------------
+# The unit's time zone (app.core.timezone; set through the helper's set-timezone)
+# ---------------------------------------------------------------------------
+
+_TIMEZONE_REFUSALS = {
+    "unknown_zone": "This unit does not know that time zone.",
+    "timezone_unavailable": "This unit's system helper cannot set the time zone.",
+    "timezone_set_failed": "The time zone could not be changed.",
+}
+
+
+# Held across each PUT's read before, set, read after and audit entry, so that
+# each entry's "from" and "to" are that request's own. The route is a plain
+# def, which FastAPI runs on its thread pool, in the one uvicorn process the
+# unit runs; a threading lock serialises those threads.
+_timezone_lock = threading.Lock()
+
+
+def _timezone_refused(code: str, status: int) -> HTTPException:
+    return HTTPException(status_code=status, detail={"code": code, "message": _TIMEZONE_REFUSALS[code]})
+
+
+class TimezoneUpdate(BaseModel):
+    """The body of PUT /system/timezone: a zone name, a JSON string. Required."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    zone: str
+
+
+@router.get("/timezone")
+def get_timezone(current_user: User = Depends(allow_read_only)):
+    """The unit's time zone, for every role and the testing account.
+
+    `zone` is the zone the unit is set to, read without root, or null when
+    it cannot be read; `zones` is every name `timedatectl list-timezones`
+    gives, empty when it cannot be read (app.core.timezone). `canSet` is
+    true when the caller is an admin and the installed helper has the
+    `set-timezone` verb.
+    """
+    from app.core import system_helper, timezone
+
+    can_set = current_user.role == "admin" and system_helper.supports(system_helper.SET_TIMEZONE)
+    return {"zone": timezone.current_zone(), "zones": timezone.zones(), "canSet": can_set}
+
+
+@router.put("/timezone")
+def put_timezone(
+    payload: TimezoneUpdate,
+    current_user: User = Depends(allow_admin),
+    db: Session = Depends(get_db_dependency),
+):
+    """Set the unit's time zone through `sudo HELPER set-timezone <zone>`. Admin only.
+
+    Refused, with nothing run, as 422 `unknown_zone` when `zone` is not in
+    the list `timedatectl list-timezones` gives at the time of the request,
+    and as 503 `timezone_unavailable` when the installed helper lacks the
+    verb. A helper that exits non-zero is 500 `timezone_set_failed`; its
+    output goes to the log and never into the response. On success the
+    answer is {zone}, the zone read again after the set, and the change is
+    logged `unit_timezone_changed` with the admin and `<before> -> <after>`.
+    One PUT at a time reads, sets, reads again and logs (_timezone_lock).
+    """
+    from app.core import audit, system_helper, timezone
+
+    if payload.zone not in timezone.zones():
+        raise _timezone_refused("unknown_zone", 422)
+    if not system_helper.supports(system_helper.SET_TIMEZONE):
+        raise _timezone_refused("timezone_unavailable", 503)
+    with _timezone_lock:
+        before = timezone.current_zone()
+        if not system_helper.run(system_helper.SET_TIMEZONE, payload.zone):
+            raise _timezone_refused("timezone_set_failed", 500)
+        after = timezone.current_zone()
+        audit.log_event(db, level="INFO", category="system", action="unit_timezone_changed",
+                        actor=current_user.username, detail=f"{before} -> {after}")
+    return {"zone": after}
 
 
 # ---------------------------------------------------------------------------
@@ -527,6 +622,7 @@ _PAIRING_REFUSALS = {
     "script_too_old": "The unit's provisioning script cannot replace its storage credential; the unit must be updated.",
     "not_renewable": "There is no lapsed code to replace.",
     "restart_required": "A link was written or may have been; restart the unit before asking for a new code.",
+    "offsite_save_running": "Offsite settings are being saved; try again when that ends.",
     "unit_name": "The unit name must be 1 to 64 characters.",
 }
 
@@ -571,7 +667,7 @@ def start_pairing(
     422 `unit_name` for a name that is not 1 to 64 characters. 409 with
     {code, message} when the unit may not pair now: `mode_not_eligible`,
     `busy_capturing`, `offsite_held`, `rclone_missing`, `script_missing`,
-    `script_too_old`, `restart_required`, `device_id_missing`, `device_id_invalid`,
+    `script_too_old`, `restart_required`, `offsite_save_running`, `device_id_missing`, `device_id_invalid`,
     `device_id_unreadable`. A session already running is returned as it is.
     """
     from app.core import fisqua_pairing, fisqua_pairing_service
@@ -675,6 +771,14 @@ def _parse_lsblk() -> list[dict]:
 
     _walk(data.get("blockdevices", []))
     return partitions
+
+
+def _require_captua_mount(target: Path, message: str) -> None:
+    """HTTPException 400 unless `target` resolves under _MOUNT_BASE: a path Captua mounted."""
+    try:
+        target.resolve().relative_to(_MOUNT_BASE.resolve())
+    except ValueError:
+        raise HTTPException(status_code=400, detail=message) from None
 
 
 class MountRequest(BaseModel):
@@ -851,10 +955,7 @@ def unmount_device(
     target = Path(body.mountpoint)
 
     # Only allow unmounting paths we own - must be under _MOUNT_BASE
-    try:
-        target.resolve().relative_to(_MOUNT_BASE.resolve())
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Only paths Captua mounted can be unmounted.")
+    _require_captua_mount(target, "Only paths Captua mounted can be unmounted.")
     _refuse_usb_copy_drive(path=target)
 
     # No drive is unmounted while an adoption is running or unfinished
@@ -1049,6 +1150,119 @@ def reset_storage(
 
     from app.core.storage_override import get_storage_override  # should be None now
     return {"projects_path": str(settings.projects_dir), "message": "Reverted to the default storage."}
+
+
+# ---------------------------------------------------------------------------
+# Offsite settings without a terminal (NEH-341, app.core.offsite_settings)
+# ---------------------------------------------------------------------------
+
+class OffsiteForm(BaseModel):
+    """The form's five values and whether a different storage key on the unit is to be replaced.
+
+    The key id and the key are SecretStr, so that the model's repr and str hold neither.
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    bucketName: str
+    applicationKeyId: SecretStr
+    applicationKey: SecretStr
+    tenant: str
+    cataloguePublicKey: str
+    replace: StrictBool = False
+
+
+class OffsiteImport(BaseModel):
+    """A drive Captua mounted, holding captua-offsite.txt at its top level."""
+    model_config = ConfigDict(extra="forbid")
+
+    mountpoint: str
+    replace: StrictBool = False
+
+
+def _offsite_refused(exc) -> HTTPException:
+    return HTTPException(status_code=exc.status, detail=exc.detail())
+
+
+@router.get("/offsite")
+def get_offsite_settings(current_user: User = Depends(allow_admin)):
+    """The unit's offsite settings. Admin only. Never the application key.
+
+    {configured, bucketName, tenant, applicationKeyId, cataloguePublicKey,
+    restartRequired}: read from this process's settings and the rclone
+    config's [b2unit]; `restartRequired` while a provisioning run may have
+    changed them (app.core.restart_latch).
+    """
+    from app.core import offsite_settings
+
+    return offsite_settings.current()
+
+
+@router.get("/offsite/template")
+def get_offsite_template(current_user: User = Depends(allow_admin)):
+    """The settings file to fill in, as captua-offsite.txt. Admin only. Holds no value."""
+    from fastapi.responses import PlainTextResponse
+    from app.core import offsite_settings
+
+    return PlainTextResponse(offsite_settings.template_text(), headers={
+        "Content-Disposition": f'attachment; filename="{offsite_settings.STICK_FILE}"'})
+
+
+@router.post("/offsite")
+def save_offsite_settings(
+    body: OffsiteForm,
+    current_user: User = Depends(allow_admin),
+    db: Session = Depends(get_db_dependency),
+):
+    """Save the five values typed at the unit. Admin only.
+
+    {outcome: `restarting` | `restart_needed` | `unchanged`, stickFile:
+    null} after a verified save; `unchanged` when nothing needed changing
+    (no restart). A refusal is 422 for a value (`empty_value`,
+    `bad_value`, with `key` naming the file's key: BUCKET_NAME,
+    APPLICATION_KEY_ID, APPLICATION_KEY, TENANT, CATALOGUE_PUBLIC_KEY) and
+    409 otherwise, with {code, message} (app.core.offsite_settings):
+    `pairing_running`, `offsite_save_running`, `fisqua_linked`,
+    `no_memory_directory`, `listing_failed`, `saved_credential_unusable`
+    among them.
+    `replace` is needed when the unit has a different storage key.
+    """
+    from app.core import offsite_settings
+
+    fields = {"BUCKET_NAME": body.bucketName, "APPLICATION_KEY_ID": body.applicationKeyId.get_secret_value(),
+              "APPLICATION_KEY": body.applicationKey.get_secret_value(), "TENANT": body.tenant,
+              "CATALOGUE_PUBLIC_KEY": body.cataloguePublicKey}
+    try:
+        return offsite_settings.save_form(db, fields, replace=body.replace, actor=current_user.username)
+    except offsite_settings.Refused as exc:
+        raise _offsite_refused(exc) from None
+
+
+@router.post("/offsite/import")
+def import_offsite_settings(
+    body: OffsiteImport,
+    current_user: User = Depends(allow_admin),
+    db: Session = Depends(get_db_dependency),
+):
+    """Import captua-offsite.txt from a drive Captua mounted. Admin only.
+
+    `not_a_drive` (400) unless the path, taken as written and never
+    resolved, names a mount point directly under the mounts base
+    (offsite_settings.open_stick). Otherwise as POST /system/offsite, with
+    the file's own refusals (422: `file_missing`, `file_not_regular`,
+    `file_too_large`, `file_unreadable`, `file_not_deletable`,
+    `file_not_text`, `bad_line` and `unknown_key` with `line`,
+    `duplicate_key`, `missing_key`); every refusal past the path carries
+    stickFile `kept`. After a verified save the stick's copy is deleted:
+    stickFile `deleted`, or `not_deleted` when that failed or the file
+    there is no longer the one read.
+    """
+    from app.core import offsite_settings
+
+    try:
+        return offsite_settings.import_stick(db, body.mountpoint, base=_MOUNT_BASE, replace=body.replace,
+                                             actor=current_user.username)
+    except offsite_settings.Refused as exc:
+        raise _offsite_refused(exc) from None
 
 
 # ---------------------------------------------------------------------------

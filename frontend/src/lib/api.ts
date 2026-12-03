@@ -1,4 +1,4 @@
-// Version: 0.3.0
+// Version: 0.4.0
 
 import { browser } from '$app/environment';
 import { goto } from '$app/navigation';
@@ -17,6 +17,7 @@ import {
 } from './colour-card';
 import { m } from './i18n';
 import { authStore } from './stores/auth';
+import { writeSignedOutMark } from './stores/signed-out';
 import { sessionRenewals } from './session-keepalive';
 
 /**
@@ -140,8 +141,12 @@ const SESSION_EXEMPT_ENDPOINTS = ['/auth/login', '/auth/password-reset'];
 
 // Whether a failed response means this tab's session is dead and must be
 // cleared. Shared by apiRequest() and apiRequestBlob(); the reasoning is in
-// the comment above its use in apiRequest().
-function isDeadSession(status: number, endpoint: string): boolean {
+// the comment above its use in apiRequest(). A request whose signal was
+// aborted (by its caller, or by its time limit) has no say: its caller has
+// stopped listening, and a 401 for it can arrive after a sign-in that the
+// clearing would undo (NEH-415).
+function isDeadSession(status: number, endpoint: string, signal?: AbortSignal | null): boolean {
+	if (signal?.aborted) return false;
 	if (status !== 401) return false;
 	if (SESSION_EXEMPT_ENDPOINTS.some((p) => endpoint.startsWith(p))) return false;
 	return authStore.isAuthenticated();
@@ -189,6 +194,14 @@ export const HEALTH_REQUEST_TIMEOUT_MS = 15_000;
 // renewal in flight before it sends its logout (see signOut below): a
 // renewal nobody answers holds a sign-out back by at most this.
 export const SESSION_REFRESH_TIMEOUT_MS = 10_000;
+// POST /system/offsite and /system/offsite/import (NEH-341) answer when the
+// save has ended, which the backend bounds at 28 minutes: the listing of the
+// bucket (60 s), the stop of the schedulers and offsite jobs (600 s), the
+// provisioning script (900 s, then 30 s after SIGTERM and 30 s after
+// SIGKILL) and the listing with the saved config (60 s)
+// (app/core/offsite_settings.py, provision_runner.py,
+// fisqua_pairing_service.STOP_BOUND_SECONDS). This limit is above that bound.
+export const OFFSITE_SAVE_TIMEOUT_MS = 30 * 60_000;
 // POST /system/power answers once the order is logged; the helper that
 // carries it out (bounded at 30 s) runs after the answer.
 export const POWER_REQUEST_TIMEOUT_MS = 60_000;
@@ -385,7 +398,7 @@ async function sendApiRequest<T>(endpoint: string, options: RequestInit): Promis
 		// Only meaningful in the browser: clears the stale/rejected session and
 		// routes to /login so the UI never keeps rendering as a broken
 		// "logged-in" shell against a session the backend has already rejected.
-		if (isDeadSession(response.status, endpoint) && browser) {
+		if (isDeadSession(response.status, endpoint, options.signal) && browser) {
 			endDeadSession();
 		}
 
@@ -440,7 +453,7 @@ async function sendApiRequestBlob(
 			? (detail as { message?: string }).message || JSON.stringify(detail)
 			: String(detail);
 
-		if (isDeadSession(response.status, endpoint) && browser) {
+		if (isDeadSession(response.status, endpoint, options.signal) && browser) {
 			endDeadSession();
 		}
 
@@ -543,6 +556,7 @@ export const authApi = {
 			method: 'POST',
 			body: JSON.stringify(data)
 		});
+		writeSignedOutMark(false);
 		sessionRenewals.resume();
 	},
 
@@ -564,9 +578,12 @@ export const authApi = {
 	 * afterwards whatever the answer, and also when the backend cannot be
 	 * reached or does not answer within LOGOUT_TIMEOUT_MS; the cookie then
 	 * stays until it expires. At most SESSION_REFRESH_TIMEOUT_MS plus
-	 * LOGOUT_TIMEOUT_MS in all.
+	 * LOGOUT_TIMEOUT_MS in all. The sign-out mark (stores/signed-out.ts) is
+	 * set first, so a cookie the backend did not delete restores no session;
+	 * a successful login() clears it.
 	 */
 	async logout(): Promise<void> {
+		writeSignedOutMark(true);
 		return signOut(
 			(async () => {
 				await sessionRenewals.stop();
@@ -610,10 +627,11 @@ export const usersApi = {
 	 * Get the authenticated user's own profile (including role).
 	 * Used to validate the session cookie — on session start/reload and
 	 * after login — since /users/me requires a valid, active-user session
-	 * and 401s otherwise.
+	 * and 401s otherwise. `signal` cancels the request; a cancelled request
+	 * ends no session, whatever it is answered (isDeadSession).
 	 */
-	async me(): Promise<User> {
-		return apiRequest<User>('/users/me');
+	async me(signal?: AbortSignal): Promise<User> {
+		return apiRequest<User>('/users/me', signal ? { signal } : {});
 	},
 
 	/** Store the signed-in person's own language (any role); returns the user. */
@@ -813,7 +831,7 @@ export interface Collection {
 	created_by?: string;
 	created_at: string;
 	updated_at?: string;
-	archival_metadata?: { [key: string]: any };
+	archival_metadata?: { [key: string]: string };
 	// Volume identity (exchange contract 1.1 §3), from CollectionRead.
 	// filename_stem: the lowercase slug every file name in the volume starts
 	// with; null on a volume created before stems existed, which cannot
@@ -884,7 +902,7 @@ export interface CreateCollectionData extends VolumeIdentityData {
 	project_id?: number;
 	parent_collection_id?: number;
 	created_by?: string;
-	archival_metadata?: { [key: string]: any };
+	archival_metadata?: { [key: string]: string };
 	// Keep the new volume on the unit (NEH-320); admin only outside offline
 	// mode, where every new volume is kept whatever is sent.
 	kept_on_unit?: boolean;
@@ -895,7 +913,7 @@ export interface UpdateCollectionData extends VolumeIdentityData {
 	description?: string;
 	collection_type?: string;
 	parent_collection_id?: number;
-	archival_metadata?: { [key: string]: any };
+	archival_metadata?: { [key: string]: string };
 }
 
 // ============================================================================
@@ -1876,6 +1894,11 @@ export interface CameraDevice {
 	// one parity, a body with no identity); null when it is ready. Absent
 	// from a backend that predates it.
 	error?: string | null;
+	// NEH-363: the page parity on a CHDK body's card ("odd", "even", null
+	// for none; null on other backends), and the body's USB serial, null
+	// where the backend cannot read one.
+	side?: 'odd' | 'even' | null;
+	serial?: string | null;
 }
 
 // NEH-342: the page a camera photographs.
@@ -1928,6 +1951,9 @@ export interface CaptureRequest {
 	// (NEH-401, src/lib/capture-check.ts): the backend stores it with the
 	// capture, and camerasApi.captureRequest asks for it.
 	client_capture_id?: string;
+	// True takes the capture while a lens reads AF, for this request only
+	// ("Capture anyway"); otherwise the backend refuses 409 lens_on_af (NEH-335).
+	allow_lens_af?: boolean;
 }
 
 export interface DualCaptureRequest {
@@ -1949,6 +1975,8 @@ export interface DualCaptureRequest {
 	expected_image_ids?: number[];
 	// As in CaptureRequest (NEH-401).
 	client_capture_id?: string;
+	// As in CaptureRequest (NEH-335).
+	allow_lens_af?: boolean;
 }
 
 export interface CaptureResponse {
@@ -1957,7 +1985,7 @@ export interface CaptureResponse {
 	file_paths?: string[];
 	record_id?: number;
 	image_ids?: number[];
-	timing?: any;
+	timing?: unknown;
 	error?: string;
 	// True when the answer is the capture stored earlier under the request's
 	// client_capture_id, not a new picture.
@@ -2341,6 +2369,23 @@ export const camerasApi = {
 			}
 			throw err;
 		}
+	},
+
+	/**
+	 * Write a page parity, and with it an identity, onto a CHDK body's card
+	 * (POST /cameras/side/{n}, NEH-363). Administrators only. Answers the
+	 * device list after the write, in which the body has usually moved
+	 * index. Refusals keep the backend's status: 409 when another connected
+	 * body shoots that parity, 404 when no body is at that index, 501 on
+	 * another backend, 502 when the write failed, 503 when the cameras are
+	 * unavailable.
+	 */
+	async assignSide(cameraIndex: number, side: 'odd' | 'even'): Promise<CameraDevice[]> {
+		return apiRequest<CameraDevice[]>(`/cameras/side/${cameraIndex}`, {
+			timeoutMs: CAMERA_REQUEST_TIMEOUT_MS,
+			method: 'POST',
+			body: JSON.stringify({ side })
+		});
 	},
 
 	/**
@@ -2777,6 +2822,9 @@ export interface CameraKindWire {
 	available: { [K in CameraKindName]: boolean };
 	mixed: boolean;
 	mismatch: boolean;
+	// The CAMERA_BACKEND the backend set aside at its start because it names
+	// no driver (NEH-405); absent from a backend before 0.4.0.
+	ignored_environment?: string | null;
 }
 
 /** The answer to PUT and DELETE /system/camera-kind; `kind` is null after a DELETE. */
@@ -2875,6 +2923,42 @@ export interface StorageDevice {
 	label: string | null;
 	removable: boolean;
 	type: string;
+}
+
+/**
+ * GET /system/offsite (NEH-341), admin only: the unit's offsite settings,
+ * from the backend process's settings and the rclone config. The
+ * application key is never in it. `restartRequired` while a provisioning
+ * run may have changed the settings that process read.
+ */
+export interface OffsiteSettings {
+	configured: boolean;
+	bucketName: string | null;
+	tenant: string | null;
+	applicationKeyId: string | null;
+	cataloguePublicKey: string | null;
+	restartRequired: boolean;
+}
+
+/** The five values of POST /system/offsite, and whether a different stored key is replaced. */
+export interface OffsiteForm {
+	bucketName: string;
+	applicationKeyId: string;
+	applicationKey: string;
+	tenant: string;
+	cataloguePublicKey: string;
+	replace: boolean;
+}
+
+/**
+ * The answer of a verified save. `stickFile` is null for the form; for an
+ * import, whether Captua deleted captua-offsite.txt from the stick. A
+ * refusal is an ApiError whose detail is {code, message, key?, line?,
+ * stickFile?}: 400 `not_a_drive`, 422 for a value or the file, 409 otherwise.
+ */
+export interface OffsiteSaveResult {
+	outcome: 'restarting' | 'restart_needed' | 'unchanged';
+	stickFile: 'deleted' | 'not_deleted' | null;
 }
 
 /**
@@ -3257,6 +3341,24 @@ export interface UnitSettings {
 	} | null;
 	/** Whether operators are asked for colour card shots (NEH-340); absent from an older backend. */
 	colourCardShots?: boolean;
+	/** Who chose the mode (NEH-373); null when Captua chose it or nobody knows, and always for the testing account. */
+	modeSetBy?: string | null;
+	/** When the mode was chosen, ISO 8601 UTC (NEH-373); null when nobody knows. */
+	modeSetAt?: string | null;
+	/** The unit's Captua release (NEH-347); "unknown" when it cannot be read. Absent from an older backend. */
+	version?: string;
+}
+
+/**
+ * GET /system/timezone (NEH-347, every signed-in role): the zone the unit
+ * keeps, null when it cannot be read; the zones the unit lists; and whether
+ * this caller can set it (an administrator, on a unit whose helper has the
+ * verb).
+ */
+export interface UnitTimezone {
+	zone: string | null;
+	zones: string[];
+	canSet: boolean;
 }
 
 /** A volume Captua keeps on the unit: `files` is the count it would copy offsite. */
@@ -3369,6 +3471,23 @@ export const systemApi = {
 		});
 	},
 
+	/** The unit's time zone, the zones it lists and whether the caller can set it (NEH-347). */
+	async getTimezone(): Promise<UnitTimezone> {
+		return apiRequest<UnitTimezone>('/system/timezone');
+	},
+
+	/**
+	 * Set the unit's time zone (admin); answers the zone read back after the
+	 * set. A refusal carries `detail.code`: 422 unknown_zone, 503
+	 * timezone_unavailable, 500 timezone_set_failed.
+	 */
+	async setTimezone(zone: string): Promise<{ zone: string | null }> {
+		return apiRequest<{ zone: string | null }>('/system/timezone', {
+			method: 'PUT',
+			body: JSON.stringify({ zone })
+		});
+	},
+
 	/** The unit's mode and projects setting, for every role. */
 	async unit(): Promise<UnitSettings> {
 		return apiRequest<UnitSettings>('/system/unit');
@@ -3448,6 +3567,44 @@ export const systemApi = {
 				timeoutMs: SLOW_REQUEST_TIMEOUT_MS
 			})
 		);
+	},
+
+	/** The unit's offsite settings (NEH-341), admin only; never the application key. */
+	async getOffsite(signal?: AbortSignal): Promise<OffsiteSettings> {
+		return apiRequest<OffsiteSettings>('/system/offsite', { signal });
+	},
+
+	/** The settings file to fill in, captua-offsite.txt, as a download link; it holds no value. */
+	offsiteTemplateUrl(): string {
+		return `${getApiBase()}/system/offsite/template`;
+	},
+
+	/**
+	 * Save the five values typed at the unit. The application key travels in
+	 * this body only. `signal` lets the caller end the request (the card does
+	 * when it is unmounted).
+	 */
+	async saveOffsite(form: OffsiteForm, signal?: AbortSignal): Promise<OffsiteSaveResult> {
+		return apiRequest<OffsiteSaveResult>('/system/offsite', {
+			method: 'POST',
+			body: JSON.stringify(form),
+			timeoutMs: OFFSITE_SAVE_TIMEOUT_MS,
+			signal
+		});
+	},
+
+	/** Import captua-offsite.txt from a drive mounted directly under the mounts base. */
+	async importOffsite(
+		mountpoint: string,
+		replace: boolean,
+		signal?: AbortSignal
+	): Promise<OffsiteSaveResult> {
+		return apiRequest<OffsiteSaveResult>('/system/offsite/import', {
+			method: 'POST',
+			body: JSON.stringify({ mountpoint, replace }),
+			timeoutMs: OFFSITE_SAVE_TIMEOUT_MS,
+			signal
+		});
 	},
 
 	async getLogs(params?: {
@@ -3679,6 +3836,24 @@ export interface NetworkStatus {
 	problems: NetworkStatusProblem[];
 }
 
+/**
+ * GET /network/tailscale: the unit's Tailscale, by which the support team
+ * reaches it. `state` is Tailscale's BackendState (NoState, NeedsLogin,
+ * NeedsMachineAuth, Stopped, Starting, Running); `health` counts the
+ * problems Tailscale reports. Not installed: installed false, every other
+ * field null, empty or 0. A Tailscale that does not answer is a 503 with
+ * the problem `tailscale_unavailable`.
+ */
+export interface TailscaleStatus {
+	installed: boolean;
+	state: string | null;
+	online: boolean | null;
+	name: string | null;
+	addresses: string[];
+	health: number;
+	needs_login: boolean | null;
+}
+
 export type WifiSecurity = 'open' | 'password' | 'enterprise';
 
 export interface WifiNetwork {
@@ -3758,6 +3933,7 @@ export type WifiJoinRequest =
  *   of a forget of the network in use is often lost with the link, and a
  *   forget given up is treated as of unknown outcome and the state read
  *   again, so a shorter wait costs nothing.
+ * - tailscale: 5 s. It is polled with the status (stores/remote-access).
  */
 export const NETWORK_LIMITS_MS = {
 	status: 5_000,
@@ -3765,7 +3941,8 @@ export const NETWORK_LIMITS_MS = {
 	rescan: 35_000,
 	join: 10_000,
 	joinState: 5_000,
-	forget: 20_000
+	forget: 20_000,
+	tailscale: 5_000
 } as const;
 
 /** Run `request` with a signal that aborts after `ms`, or when `outer` aborts. */
@@ -3792,6 +3969,13 @@ export const networkApi = {
 	async status(signal?: AbortSignal): Promise<NetworkStatus> {
 		return bounded(NETWORK_LIMITS_MS.status, signal, (s) =>
 			apiRequest<NetworkStatus>('/network/status', { signal: s })
+		);
+	},
+
+	/** GET /network/tailscale: remote access, for the roles that read the status. */
+	async tailscale(signal?: AbortSignal): Promise<TailscaleStatus> {
+		return bounded(NETWORK_LIMITS_MS.tailscale, signal, (s) =>
+			apiRequest<TailscaleStatus>('/network/tailscale', { signal: s })
 		);
 	},
 

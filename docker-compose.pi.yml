@@ -43,6 +43,10 @@ services:
       - "80:80"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      # The update page while an update or a rollback has Captua down
+      # (NEH-411; nginx.conf's @captua_update_page). A tmpfs path, so nothing
+      # in it outlives a reboot; Docker creates it, empty, when it is missing.
+      - /run/captua-nginx-page:/captua-update-page:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

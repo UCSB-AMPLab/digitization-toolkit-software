@@ -4,7 +4,7 @@ Camera registry and hardware identification system.
 Manages physical camera identification, calibration, and configuration
 at a global level (PROJECTS_ROOT/cameras.json).
 
-Version: 0.3.0
+Version: 0.4.0
 """
 import json
 import logging
@@ -13,6 +13,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import Callable, Dict, Optional, List, Tuple
 
+from .rpicam_cameras import libcamera_hardware_id
 from .utils import atomic_write
 
 # Serialises every registry mutation across the whole process. A
@@ -39,6 +40,13 @@ DEFAULT_ORIENTATION = 90
 # role it holds. The two cameras of a unit are mounted mirrored, so the left
 # camera's pictures need 270 and the right camera's 90.
 DEFAULT_ORIENTATION_BY_ROLE = {"left": 270, "right": 90}
+
+# The drivers whose own device list gives the hardware ids: gphoto2 and CHDK
+# hold their bodies over USB, so a second claim here would fail; rpicam-still
+# ("subprocess", the Pi cameras where picamera2 cannot be imported, NEH-455)
+# acquires each camera to list it, so only the driver may list, between its
+# captures. The picamera2 path below reads libcamera's list directly.
+_DRIVERS_THAT_LIST = ("gphoto2", "chdk", "subprocess")
 
 class CameraRegistry:
     """
@@ -184,9 +192,10 @@ class CameraRegistry:
         """
         Get hardware ID and info for a camera at given index.
 
-        Dispatches to the picamera2 helper, or to the backend itself for the
-        backends that own their devices, based on the active CAMERA_BACKEND
-        setting.
+        Dispatches to the picamera2 helper, or to the driver itself for the
+        drivers that list their own devices (_DRIVERS_THAT_LIST), by the
+        driver that serves the active CAMERA_BACKEND setting
+        (capture.service.driver_for).
 
         Args:
             camera_index: Current camera index (0, 1, etc.)
@@ -199,8 +208,8 @@ class CameraRegistry:
             # value with surrounding whitespace cannot pass there and select a
             # different backend here (NEH-268).
             from app.core.config import settings
-            from .service import canonical_backend_name
-            if canonical_backend_name(settings.CAMERA_BACKEND) in ("gphoto2", "chdk"):
+            from .service import driver_for
+            if driver_for(settings.CAMERA_BACKEND) in _DRIVERS_THAT_LIST:
                 return CameraRegistry._hardware_id_from_backend(camera_index)
         except Exception:
             pass
@@ -219,19 +228,8 @@ class CameraRegistry:
             camera_id = info.get('Id', '')
             location = info.get('Location', '')
             
-            # Build stable hardware ID from Id path
-            # Example Id: '/base/axi/pcie@1000120000/rp1/i2c@88000/imx519@1a'
-            # We use the i2c bus identifier (e.g., "88000")
-            if camera_id:
-                id_parts = camera_id.split('/')
-                i2c_part = [p for p in id_parts if p.startswith('i2c@')]
-                if i2c_part:
-                    identifier = i2c_part[0].replace('i2c@', '')
-                    hw_id = f"{model}_{identifier}"
-                else:
-                    hw_id = f"{model}_{id_parts[-1]}"
-            else:
-                hw_id = f"{model}_idx{camera_index}"
+            # The i2c bus from the Id path, as every libcamera driver builds it.
+            hw_id = libcamera_hardware_id(model, camera_id, camera_index)
             
             return hw_id, {
                 "model": model,
@@ -267,12 +265,12 @@ class CameraRegistry:
         detected = {}
         try:
             from app.core.config import settings
-            from .service import canonical_backend_name
-            backend = canonical_backend_name(settings.CAMERA_BACKEND)
+            from .service import driver_for
+            backend = driver_for(settings.CAMERA_BACKEND)
         except Exception:
             backend = "picamera2"
 
-        if backend in ("gphoto2", "chdk"):
+        if backend in _DRIVERS_THAT_LIST:
             # Function-local import: capture.service reaches camera_registry
             # through project_manager, so a module-level import is circular.
             try:

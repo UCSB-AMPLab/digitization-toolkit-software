@@ -25,7 +25,7 @@ G. The image file routes serve a testing image to the testing account and
 
     python -m pytest tests/unit/test_testing_space_access.py
 
-Version: 0.3.0
+Version: 0.4.0
 """
 
 import ast
@@ -167,6 +167,8 @@ ROLE_LISTS_BEFORE = {
     ('GET', '/system/catalogue-backup'): (('admin', 'operator', 'reviewer'),),
     ('GET', '/system/unit'): (('admin', 'operator', 'reviewer'),),
     ('PUT', '/system/unit'): (('admin',),),
+    ('GET', '/system/timezone'): (('admin', 'operator', 'reviewer'),),
+    ('PUT', '/system/timezone'): (('admin',),),
     ('PUT', '/system/unit/capture-key'): (('admin', 'operator'),),
     ('GET', '/system/testing'): (('admin',),),
     ('PUT', '/system/testing'): (('admin',),),
@@ -174,6 +176,10 @@ ROLE_LISTS_BEFORE = {
     ('POST', '/system/testing/clear'): (('admin',),),
     ('GET', '/system/testing/usb'): (('admin',),),
     ('GET', '/system/offsite/retired-keys'): (('admin',),),
+    ('GET', '/system/offsite'): (('admin',),),
+    ('POST', '/system/offsite'): (('admin',),),
+    ('GET', '/system/offsite/template'): (('admin',),),
+    ('POST', '/system/offsite/import'): (('admin',),),
     ('GET', '/system/adoption'): (('admin',),),
     ('POST', '/system/adoption/repair'): (('admin',),),
     ('GET', '/system/adoption/requests/{request_id}'): (('admin',),),
@@ -204,6 +210,7 @@ ROLE_LISTS_BEFORE = {
     ('GET', '/network/wifi/join'): (('admin', 'operator', 'reviewer'),),
     ('POST', '/network/wifi/join'): (('admin', 'operator'),),
     ('DELETE', '/network/wifi/saved/{uuid}'): (('admin', 'operator'),),
+    ('GET', '/network/tailscale'): (('admin', 'operator', 'reviewer'),),
     ('GET', '/health'): (),
 }
 
@@ -350,6 +357,8 @@ FIELD_NOT_MATERIAL = {
     "requestId": "a Fisqua request's id, stored on the placeholders",
     "serverName": "a Wi-Fi network's RADIUS server name",
     "unitName": "the unit's name sent to Fisqua at pairing",
+    "bucketName": "the offsite bucket's name, written to the unit's offsite settings",
+    "applicationKeyId": "the id of the offsite bucket's application key, written to the unit's offsite settings",
     "user_id": "a user account",
     "pair_id": "groups the images of one dual capture; nothing is looked up by it, on any route",
     "client_capture_id": "a client's id for one capture request; the capture routes answer a stored capture "

@@ -81,7 +81,7 @@ def test_duplicate_nonempty_email_is_still_409(client):
         headers=headers,
     )
     assert second.status_code == 409
-    assert "already exists" in second.json()["detail"]
+    assert "already exists" in second.json()["detail"]["message"]
 
 
 def test_duplicate_username_with_no_email_is_409(client):
@@ -95,7 +95,7 @@ def test_duplicate_username_with_no_email_is_409(client):
         headers=headers,
     )
     assert second.status_code == 409
-    assert "already exists" in second.json()["detail"]
+    assert "already exists" in second.json()["detail"]["message"]
 
 
 def test_user_email_column_is_nullable():

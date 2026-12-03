@@ -1,4 +1,4 @@
-# Version: 0.3.0
+# Version: 0.4.0
 
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Path as PathParam, Query, Response
@@ -438,6 +438,9 @@ class CaptureRequest(BaseModel):
 	# With record_id: the ids of the record's current images the retake
 	# replaces; refused with 409 record_changed when they are not (NEH-388).
 	expected_image_ids: Optional[List[int]] = Field(default=None, max_length=MAX_EXPECTED_IMAGE_IDS)
+	# True takes the capture while a lens reads AF, for this request only
+	# (the screen's "Capture anyway"); false is refused 409 lens_on_af (NEH-335).
+	allow_lens_af: bool = False
 
 	@field_validator("rotate_deg")
 	@classmethod
@@ -475,6 +478,8 @@ class DualCaptureRequest(BaseModel):
 	# With record_id: the ids of the record's current images the retake
 	# replaces; refused with 409 record_changed when they are not (NEH-388).
 	expected_image_ids: Optional[List[int]] = Field(default=None, max_length=MAX_EXPECTED_IMAGE_IDS)
+	# As CaptureRequest.allow_lens_af, for both cameras.
+	allow_lens_af: bool = False
 
 	model_config = ConfigDict(populate_by_name=True)
 
@@ -873,6 +878,85 @@ def _setup_report(raw_devices, registry) -> CameraSetupResponse:
 		],
 		confirmed_pair=confirmed_pair,
 	)
+
+
+CAMERA_SETUP_NEEDED = "camera_setup_needed"
+CAMERA_SETUP_NEEDED_MESSAGE = "The cameras' pages are not set. Confirm which page each camera photographs, then capture."
+# The reason a capture's set-up refusal gives when the bodies could not be listed.
+CAMERA_LIST_UNREADABLE = "camera_list_unreadable"
+CAMERA_LIST_UNREADABLE_MESSAGE = "Captua could not read the camera list to check which page each camera photographs. Reload the camera list, then capture."
+
+
+def _refuse_a_capture_while_camera_setup_is_needed() -> None:
+	"""409 camera_setup_needed while the cameras' pages are not set, or when the camera list cannot be read.
+
+	The check GET /cameras/setup reports (_setup_report), on one listing of
+	the backend's bodies: one list_devices call per capture request, beside
+	the one default_camera_config_from_registry makes for each camera on
+	the gphoto2 and CHDK backends. The detail's `reasons` are the setup
+	report's reason codes, or `camera_list_unreadable` when the listing
+	fails or the capture system cannot be reached. Every page capture,
+	retakes and inserts included, is checked; the camera check's test
+	captures are not. Called after the volume and retake refusals, before
+	the unit's turn lock is taken, any number taken or any camera touched.
+	"""
+	try:
+		from capture.service import get_backend
+		raw_devices = get_backend().list_devices()
+	except Exception as exc:
+		logger.warning(f"Listing cameras for the capture's set-up check failed: {exc!r}")
+		raise HTTPException(status_code=409, detail={
+			"code": CAMERA_SETUP_NEEDED,
+			"message": CAMERA_LIST_UNREADABLE_MESSAGE,
+			"reasons": [CAMERA_LIST_UNREADABLE],
+		})
+	report = _setup_report(raw_devices, _get_camera_registry())
+	if report.needs_setup:
+		raise HTTPException(status_code=409, detail={
+			"code": CAMERA_SETUP_NEEDED,
+			"message": CAMERA_SETUP_NEEDED_MESSAGE,
+			"reasons": [reason.code for reason in report.reasons],
+		})
+
+
+LENS_ON_AF = "lens_on_af"
+LENS_ON_AF_MESSAGE = "A camera's lens is on AF. Set it to MF, or send the capture again allowing AF."
+
+
+def _refuse_a_capture_while_a_lens_reads_af(camera_indices: List[int], allowed: bool) -> None:
+	"""409 lens_on_af while the lens of any of *camera_indices* reads AF, unless the request allows it (NEH-335).
+
+	Each camera the capture would trigger is read live
+	(capture.service.lens_reads_af), one after the other. The detail's
+	`cameras` are the indices that read AF. A camera that cannot tell
+	(None) refuses nothing. `allowed` is the request's allow_lens_af: no
+	camera is read and nothing is kept for a later request. Every page
+	capture, retakes and inserts included, is checked; the test captures
+	are not. Called after the set-up and colour card refusals, before the
+	unit's turn lock is taken, any number taken or any shutter fired.
+	"""
+	if allowed:
+		return
+	from capture.service import lens_reads_af
+	on_af = [i for i in camera_indices if lens_reads_af(i) is True]
+	if on_af:
+		raise HTTPException(status_code=409, detail={
+			"code": LENS_ON_AF,
+			"message": LENS_ON_AF_MESSAGE,
+			"cameras": on_af,
+		})
+
+
+def _refuse_a_page_before_its_colour_card_shots(db: Session, collection_id: int, retake_record: Optional[Record]) -> None:
+	"""409 colour_card_pending for a new page while the volume's colour card shots are due (app.core.colour_card).
+
+	A retake is never refused. Called after the volume refusals, with the
+	volume's row locked, before any number is taken or camera touched.
+	"""
+	if retake_record is not None:
+		return
+	from app.core import colour_card
+	colour_card.refuse_page_while_pending(db, db.get(Collection, collection_id))
 
 
 @router.get("/setup", response_model=CameraSetupResponse)
@@ -1747,6 +1831,9 @@ def trigger_capture(
 			status_code=422,
 			detail=f"Record {retake_record.id} was captured in '{retake_record.capture_mode}' mode; use the dual-capture endpoint to recapture it."
 		)
+	_refuse_a_capture_while_camera_setup_is_needed()
+	_refuse_a_page_before_its_colour_card_shots(db, request.collection_id, retake_record)
+	_refuse_a_capture_while_a_lens_reads_af([request.camera_index], request.allow_lens_af)
 	starts_volume = _refuse_a_new_volume_out_of_turn(db, request.collection_id, retake_record, current_user)
 	retook_pending = retake_record is not None and recapture_turn.record_is_pending(retake_record)
 	try:
@@ -1773,13 +1860,18 @@ def trigger_capture(
 			request.camera_index,
 			request.resolution
 		)
-		# NEH-71: omitted (None) leaves the body's effective orientation from
-		# default_camera_config_from_registry in place; an explicit value,
-		# including 0, overrides it.
+		# NEH-71: an explicit value, including 0, is applied as given. Omitted
+		# (None), the body's effective orientation applies: on a backend that
+		# identifies bodies at capture, that of the body that takes the
+		# picture, read under the camera lock (rotation_from_body below);
+		# on any other, the one default_camera_config_from_registry resolved.
 		if request.rotate_deg is not None:
 			config_dict["rotate_deg"] = request.rotate_deg
 		_put_capture_format(db, config_dict, request.camera_index, request.collection_id)
 		camera_config = CameraConfig(**config_dict)
+		# A rotation the request does not name is decided under the camera
+		# lock, for the body that takes the picture (NEH-404).
+		camera_config.rotation_from_body = request.rotate_deg is None
 		
 		# Resolve the path from collection_id via the DB
 		project_name, collection_name, stem = _resolve_capture_target(db, request.project_name, request.collection_id, current_user)
@@ -1997,6 +2089,9 @@ def trigger_dual_capture(
 			status_code=422,
 			detail=f"Record {retake_record.id} was captured in '{retake_record.capture_mode}' mode; use the single-capture endpoint to recapture it."
 		)
+	_refuse_a_capture_while_camera_setup_is_needed()
+	_refuse_a_page_before_its_colour_card_shots(db, request.collection_id, retake_record)
+	_refuse_a_capture_while_a_lens_reads_af([0, 1], request.allow_lens_af)
 	starts_volume = _refuse_a_new_volume_out_of_turn(db, request.collection_id, retake_record, current_user)
 	retook_pending = retake_record is not None and recapture_turn.record_is_pending(retake_record)
 	try:
@@ -2024,8 +2119,8 @@ def trigger_dual_capture(
 		config0_dict, _ = default_camera_config_from_registry(0, request.resolution)
 		config1_dict, _ = default_camera_config_from_registry(1, request.resolution)
 
-		# NEH-71: see trigger_capture - omitted (None) leaves the registry's
-		# effective orientation in place; an explicit value, including 0, overrides it.
+		# NEH-71: see trigger_capture - an explicit value, including 0, is
+		# applied as given; omitted (None), the body's effective orientation.
 		if request.rotate_deg_cam0 is not None:
 			config0_dict["rotate_deg"] = request.rotate_deg_cam0
 		if request.rotate_deg_cam1 is not None:
@@ -2035,6 +2130,9 @@ def trigger_dual_capture(
 		_put_capture_format(db, config1_dict, 1, request.collection_id)
 		cam0_config = CameraConfig(**config0_dict)
 		cam1_config = CameraConfig(**config1_dict)
+		# See trigger_capture: decided under each camera's lock (NEH-404).
+		cam0_config.rotation_from_body = request.rotate_deg_cam0 is None
+		cam1_config.rotation_from_body = request.rotate_deg_cam1 is None
 		
 		# Resolve the path from collection_id via the DB
 		project_name, collection_name, stem = _resolve_capture_target(db, request.project_name, request.collection_id, current_user)
