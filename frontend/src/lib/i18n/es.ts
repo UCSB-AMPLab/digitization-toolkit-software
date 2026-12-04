@@ -206,7 +206,7 @@ export const es = {
 	dash_subtitle_cameras: 'Estado del equipo, volúmenes en curso y actividad.',
 	// For a role without the camera block (the reviewer).
 	dash_subtitle_no_cameras: 'Volúmenes en curso y actividad.',
-	dash_attention_title: 'Para atender',
+	dash_attention_title: 'Por resolver',
 	// Storage alert: fragments around the <strong> and the link to Settings
 	// (the link text reuses nav_settings).
 	dash_storage_alert_p1: 'El almacenamiento está al ',

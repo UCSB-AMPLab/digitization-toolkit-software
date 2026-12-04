@@ -6,6 +6,8 @@
 // with the colour card flag in the table. The camera rows and the camera
 // notices read the same state, written only by the device list and a
 // reconnect. Nothing of the present page's preview test panel is left.
+//
+// Version: 0.4.1
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { page } from 'vitest/browser';
@@ -143,7 +145,7 @@ describe('Overview, all in order', () => {
 
 describe('Overview, with notices', () => {
 	for (const role of ['admin', 'operator'] as const) {
-		it(`${role}: "Para atender" with the storage notice, its "Puedes liberar", then the retakes`, async () => {
+		it(`${role}: "Por resolver" with the storage notice, its "Puedes liberar", then the retakes`, async () => {
 			signIn(role);
 			const served = serveOverview('notices');
 			render(Overview);
@@ -180,7 +182,7 @@ describe('Overview, with notices', () => {
 	});
 
 	it('the new strings are as approved', () => {
-		expect(es.dash_attention_title).toBe('Para atender');
+		expect(es.dash_attention_title).toBe('Por resolver');
 		expect(en.dash_attention_title).toBe('Needs attention');
 		expect(es.dash_storage_can_free(38 * 10 ** 9)).toBe('Puedes liberar 38 GB.');
 		expect(en.dash_storage_can_free(38 * 10 ** 9)).toBe('You can free 38 GB.');
