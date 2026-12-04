@@ -207,6 +207,18 @@ export const es = {
 	// For a role without the camera block (the reviewer).
 	dash_subtitle_no_cameras: 'Volúmenes en curso y actividad.',
 	dash_attention_title: 'Por resolver',
+	// "Por resolver": volumes sent to review before with new records not
+	// sent (NEH-457). The row's button is col_handover_confirm_submit.
+	dash_unsent_title: (n: number) =>
+		n === 1
+			? '1 volumen tiene registros que no se han enviado a revisión'
+			: `${formatCount(n, 'es')} volúmenes tienen registros que no se han enviado a revisión`,
+	dash_unsent_body:
+		'Estos registros ya están capturados, pero nadie puede revisarlos hasta que los envíes a revisión.',
+	dash_unsent_list_title: 'Volúmenes con registros por enviar',
+	dash_unsent_count: (n: number) =>
+		n === 1 ? '1 registro nuevo' : `${formatCount(n, 'es')} registros nuevos`,
+	dash_unsent_send_label: (name: string) => `Enviar a revisión los registros nuevos de ${name}`,
 	// Storage alert: fragments around the <strong> and the link to Settings
 	// (the link text reuses nav_settings).
 	dash_storage_alert_p1: 'El almacenamiento está al ',

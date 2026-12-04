@@ -31,7 +31,7 @@ tests/unit/test_testing_space_access.py walks the application's routes and
 fails when a route has no entry, an entry has no route, or a path, query
 or body field named like material is not declared as a target.
 
-Version: 0.4.0
+Version: 0.4.1
 """
 
 from __future__ import annotations
@@ -196,6 +196,7 @@ ROUTES: Dict[Tuple[str, str], Entry] = {
         _q("project_id", PROJECT), _q("parent_collection_id", COLLECTION))),
     ("GET", "/collections/count"): Entry(testing=True, lists="Collection", targets=(
         _q("project_id", PROJECT), _q("parent_collection_id", COLLECTION))),
+    ("GET", "/collections/to-send"): Entry(lists="Collection"),
     ("GET", "/collections/{collection_id}"): Entry(testing=True, admin_reads_testing=True, targets=(_COL,)),
     ("GET", "/collections/{collection_id}/offsite"): Entry(targets=(_COL,)),
     ("POST", "/collections/{collection_id}/release-from-unit"): Entry(targets=(_COL,)),

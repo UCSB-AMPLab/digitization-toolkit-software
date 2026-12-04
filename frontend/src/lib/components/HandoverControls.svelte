@@ -20,11 +20,19 @@
 	// other record is left to send ($lib/handover). The page passes how many
 	// of the pending records miss a side (`missingSide`); without it, the
 	// captured records that miss a side are counted.
+	//
+	// The Overview's "Needs attention" sends one volume's new records from a
+	// row (NEH-457) through this same confirmation, refusal and notice. It
+	// passes no records, the number promote would send (`toSend`, from GET
+	// /collections/to-send), its own button (`trigger`, given the function
+	// that opens the confirmation and whether a send is in flight) in place
+	// of the top bar's, and `onSent`, called after a send the backend
+	// accepted. A refusal then names its records by their fallback titles.
 	// ============================================================================
 	//
-	// Version: 0.4.0
+	// Version: 0.4.1
 
-	import { tick } from 'svelte';
+	import { tick, type Snippet } from 'svelte';
 	import { collectionsApi, type Record } from '$lib/api';
 	import { m } from '$lib/i18n';
 	import { alwaysReachable, dismissible } from '$lib/dialog';
@@ -42,6 +50,9 @@
 		collectionId,
 		pending = null,
 		missingSide = null,
+		toSend = null,
+		trigger,
+		onSent,
 		onChanged
 	}: {
 		records: Record[];
@@ -50,11 +61,18 @@
 		pending?: number | null;
 		// How many of those miss a side, when known.
 		missingSide?: number | null;
+		// How many records a send hands over, when the records are not given.
+		toSend?: number | null;
+		// A button of the caller's in place of the top bar's: open() asks for the confirmation.
+		trigger?: Snippet<[open: () => void, busy: boolean]>;
+		// After a send the backend accepted, with how many records it sent.
+		onSent?: (promoted: number) => void;
 		// Reloads the records; resolves false if the list could not be refreshed.
 		onChanged: () => Promise<boolean>;
 	} = $props();
 
 	let counts = $derived(handoverCounts(records));
+	let sendCount = $derived(toSend ?? counts.captured);
 	let offer = $derived(handoverOffer(counts));
 	let missingCount = $derived(missingSide ?? missingSideCount(records));
 	let pendingCount = $derived(pending ?? counts.rejected + missingCount);
@@ -130,6 +148,7 @@
 			await reportChange(
 				promoted > 0 ? $m.col_handover_sent(promoted) : $m.col_handover_nothing_to_send
 			);
+			onSent?.(promoted);
 		} catch (err) {
 			const ids = promoteBlockers(err);
 			if (ids) {
@@ -221,38 +240,43 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <span class="handover-controls" bind:this={controlsEl}>
-	{#if offer.takeBack}
-		<button
-			class="btn btn-ghost handover-btn"
-			disabled={busy}
-			onclick={() => openDialog('take-back')}
-		>
-			{$m.col_handover_take_back}
-		</button>
-	{/if}
-	{#if lockCount > 0}
-		<span class="handover-blocked">
+	{#if trigger}
+		{@render trigger(() => openDialog('send'), busy)}
+	{:else}
+		{#if offer.takeBack}
+			<button
+				class="btn btn-ghost handover-btn"
+				disabled={busy}
+				onclick={() => openDialog('take-back')}
+			>
+				{$m.col_handover_take_back}
+			</button>
+		{/if}
+		{#if lockCount > 0}
+			<span class="handover-blocked">
+				<button
+					class="btn btn-primary handover-btn"
+					data-tour="entregar"
+					disabled
+					aria-describedby="handover-hint"
+				>
+					<span class="material-symbols-outlined" style="font-size:16px" aria-hidden="true"
+						>lock</span
+					>
+					{$m.vol_handover_disabled(lockCount)}
+				</button>
+				<span id="handover-hint" class="handover-hint">{$m.vol_handover_hint}</span>
+			</span>
+		{:else if offer.send}
 			<button
 				class="btn btn-primary handover-btn"
 				data-tour="entregar"
-				disabled
-				aria-describedby="handover-hint"
+				disabled={busy}
+				onclick={() => openDialog('send')}
 			>
-				<span class="material-symbols-outlined" style="font-size:16px" aria-hidden="true">lock</span
-				>
-				{$m.vol_handover_disabled(lockCount)}
+				{offer.send === 'new' ? $m.col_handover_send_new(sendCount) : $m.col_handover_send}
 			</button>
-			<span id="handover-hint" class="handover-hint">{$m.vol_handover_hint}</span>
-		</span>
-	{:else if offer.send}
-		<button
-			class="btn btn-primary handover-btn"
-			data-tour="entregar"
-			disabled={busy}
-			onclick={() => openDialog('send')}
-		>
-			{offer.send === 'new' ? $m.col_handover_send_new(counts.captured) : $m.col_handover_send}
-		</button>
+		{/if}
 	{/if}
 </span>
 
@@ -272,8 +296,8 @@
 		>
 			{#if dialog === 'send'}
 				<h3 id="handover-title" class="handover-title">{$m.col_handover_confirm_title}</h3>
-				<p class="handover-body">{$m.col_handover_confirm_body(counts.captured)}</p>
-				<p class="handover-body">{$m.col_handover_confirm_undo(counts.captured)}</p>
+				<p class="handover-body">{$m.col_handover_confirm_body(sendCount)}</p>
+				<p class="handover-body">{$m.col_handover_confirm_undo(sendCount)}</p>
 				<div class="handover-actions">
 					<button class="btn btn-ghost" disabled={busy} onclick={closeDialog}
 						>{$m.common_cancel}</button
