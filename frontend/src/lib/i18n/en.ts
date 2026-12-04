@@ -2028,6 +2028,10 @@ export const en: Messages = {
 		n === 1
 			? '1 file was changed or deleted while Captua was working.'
 			: `${formatCount(n, 'en')} files were changed or deleted while Captua was working.`,
+	offsite_reason_records_not_sent: (n: number): string =>
+		n === 1
+			? '1 file belongs to a record that was not sent to review when Captua reached it. Send the records to review, then free space again.'
+			: `${formatCount(n, 'en')} files belong to records that were not sent to review when Captua reached them. Send the records to review, then free space again.`,
 	offsite_reason_could_not_remove: (n: number): string =>
 		n === 1
 			? 'Captua could not remove 1 file from the SD card.'
