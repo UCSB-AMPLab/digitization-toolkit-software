@@ -107,7 +107,7 @@ describe('offsiteActionErrorText', () => {
 			'This volume has records that have not been sent to review. Send them to review first, then free space.'
 		);
 		expect(es.offsite_err_records_not_sent).toBe(
-			'Este volumen tiene registros que no se han enviado a revisión. Envíalos a revisión primero y después libera espacio.'
+			'Este volumen tiene registros que no se han enviado a revisión. Primero envíalos a revisión y después libera espacio.'
 		);
 	});
 

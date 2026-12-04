@@ -363,8 +363,8 @@ export const en: Messages = {
 		"In the current mode, Captua keeps the image files only on this unit, so no volume's space can be freed.",
 	config_freeable_unsent: (n: number): string =>
 		n === 1
-			? '1 volume is not listed because it has records that have not been sent to review. You can free its space after you send them.'
-			: `${formatCount(n, 'en')} volumes are not listed because they have records that have not been sent to review. You can free their space after you send them.`,
+			? 'Captua leaves 1 volume out of the list because it holds records that have not been sent to review. You can free its space after sending them.'
+			: `Captua leaves ${formatCount(n, 'en')} volumes out of the list because they hold records that have not been sent to review. You can free their space after sending them.`,
 	config_err_activate: 'Could not activate storage.',
 	config_err_unmount: 'Could not unmount the device.',
 	config_restored_default: 'Restored default storage.',

@@ -21,6 +21,7 @@ vi.mock('$app/stores', async () => {
 import { authStore, type UserRole } from '$lib/stores/auth';
 import { locale } from '$lib/i18n';
 import { en } from '$lib/i18n/en';
+import { es } from '$lib/i18n/es';
 import { resetUnit } from '$lib/unit-mode';
 import ConfigPage from './+page.svelte';
 
@@ -309,10 +310,16 @@ describe('the list of volumes that can be freed (NEH-380)', () => {
 			vi.restoreAllMocks();
 		}
 		expect(en.config_freeable_unsent(1)).toBe(
-			'1 volume is not listed because it has records that have not been sent to review. You can free its space after you send them.'
+			'Captua leaves 1 volume out of the list because it holds records that have not been sent to review. You can free its space after sending them.'
 		);
 		expect(en.config_freeable_unsent(1200)).toBe(
-			'1,200 volumes are not listed because they have records that have not been sent to review. You can free their space after you send them.'
+			'Captua leaves 1,200 volumes out of the list because they hold records that have not been sent to review. You can free their space after sending them.'
+		);
+		expect(es.config_freeable_unsent(1)).toBe(
+			'Captua deja fuera de la lista 1 volumen porque tiene registros que no se han enviado a revisión. Puedes liberar su espacio después de enviarlos.'
+		);
+		expect(es.config_freeable_unsent(12345)).toBe(
+			'Captua deja fuera de la lista 12.345 volúmenes porque tienen registros que no se han enviado a revisión. Puedes liberar su espacio después de enviarlos.'
 		);
 	});
 
