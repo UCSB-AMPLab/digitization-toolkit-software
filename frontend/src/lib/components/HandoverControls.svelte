@@ -33,6 +33,9 @@
 	//
 	// After every answer to a send, accepted or refused, `onChanged` is
 	// called, so the caller reads again what the send may have changed.
+	// `onSending` is told when a send starts (the confirmation) and when it
+	// is over (after that re-read and the notice), so a caller with several
+	// of these can hold the others meanwhile.
 	// ============================================================================
 	//
 	// Version: 0.4.1
@@ -58,6 +61,7 @@
 		toSend = null,
 		trigger,
 		onNotice,
+		onSending,
 		onChanged
 	}: {
 		records: Record[];
@@ -72,6 +76,8 @@
 		trigger?: Snippet<[open: () => void, busy: boolean]>;
 		// Takes the notice instead of drawing it here; `promoted` is set when it reports an accepted send.
 		onNotice?: (notice: { kind: 'success' | 'error'; text: string; promoted?: number }) => void;
+		// True when a send starts, false once it is over, re-read and notice included.
+		onSending?: (sending: boolean) => void;
 		// Reloads the records; resolves false if the list could not be refreshed.
 		onChanged: () => Promise<boolean>;
 	} = $props();
@@ -151,6 +157,7 @@
 
 	async function confirmSend() {
 		busy = true;
+		onSending?.(true);
 		try {
 			const { promoted } = await collectionsApi.promote(collectionId);
 			dialog = null;
@@ -186,6 +193,7 @@
 		} finally {
 			busy = false;
 			if (dialog === null) restoreFocus();
+			onSending?.(false);
 		}
 	}
 

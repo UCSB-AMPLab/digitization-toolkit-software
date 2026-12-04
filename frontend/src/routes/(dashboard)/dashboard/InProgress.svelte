@@ -11,7 +11,8 @@
 	// KPIs; this component loads the per-volume status counts itself from
 	// GET /activity/collections, once on mount and again when the page calls
 	// `reload` (after a send from "Needs attention", which changes the
-	// counts).
+	// counts). Of two reads in flight, only the newer one's answer is
+	// applied ($lib/newest-read).
 	//
 	// While the unit hides projects (NEH-313) neither view names a project:
 	// the table drops its Proyecto column and the board its project line.
@@ -47,6 +48,7 @@
 	} from '$lib/pipeline';
 	import { projectsShownIn, unitState } from '$lib/unit-mode';
 	import ColourCardFlag from '$lib/components/ColourCardFlag.svelte';
+	import { newestRead } from '$lib/newest-read';
 
 	let {
 		collections,
@@ -83,13 +85,20 @@
 	let activity = $state<CollectionActivity[] | null>(null);
 	let activityError = $state<string | null>(null);
 
+	const activityReads = newestRead();
+
 	/** Read the status counts again; resolves false when they could not be read. */
 	export async function reload(): Promise<boolean> {
+		const newest = activityReads.ticket();
 		try {
-			activity = await activityApi.collections();
+			const answer = await activityApi.collections();
+			if (!newest()) return true;
+			activity = answer;
 			activityError = null;
 			return true;
 		} catch (err) {
+			// A newer read decides what is shown.
+			if (!newest()) return true;
 			// A 401 is a dead session, not a failed load: apiRequest already
 			// redirects to /login (NEH-64).
 			if (err instanceof AuthError && err.status === 401) return false;

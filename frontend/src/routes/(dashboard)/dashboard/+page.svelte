@@ -54,7 +54,8 @@
 	// new records not sent (GET /collections/to-send, UnsentVolumes). It is
 	// read with the page, and again after every answer to a send from it,
 	// together with the status counts of "In progress" (InProgress.reload),
-	// which the send changes. Nothing is polled.
+	// which the send changes. Nothing is polled. Of two reads of the list in
+	// flight, only the newer one's answer is applied ($lib/newest-read).
 	//
 	// Each figure reads on its own; one that fails shows a dash and a line
 	// saying it could not be loaded, and the rest of the page is unaffected.
@@ -114,6 +115,7 @@
 	import AdoptionNotice from '$lib/components/AdoptionNotice.svelte';
 	import RetakeBand from './RetakeBand.svelte';
 	import UnsentVolumes from './UnsentVolumes.svelte';
+	import { newestRead } from '$lib/newest-read';
 	import AttentionNotice from './AttentionNotice.svelte';
 
 	let currentUser = $state<AuthUser | null>(null);
@@ -337,11 +339,16 @@
 	// does not send to review: then no notice.
 	let volumesToSend = $state<VolumeToSend[] | null>(null);
 
+	const toSendReads = newestRead();
+
 	async function loadVolumesToSend(): Promise<boolean> {
+		const newest = toSendReads.ticket();
 		try {
-			volumesToSend = await collectionsApi.toSend();
+			const answer = await collectionsApi.toSend();
+			if (newest()) volumesToSend = answer;
 			return true;
 		} catch (err) {
+			if (!newest()) return true;
 			if (err instanceof AuthError && err.status === 401) return false;
 			console.error('[Dashboard] Error loading the volumes to send:', err);
 			return false;

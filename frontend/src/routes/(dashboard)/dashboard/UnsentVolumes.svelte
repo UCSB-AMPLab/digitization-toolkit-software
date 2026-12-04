@@ -15,6 +15,10 @@
 	// left to send in its volume and shows the count read again otherwise.
 	// The confirmation's count is the row's, as last read.
 	//
+	// One row at a time: from a row's confirmation until its re-read and
+	// result are done, the send buttons of every row are disabled, and
+	// focus is moved only then, never while a dialog is open.
+	//
 	// The result is reported on a line of this entry's own, below the rows
 	// and outside the block, so it stays when the row or the whole block is
 	// removed: which volume's records were sent, or the volume page's message
@@ -41,15 +45,19 @@
 	let statusEl = $state<HTMLElement | null>(null);
 	let alertEl = $state<HTMLElement | null>(null);
 	let result = $state<{ kind: 'success' | 'error'; text: string } | null>(null);
+	// True from a row's confirmation until its send is over, re-read included.
+	let sending = $state(false);
 	// The row a send was answered for, by its place in the list before the list was read again.
 	let answeredAt = -1;
+	// The volume whose row is to be checked for focus once its send is over.
+	let reported: { collectionId: number; kind: 'success' | 'error' } | null = null;
 
 	async function answered(collectionId: number): Promise<boolean> {
 		answeredAt = volumes?.findIndex((v) => v.collectionId === collectionId) ?? -1;
 		return onChanged();
 	}
 
-	async function report(
+	function report(
 		v: VolumeToSend,
 		notice: { kind: 'success' | 'error'; text: string; promoted?: number }
 	) {
@@ -60,8 +68,20 @@
 					? $m.dash_unsent_sent(v.name, notice.promoted)
 					: notice.text
 		};
+		reported = { collectionId: v.collectionId, kind: notice.kind };
+	}
+
+	async function sendingChanged(now: boolean) {
+		sending = now;
+		if (now) {
+			reported = null;
+			return;
+		}
+		const done = reported;
+		reported = null;
 		await tick();
-		if (volumes?.some((row) => row.collectionId === v.collectionId)) return;
+		if (!done || document.querySelector('[role="dialog"]')) return;
+		if (volumes?.some((row) => row.collectionId === done.collectionId)) return;
 		// The list element outlives the block for a moment when the last row goes: only a list still in the page counts.
 		const buttons = listEl?.isConnected
 			? listEl.querySelectorAll<HTMLButtonElement>('.us-row-cta')
@@ -69,7 +89,7 @@
 		if (buttons && buttons.length > 0 && answeredAt >= 0) {
 			buttons[Math.min(answeredAt, buttons.length - 1)].focus();
 		} else {
-			(notice.kind === 'error' ? alertEl : statusEl)?.focus();
+			(done.kind === 'error' ? alertEl : statusEl)?.focus();
 		}
 	}
 </script>
@@ -94,12 +114,13 @@
 								toSend={v.toSend}
 								onChanged={() => answered(v.collectionId)}
 								onNotice={(notice) => report(v, notice)}
+								onSending={sendingChanged}
 							>
 								{#snippet trigger(open: () => void, busy: boolean)}
 									<button
 										type="button"
 										class="btn btn-primary us-row-cta"
-										disabled={busy}
+										disabled={busy || sending}
 										aria-label={$m.dash_unsent_send_label(v.name)}
 										onclick={open}>{$m.col_handover_confirm_submit}</button
 									>

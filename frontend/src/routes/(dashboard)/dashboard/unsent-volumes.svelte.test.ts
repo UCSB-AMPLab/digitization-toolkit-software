@@ -289,6 +289,40 @@ describe('Volumes with records to send', () => {
 			.toHaveFocus();
 	});
 
+	it('disables every row while a send waits for its re-read, then focuses the row in its place', async () => {
+		signIn('operator');
+		const served = serveOverview('ok', { toSend: TO_SEND });
+		vi.spyOn(collectionsApi, 'promote').mockResolvedValue({ collection_id: 41, promoted: 348 });
+		render(Overview);
+		await expect.poll(() => entry().getByRole('listitem').all().length).toBe(2);
+		let answer: (list: VolumeToSend[]) => void = () => {};
+		served.toSend.mockImplementation(
+			() => new Promise<VolumeToSend[]>((resolve) => (answer = resolve))
+		);
+
+		await entry()
+			.getByRole('button', { name: es.dash_unsent_send_label('Notaría segunda, tomo 41') })
+			.click();
+		await page
+			.getByRole('dialog', { name: es.col_handover_confirm_title })
+			.getByRole('button', { name: es.col_handover_confirm_submit })
+			.click();
+		await expect.poll(() => served.toSend.mock.calls.length).toBe(2);
+		const other = entry().getByRole('button', {
+			name: es.dash_unsent_send_label('Juzgado civil, legajo 9')
+		});
+		await expect.element(other).toBeDisabled();
+
+		answer([TO_SEND[1]]);
+		const one = page.getByRole('region', { name: es.dash_unsent_title(1) });
+		const left = one.getByRole('button', { name: es.dash_unsent_send_label('Juzgado civil, legajo 9') });
+		await expect.element(left).toBeEnabled();
+		await expect.element(left).toHaveFocus();
+		await expect
+			.poll(() => resultLine('status')?.textContent)
+			.toBe(es.dash_unsent_sent('Notaría segunda, tomo 41', 348));
+	});
+
 	it('cancelling the confirmation sends nothing and keeps the row', async () => {
 		signIn('operator');
 		serveOverview('ok', { toSend: TO_SEND });
