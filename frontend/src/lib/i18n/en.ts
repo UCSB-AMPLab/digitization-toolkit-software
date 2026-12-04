@@ -2,7 +2,7 @@
 // `Messages` in `index.ts`): a missing or extra key here is a type error in
 // `npm run check`.
 //
-// Version: 0.4.0
+// Version: 0.4.1
 
 import type { Messages } from './index';
 
@@ -194,6 +194,18 @@ export const en: Messages = {
 	// For a role without the camera block (the reviewer).
 	dash_subtitle_no_cameras: 'Volumes in progress and activity.',
 	dash_attention_title: 'Needs attention',
+	// "Needs attention": volumes sent to review before with new records not
+	// sent (NEH-457). The row's button is col_handover_confirm_submit.
+	dash_unsent_title: (n: number) =>
+		n === 1
+			? '1 volume has records that have not been sent to review'
+			: `${formatCount(n, 'en')} volumes have records that have not been sent to review`,
+	dash_unsent_body:
+		'These records are captured, but nobody can review them until you send them to review.',
+	dash_unsent_list_title: 'Volumes with records to send',
+	dash_unsent_count: (n: number) =>
+		n === 1 ? '1 new record' : `${formatCount(n, 'en')} new records`,
+	dash_unsent_send_label: (name: string) => `Send the new records of ${name} to review`,
 	dash_storage_alert_p1: 'Storage is at ',
 	dash_storage_alert_p2: (used: string, total: string) => ` (${used} / ${total}). See `,
 	dash_storage_alert_p3: ' to free up space.',
