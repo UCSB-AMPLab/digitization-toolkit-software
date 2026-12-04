@@ -185,7 +185,7 @@ describe('Volumes with records to send', () => {
 		await expect.poll(() => document.querySelector('[data-unsent-volumes]')).toBeNull();
 	});
 
-	it('says which volume\'s records were sent, on a line that stays after the row and the block leave', async () => {
+	it("says which volume's records were sent, on a line that stays after the row and the block leave", async () => {
 		signIn('operator');
 		const served = serveOverview('ok', { toSend: TO_SEND });
 		const promote = vi
@@ -222,7 +222,9 @@ describe('Volumes with records to send', () => {
 			.toBe(es.dash_unsent_sent('Juzgado civil, legajo 9', 1));
 		await expect.poll(() => document.activeElement === resultLine('status')).toBe(true);
 		expect(en.dash_unsent_sent('Tomo 4', 1)).toBe('1 record of Tomo 4 was sent to review.');
-		expect(en.dash_unsent_sent('Tomo 4', 1200)).toBe('1,200 records of Tomo 4 were sent to review.');
+		expect(en.dash_unsent_sent('Tomo 4', 1200)).toBe(
+			'1,200 records of Tomo 4 were sent to review.'
+		);
 		expect(es.dash_unsent_sent('Tomo 4', 1)).toBe('Se envió a revisión 1 registro de Tomo 4.');
 		expect(es.dash_unsent_sent('Tomo 4', 12345)).toBe(
 			'Se enviaron a revisión 12.345 registros de Tomo 4.'
@@ -315,7 +317,9 @@ describe('Volumes with records to send', () => {
 
 		answer([TO_SEND[1]]);
 		const one = page.getByRole('region', { name: es.dash_unsent_title(1) });
-		const left = one.getByRole('button', { name: es.dash_unsent_send_label('Juzgado civil, legajo 9') });
+		const left = one.getByRole('button', {
+			name: es.dash_unsent_send_label('Juzgado civil, legajo 9')
+		});
 		await expect.element(left).toBeEnabled();
 		await expect.element(left).toHaveFocus();
 		await expect

@@ -138,14 +138,14 @@
      into it. While it holds a result it counts as a notice, so "Needs
      attention" stays drawn after the last row goes. -->
 {#if volumes !== null || result}
-<div class="us-result" data-unsent-result data-attention-notice={result ? '' : undefined}>
-	<p role="status" tabindex="-1" bind:this={statusEl}
-		>{result?.kind === 'success' ? result.text : ''}</p
-	>
-	<p class="error" role="alert" tabindex="-1" bind:this={alertEl}
-		>{result?.kind === 'error' ? result.text : ''}</p
-	>
-</div>
+	<div class="us-result" data-unsent-result data-attention-notice={result ? '' : undefined}>
+		<p role="status" tabindex="-1" bind:this={statusEl}>
+			{result?.kind === 'success' ? result.text : ''}
+		</p>
+		<p class="error" role="alert" tabindex="-1" bind:this={alertEl}>
+			{result?.kind === 'error' ? result.text : ''}
+		</p>
+	</div>
 {/if}
 
 <style>
