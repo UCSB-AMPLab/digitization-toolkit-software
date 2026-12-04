@@ -742,8 +742,10 @@ def freeable_volumes(db: Session) -> dict:
 
     Which volumes are listed is read from the database only, in a fixed
     number of statements whatever the unit holds. Each is read once for the
-    whole unit, none correlated with a volume's records or images, and the
-    sets are applied in Python:
+    whole unit, and the sets are applied in Python. No statement is
+    correlated per volume in the aggregate; the volumes with records to
+    send are read in one statement for the unit, whose test per record
+    (_to_send_clause) is itself a correlated EXISTS on the record's images:
 
     * image_upload._object_counts, the rule (free_on_offer), on the real
       volumes not kept on the unit only, so no file of a testing or kept
