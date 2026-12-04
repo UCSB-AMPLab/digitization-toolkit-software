@@ -1003,9 +1003,9 @@ def _aggregate(statements: list) -> str:
 
 @pytest.mark.unit
 def test_the_aggregate_correlates_nothing_and_the_statements_do_not_grow_with_the_records(db_session):
-    """The per-volume aggregate holds no EXISTS: the old-layout and records-to-send volumes are sets read once for the
-    unit, not subqueries correlated with each volume. A correlated subquery adds no statement, so the count alone
-    cannot show it."""
+    """The per-volume aggregate is one SELECT with no subquery: the old-layout and records-to-send volumes are sets read
+    once for the unit, not subqueries correlated with each volume (EXISTS, IN (SELECT ...) or a scalar subquery). A
+    correlated subquery adds no statement, so the count alone cannot show it."""
     from app.core.offsite_free import freeable_volumes
 
     small = _vol(db_session, "Uno", "xx-one")
@@ -1022,7 +1022,9 @@ def test_the_aggregate_correlates_nothing_and_the_statements_do_not_grow_with_th
 
     assert [(v["name"], v["files"]) for v in listed["volumes"]] == [("Grande", 450), ("Uno", 1)]
     assert len(many.seen) == len(one.seen)
-    assert "EXISTS" not in _aggregate(many.seen).upper()
+    import re
+    aggregate = _aggregate(many.seen)
+    assert len(re.findall(r"\bSELECT\b", aggregate, re.IGNORECASE)) == 1, aggregate
 
 
 # ---------------------------------------------------------------------------
