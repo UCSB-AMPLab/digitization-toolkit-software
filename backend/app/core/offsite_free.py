@@ -713,21 +713,29 @@ def free_on_offer(state: dict) -> bool:
 def freeable_volumes(db: Session) -> dict:
     """Every real volume freeing is on offer for, with the files and bytes freeing would remove, largest first.
 
-    Read in a fixed number of queries whatever the unit holds:
-    image_upload._object_counts for the rule (free_on_offer), on the real
-    volumes not kept on the unit only, so no file of a testing or kept volume
-    is looked for; then one aggregate over the verified objects still on the
-    card. The aggregate leaves out a volume with any image whose stored path
+    Which volumes are listed is read from the database only, in a fixed
+    number of queries whatever the unit holds: image_upload._object_counts
+    for the rule (free_on_offer), on the real volumes not kept on the unit
+    only, so no file of a testing or kept volume is looked for; then one
+    aggregate over the verified objects still on the card. The aggregate leaves out a volume with any image whose stored path
     is under the projects root but outside `<stem>/`, the name-based layout
     _require_own_folder refuses, compared as stored strings against the
     projects root as configured and as resolved. A path that reaches the
-    root only through a symlink is not caught here; the free still refuses it. A
-    master's bytes are its `record_images.file_size`, stored when it was
-    captured or uploaded. No column holds a RAW preview's size, and no file
-    is read for it here: a preview, and a master whose size was not stored,
-    is counted in `files` and in `unmeasured_files`, and adds nothing to
-    `bytes`, so `bytes` can fall short of what the dry run measures on the
-    card. Testing volumes and volumes kept on the unit are never listed.
+    root only through a symlink is not caught here; the free still refuses it.
+    Testing volumes and volumes kept on the unit are never listed.
+
+    The sizes are read in part from the card. A master's bytes are its
+    `record_images.file_size`, stored when it was captured or uploaded. No
+    column holds a RAW preview's size, so each preview of a listed volume
+    still on the card, and each master of one whose size was not stored,
+    is measured with one stat of its file, found by the path rule the free
+    reads it by (image_upload.local_file). Those objects are read in one
+    more query, for all the listed volumes together, and only when some
+    volume is listed; nothing is hashed or read. A file that is not there
+    or cannot be stat'ed is counted in `files` and in `unmeasured_files` and
+    adds nothing to `bytes`, so `bytes` can still fall short of what the
+    dry run measures; the list is returned either way. Volumes are sorted
+    by their bytes as measured.
 
     A volume with any record that sending to review would send
     (_to_send_clause) is refused by the free (_require_sent), so it is left
@@ -739,9 +747,9 @@ def freeable_volumes(db: Session) -> dict:
     alias, so the unaliased record_images of pending_clause's own EXISTS is
     never correlated with the aggregate's rows.
 
-    The list is the conservative, database-only reading: it never looks at
-    the card. A volume with a current RAW image whose preview has no offsite
-    row is taken as still uploading and left out (_object_counts with
+    Which volumes are listed is the conservative, database-only reading: no
+    file is looked for to decide it. A volume with a current RAW image whose
+    preview has no offsite row is taken as still uploading and left out (_object_counts with
     `probe_previews` false), although the volume page, which looks for the
     preview file, may still offer to free it.
 
@@ -807,6 +815,7 @@ def freeable_volumes(db: Session) -> dict:
     volumes = [{"collection_id": cid, "project_id": project_id, "name": name, "filename_stem": stem,
                 "files": int(files), "bytes": int(size), "unmeasured_files": int(unmeasured)}
                for cid, project_id, name, stem, files, size, unmeasured, has_unsent in on_offer if not has_unsent]
+    _measure_on_card(db, volumes)
     volumes.sort(key=lambda v: (-v["bytes"], -v["files"], v["name"], v["collection_id"]))
     return {
         "volumes": volumes,
@@ -818,6 +827,51 @@ def freeable_volumes(db: Session) -> dict:
         "restorable": restore_available(),
         "jobs": offsite_jobs.active("free"),
     }
+
+
+def _measure_on_card(db: Session, volumes: list) -> None:
+    """Add to each listed volume the bytes of its unmeasured objects still on the card, measured with a stat.
+
+    The unmeasured objects are the verified ones still on the card that are
+    a preview, or a master with no stored `file_size`: the ones the
+    aggregate counted in `unmeasured_files`. One query reads them for every
+    listed volume; each file is found by image_upload.local_file, the path
+    rule the free reads it by, and stat'ed. A file that is not there, is not
+    a regular file, or cannot be stat'ed stays unmeasured.
+    """
+    import stat as stat_module
+
+    from sqlalchemy import and_, or_
+
+    from app.core.image_upload import local_file
+    from app.models.offsite_object import OffsiteObject
+    from app.models.record import Record, RecordImage
+
+    if not volumes:
+        return
+    by_id = {v["collection_id"]: v for v in volumes}
+    master = OffsiteObject.kind == "capture"
+    rows = (db.query(Record.collection_id, OffsiteObject.kind, RecordImage.file_path)
+            .join(RecordImage, RecordImage.record_id == Record.id)
+            .join(OffsiteObject, OffsiteObject.record_image_id == RecordImage.id)
+            .filter(Record.collection_id.in_(list(by_id)), OffsiteObject.verified_at.isnot(None),
+                    or_(and_(master, RecordImage.master_freed_at.is_(None), RecordImage.file_size.is_(None)),
+                        and_(~master, RecordImage.preview_freed_at.is_(None))))
+            .all())
+    db.commit()
+    for collection_id, kind, file_path in rows:
+        path = local_file(kind, file_path)
+        if path is None:
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if not stat_module.S_ISREG(st.st_mode):
+            continue
+        volume = by_id[collection_id]
+        volume["bytes"] += st.st_size
+        volume["unmeasured_files"] -= 1
 
 
 # ---------------------------------------------------------------------------
