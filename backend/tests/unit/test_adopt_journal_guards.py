@@ -335,8 +335,8 @@ def test_a_free_cut_short_by_the_guard_logs_what_it_freed(remote, db_session, ov
     real = offsite_free._set_freed
     calls = []
 
-    def freed_then_adoption(db, obj, *, at, size):
-        out = real(db, obj, at=at, size=size)
+    def freed_then_adoption(db, obj, *, at, size, **kwargs):
+        out = real(db, obj, at=at, size=size, **kwargs)
         calls.append(obj)
         if len(calls) == 1:
             _write_journal(src_id, tgt_id)

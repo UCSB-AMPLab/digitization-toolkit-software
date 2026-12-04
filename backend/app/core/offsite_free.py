@@ -18,7 +18,11 @@ The rules:
   _to_send_clause): captured or recaptured, and not yet sent. A volume with
   any is refused (`records_not_sent`, with `records_to_send`), by the free,
   its dry run and the job, which reads the records again before it starts.
-  Once those records are sent, the volume can be freed. Two kinds of
+  That check is volume-wide. The job checks again per record, under each
+  record's lock, before it frees a file (_lock_and_recheck): a record that
+  became one to send while the job hashed keeps its files, reported as
+  `records_not_sent` among the refused files, and the other files are
+  freed. Once those records are sent, the volume can be freed. Two kinds of
   `captured` record are pending, stay `captured` when the volume is sent,
   and do not hold it back: an open missing record (a missing side, no
   closed_reason) and a record prepared for a retake (a current image with
@@ -559,7 +563,11 @@ def _image_exists(db: Session, image_id: int) -> bool:
     return exists
 
 
-def _lock_and_recheck(db: Session, obj: _Object, *, freed: bool) -> bool:
+class _RecordToSend(Exception):
+    """Raised by _lock_and_recheck, with the transaction rolled back, when the free finds the object's record to send."""
+
+
+def _lock_and_recheck(db: Session, obj: _Object, *, freed: bool, refuse_to_send: bool = False) -> bool:
     """Lock the object's record, then re-read its image: True when the row is there, names obj.file_path, and is freed (or not) as `freed` says.
 
     Leaves the transaction open, holding the record's row lock, for the
@@ -574,6 +582,17 @@ def _lock_and_recheck(db: Session, obj: _Object, *, freed: bool) -> bool:
     file is marked, unlinked or written back. Every free, mark-freed and
     restore of a file passes here (_set_freed, _place), so none acts on a
     volume whose files an unfinished adoption may have left at either name.
+
+    With `refuse_to_send` (the free alone), raises _RecordToSend, with the
+    transaction rolled back, when the record is one that sending to review
+    would send (_to_send_clause), read under the same lock. The job checks
+    the whole volume once before it hashes (_require_sent); this is the
+    check per record, for a record that became one to send during the
+    hashing: a take-back (in_review to captured), a missing record closed,
+    a rejected record returned to captured. Each of those takes the
+    record's row FOR UPDATE before it writes, so the status read here holds
+    until this transaction ends. A record captured into the volume during
+    the hashing has no object in the job's list, so it stops nothing.
     """
     from app.core.adopt_journal import journal_names_volume, unfinished_message
     from app.models.record import Record, RecordImage
@@ -583,13 +602,21 @@ def _lock_and_recheck(db: Session, obj: _Object, *, freed: bool) -> bool:
     if locked is not None and journal_names_volume(locked[0]):
         db.rollback()
         raise FreeRefused(unfinished_message(), detail={"code": ADOPTION_UNFINISHED})
+    if refuse_to_send and locked is not None and db.query(Record.id).filter(
+            Record.id == obj.record_id, _to_send_clause(Record)).first() is not None:
+        db.rollback()
+        raise _RecordToSend()
     row = (db.query(RecordImage.file_path, at_col)
            .filter(RecordImage.id == obj.image_id).one_or_none())
     return row is not None and row[0] == obj.file_path and (row[1] is not None) == freed
 
 
-def _set_freed(db: Session, obj: _Object, *, at: Optional[datetime], size: Optional[int]) -> bool:
+def _set_freed(db: Session, obj: _Object, *, at: Optional[datetime], size: Optional[int],
+               refuse_to_send: bool = False) -> bool:
     """Set (or, with at=None, clear) the object's freed state; True when the row still names obj.file_path.
+
+    `refuse_to_send` is passed to _lock_and_recheck, whose _RecordToSend
+    reaches the caller.
 
     Under the record's row lock, the lock every path that changes an image
     takes first (record before volume; no volume lock is taken here). One
@@ -599,7 +626,7 @@ def _set_freed(db: Session, obj: _Object, *, at: Optional[datetime], size: Optio
     from app.models.record import RecordImage
 
     at_col, bytes_col = _columns(obj.kind)
-    if not _lock_and_recheck(db, obj, freed=at is None):
+    if not _lock_and_recheck(db, obj, freed=at is None, refuse_to_send=refuse_to_send):
         db.rollback()
         return False
     (db.query(RecordImage).filter(RecordImage.id == obj.image_id)
@@ -928,7 +955,9 @@ def _stable_sha1(path: Path) -> Optional[str]:
 def _free_work(db: Session, collection_id: int, stem: str, actor: Optional[str]) -> dict:
     """Hash, list again, and free what passes. Runs under the caller's hold."""
     collection = _stem_volume(db, collection_id)  # again, in the job: the request's check is a moment old
-    _require_sent(db, collection)  # a record captured since the request stops the free too
+    # Volume-wide, once: a record captured since the request stops the free too. A record that
+    # becomes one to send during the hashing is caught per record, under its lock (_lock_and_recheck).
+    _require_sent(db, collection)
     objects = _objects(db, collection_id, freed=False)
     refused, hashed = [], []
     index = _fixity_index(db, collection)
@@ -968,7 +997,13 @@ def _free_work(db: Session, collection_id: int, stem: str, actor: Optional[str])
                 refused.append(refusal)
                 continue
             at = _now()
-            if not _set_freed(db, obj, at=at, size=size):
+            try:
+                marked = _set_freed(db, obj, at=at, size=size, refuse_to_send=True)
+            except _RecordToSend:
+                # Its record became one to send during the hashing; the file stays on the card.
+                refused.append(obj.entry(reason=RECORDS_NOT_SENT))
+                continue
+            if not marked:
                 # Deleted, or its path changed, since the work list was read.
                 refused.append(obj.entry(reason="changed"))
                 continue

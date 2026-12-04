@@ -362,6 +362,62 @@ def test_the_job_checks_again_for_records_not_sent(remote, db_session, override_
     assert _image_row(db_session, raw.id).master_freed_at is None
 
 
+def _during_hashing(monkeypatch, change):
+    """Run `change` once, when the free job hashes its first file."""
+    import app.core.offsite_free as of
+
+    original = of._stable_sha1
+    state = {"done": False}
+
+    def hashing(path):
+        if not state["done"]:
+            state["done"] = True
+            change()
+        return original(path)
+
+    monkeypatch.setattr(of, "_stable_sha1", hashing)
+
+
+@pytest.mark.unit
+def test_a_record_taken_back_while_the_job_hashes_keeps_its_files(
+        remote, db_session, override_projects_root, monkeypatch):
+    """A record returned to `captured` (a take-back) after the job's first check keeps its files; the others are freed."""
+    from app.core.offsite_free import RECORDS_NOT_SENT
+
+    vol, raw, jpg = _received(db_session, override_projects_root)
+    _during_hashing(monkeypatch, lambda: _set_status(db_session, raw, "captured"))
+
+    result = _free(db_session, vol)
+
+    assert result["freed"]["files"] == 1, result
+    assert sorted((r["kind"], r["reason"]) for r in result["refused"]) == [
+        ("capture", RECORDS_NOT_SENT), ("preview", RECORDS_NOT_SENT)]
+    assert all(p.exists() for p in _paths(override_projects_root, "f1.CR2"))
+    row = _image_row(db_session, raw.id)
+    assert row.master_freed_at is None and row.preview_freed_at is None
+    assert not _paths(override_projects_root, "f2.jpg")[0].exists()
+
+
+@pytest.mark.unit
+def test_a_record_captured_while_the_job_hashes_does_not_stop_the_free(
+        remote, db_session, override_projects_root, monkeypatch):
+    """A record captured into the volume during the hashing keeps its file, and the sent records' files are freed."""
+    vol, raw, jpg = _received(db_session, override_projects_root)
+    new = {}
+
+    def capture():
+        new["image"] = _image(db_session, vol, override_projects_root, "f3.jpg", b"jpeg three")
+        _set_status(db_session, new["image"], "captured")
+
+    _during_hashing(monkeypatch, capture)
+
+    result = _free(db_session, vol)
+
+    assert result["refused"] == [] and result["freed"]["files"] == 3, result
+    assert _paths(override_projects_root, "f3.jpg")[0].exists()
+    assert _image_row(db_session, new["image"].id).master_freed_at is None
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize("status", ["in_review", "rejected", "approved", "excluded"])
 def test_records_in_any_other_status_do_not_stop_a_free(remote, db_session, override_projects_root, status):
@@ -752,11 +808,11 @@ def test_a_delete_during_freeing_leaves_a_consistent_state(
         assert response.status_code == 200, response.text
         deleted.append(True)
 
-    def set_freed(db, obj, *, at, size):
+    def set_freed(db, obj, *, at, size, **kwargs):
         is_target = obj.image_id == jpg_id and at is not None and not deleted
         if is_target and when == "before_the_state_is_set":
             delete()
-        changed = real(db, obj, at=at, size=size)
+        changed = real(db, obj, at=at, size=size, **kwargs)
         if is_target and when == "after_the_state_is_committed":
             delete()
         return changed

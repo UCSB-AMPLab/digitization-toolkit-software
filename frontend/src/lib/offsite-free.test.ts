@@ -212,6 +212,14 @@ describe('refusalLines', () => {
 		]);
 	});
 
+	it('says why files of records that became ones to send were left', () => {
+		const refused = [entry('records_not_sent', 1), entry('records_not_sent', 2), entry('changed', 3)];
+		expect(refusalLines(refused, es)).toEqual([
+			es.offsite_reason_changed(1),
+			es.offsite_err_records_not_sent
+		]);
+	});
+
 	it('counts reasons it does not know, and those without one, together at the end', () => {
 		const refused = [
 			entry('something_new'),

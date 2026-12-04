@@ -160,6 +160,7 @@ const REASONS = [
 	'local_file_unreadable',
 	'local_sha1_differs',
 	'changed',
+	'records_not_sent',
 	'could_not_remove',
 	'outside_storage',
 	'local_file_differs',
@@ -188,6 +189,9 @@ function reasonText(reason: Reason, n: number, msgs: Messages): string {
 			return msgs.offsite_reason_local_sha1_differs(n);
 		case 'changed':
 			return msgs.offsite_reason_changed(n);
+		case 'records_not_sent':
+			// A record that became one to send while the job ran; one sentence for any count.
+			return msgs.offsite_err_records_not_sent;
 		case 'could_not_remove':
 			return msgs.offsite_reason_could_not_remove(n);
 		case 'outside_storage':
