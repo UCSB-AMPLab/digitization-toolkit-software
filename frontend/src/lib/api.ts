@@ -1,4 +1,4 @@
-// Version: 0.4.0
+// Version: 0.4.1
 
 import { browser } from '$app/environment';
 import { goto } from '$app/navigation';
@@ -2902,6 +2902,13 @@ export interface FreeableVolume {
 export interface FreeableVolumes {
 	volumes: FreeableVolume[];
 	total: { volumes: number; files: number; bytes: number; unmeasured_files: number };
+	/**
+	 * The volumes left out of `volumes` and `total` because they have a record
+	 * that sending to review would send (`captured` and not pending: an open
+	 * missing record or one prepared for a retake does not count); absent
+	 * from an older backend.
+	 */
+	volumes_with_unsent_records?: number;
 	/** False in offline mode, where freeing is refused (`off_in_this_mode`). */
 	mode_allows: boolean;
 	/** The free jobs queued or running on the unit; absent from an older backend. */

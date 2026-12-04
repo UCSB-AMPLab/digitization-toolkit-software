@@ -9,9 +9,22 @@ never as missing (NEH-248).
 The rules:
 
 * **Only a received volume.** Every uploadable object of the volume must be
-  verified (image_upload.volume_upload_state). Review state and Fisqua play
-  no part. A volume Captua keeps on the unit (app.core.kept_volumes) is
-  refused (`kept_on_unit`), by the free, its dry run and mark-freed.
+  verified (image_upload.volume_upload_state). Fisqua plays no part, and
+  review state none beyond the next rule. A volume Captua keeps on the unit
+  (app.core.kept_volumes) is refused (`kept_on_unit`), by the free, its dry
+  run and mark-freed.
+* **Only a volume with no records that sending to review would send.**
+  Such a record is `captured` and not pending (recapture_turn.pending_clause;
+  _to_send_clause): captured or recaptured, and not yet sent. A volume with
+  any is refused (`records_not_sent`, with `records_to_send`), by the free,
+  its dry run and the job, which reads the records again before it starts.
+  Once those records are sent, the volume can be freed. Two kinds of
+  `captured` record are pending, stay `captured` when the volume is sent,
+  and do not hold it back: an open missing record (a missing side, no
+  closed_reason) and a record prepared for a retake (a current image with
+  a rejection). A closed missing record still `captured` is sent, so it
+  does. Records in any other status do not hold a volume back. Restore and
+  mark-freed do not read this rule.
 * **A RAW preview needs its sha256 first.** One whose capture manifests
   carry no sha256 for it (in its capture record, or a `preview_digest`
   record from `backfill-preview-digests`) stays on the card, reported as
@@ -78,7 +91,7 @@ command). Reading from the bucket changes nothing on either side, so
 restore and the dry run are allowed in every mode, as are the adopt
 commands of app.core.image_upload.
 
-Version: 0.3.0
+Version: 0.4.1
 """
 
 import json
@@ -144,6 +157,10 @@ NOT_IN_OWN_FOLDER_MESSAGE = (
     "that is cleared and Captua has restarted, the volume can be freed."
 )
 KEPT_ON_UNIT = "kept_on_unit"
+RECORDS_NOT_SENT = "records_not_sent"
+UNSENT_RECORDS_MESSAGE = (
+    "This volume has records that have not been sent to review. Send them before freeing space."
+)
 KEPT_MESSAGE = (
     "Captua keeps this volume on the unit and copies none of its files offsite, so none of them "
     "can be freed from the card."
@@ -456,6 +473,43 @@ def _require_received(db: Session, collection) -> None:
             "pending": state["pending"], "refused": state["refused"]})
 
 
+def _to_send_clause(record):
+    """SQL for "sending to review would send this record": `captured` and not pending.
+
+    The records promote_collection moves to `in_review`. Not pending
+    (app.core.recapture_turn.pending_clause) leaves out the two kinds of
+    `captured` record sending leaves `captured`: an open missing record and
+    a record prepared for a retake. A closed missing record is not pending,
+    so it is in. `record` may be an alias of Record. The one definition
+    _require_sent and freeable_volumes read, so the two cannot differ.
+    """
+    from sqlalchemy import and_, not_
+
+    from app.core.recapture_turn import pending_clause
+
+    return and_(record.status == "captured", not_(pending_clause(record)))
+
+
+def _require_sent(db: Session, collection) -> None:
+    """Refuse a volume with any record that sending to review would send (_to_send_clause).
+
+    Freeing removes the masters of records nobody has reviewed yet, so a
+    volume is freed only once it holds none. An open missing record and a
+    record prepared for a retake are `captured` but pending, and do not hold
+    it back; nor do records in any other status. freeable_volumes applies
+    the same rule.
+    """
+    from sqlalchemy import func
+
+    from app.models.record import Record
+
+    to_send = (db.query(func.count(Record.id))
+               .filter(Record.collection_id == collection.id, _to_send_clause(Record)).scalar())
+    db.commit()
+    if to_send:
+        raise FreeRefused(UNSENT_RECORDS_MESSAGE, detail={"code": RECORDS_NOT_SENT, "records_to_send": to_send})
+
+
 class _Hold:
     """export_jobs.hold_for_file_changes on one volume, entered here and released by whoever finishes the work.
 
@@ -614,6 +668,7 @@ def plan_free(db: Session, collection_id: int) -> dict:
     """
     collection = _stem_volume(db, collection_id)
     _require_received(db, collection)
+    _require_sent(db, collection)
     hold = _Hold(collection_id)
     try:
         objects = _objects(db, collection_id, freed=False)
@@ -649,7 +704,8 @@ def free_on_offer(state: dict) -> bool:
     Every object verified offsite (`received`) and some verified file still
     on the card (more verified than freed), and the volume not kept on the
     unit: the rule the volume page offers the free by (offsiteOffer in the
-    interface). The free itself checks again (_require_received and the rest).
+    interface). The free itself checks again (_require_received,
+    _require_sent and the rest).
     """
     return bool(state["received"]) and not state["kept_on_unit"] and state["verified"] > state["freed_files"]
 
@@ -672,6 +728,16 @@ def freeable_volumes(db: Session) -> dict:
     is counted in `files` and in `unmeasured_files`, and adds nothing to
     `bytes`, so `bytes` can fall short of what the dry run measures on the
     card. Testing volumes and volumes kept on the unit are never listed.
+
+    A volume with any record that sending to review would send
+    (_to_send_clause) is refused by the free (_require_sent), so it is left
+    out of `volumes` and of `total`; `volumes_with_unsent_records` counts
+    the volumes the list would otherwise hold that were left out for this
+    reason. An open missing record and a record prepared for a retake do not
+    hold a volume back. It is read by an EXISTS in the same aggregate, so the
+    number of queries stays fixed. The aggregate reads the images through an
+    alias, so the unaliased record_images of pending_clause's own EXISTS is
+    never correlated with the aggregate's rows.
 
     The list is the conservative, database-only reading: it never looks at
     the card. A volume with a current RAW image whose preview has no offsite
@@ -715,16 +781,21 @@ def freeable_volumes(db: Session) -> dict:
         in_own.append(func.substr(path, 1, func.length(own)) == own)
     old_layout = exists().where(record.collection_id == Collection.id, image.record_id == record.id,
                                 or_(*in_root), ~or_(*in_own))
-    on_card = or_(and_(OffsiteObject.kind == "capture", RecordImage.master_freed_at.is_(None)),
-                  and_(OffsiteObject.kind == "preview", RecordImage.preview_freed_at.is_(None)))
+    img = aliased(RecordImage)
+    on_card = or_(and_(OffsiteObject.kind == "capture", img.master_freed_at.is_(None)),
+                  and_(OffsiteObject.kind == "preview", img.preview_freed_at.is_(None)))
     master = OffsiteObject.kind == "capture"
+    unsent_record = aliased(Record)
+    unsent = exists().where(unsent_record.collection_id == Collection.id,
+                            _to_send_clause(unsent_record)).label("unsent")
     rows = (db.query(Collection.id, Collection.project_id, Collection.name, Collection.filename_stem,
                      func.count(OffsiteObject.id),
-                     func.coalesce(func.sum(case((master, func.coalesce(RecordImage.file_size, 0)), else_=0)), 0),
-                     func.coalesce(func.sum(case((or_(~master, RecordImage.file_size.is_(None)), 1), else_=0)), 0))
+                     func.coalesce(func.sum(case((master, func.coalesce(img.file_size, 0)), else_=0)), 0),
+                     func.coalesce(func.sum(case((or_(~master, img.file_size.is_(None)), 1), else_=0)), 0),
+                     unsent)
             .join(Record, Record.collection_id == Collection.id)
-            .join(RecordImage, RecordImage.record_id == Record.id)
-            .join(OffsiteObject, OffsiteObject.record_image_id == RecordImage.id)
+            .join(img, img.record_id == Record.id)
+            .join(OffsiteObject, OffsiteObject.record_image_id == img.id)
             .filter(Collection.filename_stem.isnot(None), Collection.testing.is_(False),
                     Collection.kept_on_unit.is_(False), OffsiteObject.verified_at.isnot(None), on_card,
                     ~old_layout)
@@ -732,15 +803,17 @@ def freeable_volumes(db: Session) -> dict:
             .all())
     mode_allows = unit_mode.offsite_on(db)
     db.commit()
+    on_offer = [row for row in rows if row[0] in offered and row[4]]
     volumes = [{"collection_id": cid, "project_id": project_id, "name": name, "filename_stem": stem,
                 "files": int(files), "bytes": int(size), "unmeasured_files": int(unmeasured)}
-               for cid, project_id, name, stem, files, size, unmeasured in rows if cid in offered and files]
+               for cid, project_id, name, stem, files, size, unmeasured, has_unsent in on_offer if not has_unsent]
     volumes.sort(key=lambda v: (-v["bytes"], -v["files"], v["name"], v["collection_id"]))
     return {
         "volumes": volumes,
         "total": {"volumes": len(volumes), "files": sum(v["files"] for v in volumes),
                   "bytes": sum(v["bytes"] for v in volumes),
                   "unmeasured_files": sum(v["unmeasured_files"] for v in volumes)},
+        "volumes_with_unsent_records": len(on_offer) - len(volumes),
         "mode_allows": mode_allows,
         "restorable": restore_available(),
         "jobs": offsite_jobs.active("free"),
@@ -773,6 +846,7 @@ def _stable_sha1(path: Path) -> Optional[str]:
 def _free_work(db: Session, collection_id: int, stem: str, actor: Optional[str]) -> dict:
     """Hash, list again, and free what passes. Runs under the caller's hold."""
     collection = _stem_volume(db, collection_id)  # again, in the job: the request's check is a moment old
+    _require_sent(db, collection)  # a record captured since the request stops the free too
     objects = _objects(db, collection_id, freed=False)
     refused, hashed = [], []
     index = _fixity_index(db, collection)
@@ -892,6 +966,7 @@ def _prepare_free(db: Session, collection_id: int):
         raise FreeRefused(HOLD_MESSAGE, detail={"hold_file": str(offsite_hold.hold_file())})
     collection = _stem_volume(db, collection_id)
     _require_received(db, collection)
+    _require_sent(db, collection)
     hold = _Hold(collection_id)
     try:
         _check_listing(_objects(db, collection_id, freed=False))

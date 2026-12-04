@@ -2,7 +2,7 @@
 // `Messages` in `index.ts`): a missing or extra key here is a type error in
 // `npm run check`.
 //
-// Version: 0.4.0
+// Version: 0.4.1
 
 import type { Messages } from './index';
 
@@ -345,6 +345,10 @@ export const en: Messages = {
 		'Captua could not check which volumes have space to free. Try again in a moment.',
 	config_freeable_mode_off:
 		"In the current mode, Captua keeps the image files only on this unit, so no volume's space can be freed.",
+	config_freeable_unsent: (n: number): string =>
+		n === 1
+			? '1 volume is not listed because it has records that have not been sent to review. You can free its space after you send them.'
+			: `${formatCount(n, 'en')} volumes are not listed because they have records that have not been sent to review. You can free their space after you send them.`,
 	config_err_activate: 'Could not activate storage.',
 	config_err_unmount: 'Could not unmount the device.',
 	config_restored_default: 'Restored default storage.',
@@ -1957,6 +1961,8 @@ export const en: Messages = {
 		"Some of this volume's files are not yet in the volume's own folder, so Captua cannot free or restore them. Captua moves them there at startup: restart the unit and try again. If Captua still cannot free or restore them after the restart, tell an administrator.",
 	offsite_err_job_running:
 		'Captua is already freeing or restoring files of this volume. Wait for it to finish.',
+	offsite_err_records_not_sent:
+		'This volume has records that have not been sent to review. Send them to review first, then free space.',
 	offsite_err_drive_unavailable:
 		'The storage drive set for projects is not available. Connect and activate it, or go back to internal storage, then try again.',
 	offsite_err_drive_not_directory:

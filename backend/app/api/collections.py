@@ -1,4 +1,4 @@
-# Version: 0.3.0
+# Version: 0.4.1
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
@@ -739,8 +739,11 @@ def free_collection(
     """Free the volume's masters and RAW previews from the card; thumbnails stay. Admin and operator.
 
     Refused with 409 when the volume has no stem, when not every one of its
-    objects is verified in the bucket, while an export of it is queued or
-    running or its files are being read for upload, when the bucket
+    objects is verified in the bucket, when it holds a record that sending
+    to review would send (`captured` and not pending; an open missing record
+    and a record prepared for a retake do not count; the detail's `code` is
+    `records_not_sent`, with `records_to_send`), while an export of it is
+    queued or running or its files are being read for upload, when the bucket
     cannot be listed, while the offsite upload hold file exists
     (app.core.offsite_hold; the detail carries `hold_file`), and in offline
     mode (app.core.unit_mode; the detail's `code` is `off_in_this_mode`). Each file is freed only when its local SHA1 and the

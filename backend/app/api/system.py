@@ -1,4 +1,4 @@
-# Version: 0.4.0
+# Version: 0.4.1
 
 import json
 import logging
@@ -853,7 +853,10 @@ def list_freeable_volumes(
 
     From the database only (app.core.offsite_free.freeable_volumes): no
     call to the bucket and no file read. `mode_allows` is false in offline
-    mode, where freeing is refused (`off_in_this_mode`).
+    mode, where freeing is refused (`off_in_this_mode`). A volume with a
+    record that sending to review would send is left out, and counted in
+    `volumes_with_unsent_records`; an open missing record and a record
+    prepared for a retake do not count.
     """
     from app.core.offsite_free import freeable_volumes
 

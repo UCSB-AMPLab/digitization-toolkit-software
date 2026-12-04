@@ -8,7 +8,8 @@ the testing account are refused all of them.
 GET /system/storage/freeable lists, for the administrator and the operator,
 every real volume freeing is on offer for (every object verified offsite and
 some verified file still on the card; never a testing volume, never one
-Captua keeps on the unit), largest first, with the files and bytes freeing
+Captua keeps on the unit, never one with a record not yet sent to review,
+which it counts instead), largest first, with the files and bytes freeing
 would remove, from the database only, in a fixed number of queries.
 
 CAPTUA_STORAGE_RESERVE_GB (default 2, 0 for none) is the free space Captua
@@ -21,7 +22,7 @@ touched or anything written; the testing account keeps its own reserve
 
     python -m pytest tests/unit/test_storage_reserve_and_freeable.py
 
-Version: 0.3.0
+Version: 0.4.1
 """
 
 from datetime import datetime, timezone
@@ -149,21 +150,31 @@ def _vol(db, name, stem, *, kept=False, testing=False):
     return vol
 
 
-def _img(db, vol, name, size, *, verified=True, preview=None, freed=False, preview_freed=False):
+def _img(db, vol, name, size, *, verified=True, preview=None, freed=False, preview_freed=False,
+         status="in_review", missing_side=None, closed_reason=None, rejected=False):
     """A record with one image and its offsite rows. `preview` is the preview row's state: None for none,
-    True for verified, False for pending. Nothing is written to disk: the list reads the database only."""
+    True for verified, False for pending. The record is in `status`, sent to review unless told otherwise,
+    with `missing_side` and `closed_reason` as given; `rejected` gives its image a rejection (prepared for a
+    retake when the status is `captured`). Nothing is written to disk: the list reads the database only."""
     from app.models.offsite_object import OffsiteObject
-    from app.models.record import Record, RecordImage
+    from app.models.record import Record, RecordImage, RecordRejection
 
-    rec = Record(title=name, collection_id=vol.id, capture_mode="single")
+    rec = Record(title=name, collection_id=vol.id, capture_mode="single", status=status,
+                 missing_side=missing_side, closed_reason=closed_reason)
     db.add(rec)
     db.commit()
+    rejection_id = None
+    if rejected:
+        rejection = RecordRejection(record_id=rec.id, predefined_reason="blur")
+        db.add(rejection)
+        db.commit()
+        rejection_id = rejection.id
     stem = vol.filename_stem or "none"
     img = RecordImage(record_id=rec.id, filename=name, file_path=f"/nowhere/{stem}/captures/{name}",
                       format=name.rsplit(".", 1)[1].upper(), file_size=size,
                       master_freed_at=_NOW if freed else None, master_freed_bytes=size if freed else None,
                       preview_freed_at=_NOW if preview_freed else None,
-                      preview_freed_bytes=7 if preview_freed else None)
+                      preview_freed_bytes=7 if preview_freed else None, rejection_id=rejection_id)
     db.add(img)
     db.commit()
     db.add(OffsiteObject(record_image_id=img.id, kind="capture", object_key=f"t/{stem}/captures/{name}",
@@ -218,6 +229,52 @@ def test_the_list_holds_only_the_volumes_freeing_is_on_offer_for_largest_first(d
          "files": 1, "bytes": 50, "unmeasured_files": 0},
     ]
     assert listed["total"] == {"volumes": 3, "files": 5, "bytes": 1450, "unmeasured_files": 1}
+    assert listed["volumes_with_unsent_records"] == 0
+
+
+@pytest.mark.unit
+def test_a_volume_with_a_record_not_sent_to_review_is_left_out_and_counted(db_session):
+    from app.core.offsite_free import freeable_volumes
+
+    a, b, half = _world(db_session)
+    unsent = _vol(db_session, "Sin enviar", "xx-unsent")
+    _img(db_session, unsent, "u1.jpg", 90000)
+    _img(db_session, unsent, "u2.jpg", 90000, status="captured")
+    # A volume with nothing on the card is not on offer, so its unsent record is not counted.
+    gone = _vol(db_session, "Sin enviar liberado", "xx-unsent-freed")
+    _img(db_session, gone, "g1.jpg", 10, freed=True, status="captured")
+    others = _vol(db_session, "Otros estados", "xx-others")
+    for i, status in enumerate(("in_review", "rejected", "approved", "excluded")):
+        _img(db_session, others, f"o{i}.jpg", 5, status=status)
+
+    listed = freeable_volumes(db_session)
+
+    assert [v["name"] for v in listed["volumes"]] == ["Tomo B", "Tomo A", "Medio", "Otros estados"]
+    assert listed["total"] == {"volumes": 4, "files": 9, "bytes": 1470, "unmeasured_files": 1}
+    assert listed["volumes_with_unsent_records"] == 1
+
+
+@pytest.mark.unit
+def test_only_a_record_sending_would_send_holds_a_volume_out_of_the_list(db_session):
+    """An open missing record and a record prepared for a retake stay captured when the volume is sent, so they do
+    not hold it back; a closed missing record still captured is sent, so it does."""
+    from app.core.offsite_free import freeable_volumes
+
+    open_missing = _vol(db_session, "Falta abierta", "xx-open")
+    _img(db_session, open_missing, "om1.jpg", 30)
+    _img(db_session, open_missing, "om2.jpg", 30, status="captured", missing_side="left")
+    prepared = _vol(db_session, "Preparado", "xx-prepared")
+    _img(db_session, prepared, "pr1.jpg", 20)
+    _img(db_session, prepared, "pr2.jpg", 20, status="captured", rejected=True)
+    closed = _vol(db_session, "Falta cerrada", "xx-closed")
+    _img(db_session, closed, "cl1.jpg", 10)
+    _img(db_session, closed, "cl2.jpg", 10, status="captured", missing_side="left",
+         closed_reason="foliation_skip")
+
+    listed = freeable_volumes(db_session)
+
+    assert [v["name"] for v in listed["volumes"]] == ["Falta abierta", "Preparado"]
+    assert listed["volumes_with_unsent_records"] == 1
 
 
 @pytest.mark.unit
@@ -238,6 +295,7 @@ def test_the_list_is_empty_on_a_unit_with_nothing_to_free(db_session):
 
     listed = freeable_volumes(db_session)
     assert (listed["volumes"], listed["total"]) == ([], {"volumes": 0, "files": 0, "bytes": 0, "unmeasured_files": 0})
+    assert listed["volumes_with_unsent_records"] == 0
 
 
 class _Statements:
@@ -265,6 +323,8 @@ def test_the_list_takes_the_same_few_queries_however_many_volumes_and_objects(db
     from app.core.offsite_free import freeable_volumes
 
     _world(db_session)
+    unsent = _vol(db_session, "Sin enviar", "xx-unsent")
+    _img(db_session, unsent, "u1.jpg", 10, status="captured")
     engine = db_session.get_bind()
     with _Statements(engine) as small:
         freeable_volumes(db_session)
@@ -273,11 +333,13 @@ def test_the_list_takes_the_same_few_queries_however_many_volumes_and_objects(db
     for n in range(30):
         vol = _vol(db_session, f"Más {n}", f"xx-more-{n}")
         for i in range(25):
-            _img(db_session, vol, f"m{n}-{i}.CR2", 10 + i, preview=True)
+            _img(db_session, vol, f"m{n}-{i}.CR2", 10 + i, preview=True,
+                 status="captured" if n % 2 and i == 0 else "in_review")
     with _Statements(engine) as large:
         listed = freeable_volumes(db_session)
 
-    assert len(listed["volumes"]) == 33
+    assert len(listed["volumes"]) == 18
+    assert listed["volumes_with_unsent_records"] == 16
     assert len(large.seen) == len(small.seen)
     # _object_counts (images, their offsite rows, the volumes), the aggregate, and the unit mode.
     assert len(selects) <= 5, selects
@@ -299,6 +361,7 @@ def test_the_route_answers_the_administrator_and_the_operator(client, db_session
             body = resp.json()
             assert [v["collection_id"] for v in body["volumes"]] == [b.id, a.id, half.id]
             assert body["total"]["bytes"] == 1450
+            assert body["volumes_with_unsent_records"] == 0
             assert body["mode_allows"] is allows
 
 
@@ -574,11 +637,11 @@ def test_below_the_reserve_the_earlier_refusals_still_come_first(unit, disk, res
 # ---------------------------------------------------------------------------
 
 def _img_at(db, vol, path, size):
-    """A JPEG image at `path` with its capture verified offsite."""
+    """A JPEG image at `path` with its capture verified offsite, its record sent to review."""
     from app.models.offsite_object import OffsiteObject
     from app.models.record import Record, RecordImage
 
-    rec = Record(title=str(path), collection_id=vol.id, capture_mode="single")
+    rec = Record(title=str(path), collection_id=vol.id, capture_mode="single", status="in_review")
     db.add(rec)
     db.commit()
     img = RecordImage(record_id=rec.id, filename=path.name, file_path=str(path), format="JPG", file_size=size)

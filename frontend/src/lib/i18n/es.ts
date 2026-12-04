@@ -13,7 +13,7 @@
 //   - Text that is the same in every language (brand names, acronyms, units)
 //     is not catalogued: it stays in the component.
 //
-// Version: 0.4.0
+// Version: 0.4.1
 
 import { formatCount } from '../format-count';
 import { formatBytes } from '../format-bytes';
@@ -366,6 +366,10 @@ export const es = {
 		'Captua no pudo revisar qué volúmenes tienen espacio por liberar. Intenta de nuevo en un momento.',
 	config_freeable_mode_off:
 		'En el modo actual, Captua guarda los archivos de imagen solo en este equipo, así que no se puede liberar espacio de ningún volumen.',
+	config_freeable_unsent: (n: number): string =>
+		n === 1
+			? '1 volumen no aparece en la lista porque tiene registros que no se han enviado a revisión. Puedes liberar su espacio después de enviarlos.'
+			: `${formatCount(n, 'es')} volúmenes no aparecen en la lista porque tienen registros que no se han enviado a revisión. Puedes liberar su espacio después de enviarlos.`,
 	config_err_activate: 'Error al activar el almacenamiento.',
 	config_err_unmount: 'Error al desmontar el dispositivo.',
 	config_restored_default: 'Restaurado al almacenamiento predeterminado.',
@@ -2086,6 +2090,8 @@ export const es = {
 		'Algunos archivos de este volumen todavía no están en la carpeta propia del volumen, así que Captua no puede liberarlos ni restaurarlos. Captua los mueve allí al arrancar el equipo: reinicia el equipo y vuelve a intentarlo. Si después del reinicio Captua sigue sin poder liberarlos ni restaurarlos, avisa al administrador.',
 	offsite_err_job_running:
 		'Captua ya está liberando o restaurando archivos de este volumen. Espera a que termine.',
+	offsite_err_records_not_sent:
+		'Este volumen tiene registros que no se han enviado a revisión. Envíalos a revisión primero y después libera espacio.',
 	offsite_err_drive_unavailable:
 		'El disco configurado para los proyectos no está disponible. Conéctalo y actívalo, o vuelve al almacenamiento interno, y después intenta de nuevo.',
 	offsite_err_drive_not_directory:

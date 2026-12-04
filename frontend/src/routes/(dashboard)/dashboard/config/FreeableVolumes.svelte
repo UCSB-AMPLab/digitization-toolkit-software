@@ -27,7 +27,15 @@
 	// off_in_this_mode, so no row is shown and a line says why. A list that
 	// cannot be read and an empty list each have their own line.
 	//
-	// Version: 0.3.0
+	// A volume with a record that sending to review would send cannot be
+	// freed (an open missing record or one prepared for a retake does not
+	// count; app/core/offsite_free.py, _to_send_clause), so the
+	// backend leaves it out of the list and counts it in
+	// `volumes_with_unsent_records`. When that count is above zero, a line
+	// under the list (or under the empty list's line) says how many volumes
+	// are not listed and that they can be freed once the records are sent.
+	//
+	// Version: 0.4.1
 
 	import { onMount, tick } from 'svelte';
 	import { collectionsApi, systemApi, type FreeableVolumes } from '$lib/api';
@@ -160,6 +168,11 @@
 				</li>
 			{/each}
 		</ul>
+	{/if}
+	{#if listed && listed.mode_allows && !failed && (listed.volumes_with_unsent_records ?? 0) > 0}
+		<p class="freeable-status" data-freeable-unsent>
+			{$m.config_freeable_unsent(listed.volumes_with_unsent_records ?? 0)}
+		</p>
 	{/if}
 </div>
 
