@@ -350,6 +350,33 @@ def test_a_mixed_volume_lists_its_masters_and_its_previews(db_session, override_
 
 
 @pytest.mark.unit
+def test_a_preview_restored_between_the_aggregate_and_the_measurement_is_not_counted(
+        db_session, override_projects_root, monkeypatch):
+    """A row changed between the two reads: the measurement adds no file the aggregate did not count."""
+    import app.core.offsite_free as of
+    from app.models.record import RecordImage
+
+    vol = _vol(db_session, "Restaurada", "xx-restored")
+    img = _raw_on_card(db_session, override_projects_root, vol, "r1.CR2", master=b"m" * 500, preview=b"p" * 300)
+    img.preview_freed_at, img.preview_freed_bytes = _NOW, 300
+    db_session.commit()
+    real = of._measure_on_card
+
+    def restore_then_measure(db, volumes):
+        # A restore of the preview commits between the aggregate and this read.
+        db.query(RecordImage).filter(RecordImage.id == img.id).update(
+            {"preview_freed_at": None, "preview_freed_bytes": None}, synchronize_session=False)
+        db.commit()
+        real(db, volumes)
+
+    monkeypatch.setattr(of, "_measure_on_card", restore_then_measure)
+
+    row, = of.freeable_volumes(db_session)["volumes"]
+
+    assert (row["files"], row["bytes"], row["unmeasured_files"]) == (1, 500, 0)
+
+
+@pytest.mark.unit
 def test_a_preview_or_master_not_on_the_card_stays_unmeasured(db_session, override_projects_root):
     from app.core.offsite_free import freeable_volumes
 

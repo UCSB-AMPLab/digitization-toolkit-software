@@ -904,6 +904,18 @@ def _measure_on_card(db: Session, volumes: list) -> None:
     listed volume; each file is found by image_upload.local_file, the path
     rule the free reads it by, and stat'ed. A file that is not there, is not
     a regular file, or cannot be stat'ed stays unmeasured.
+
+    The objects are read in a statement of their own, after the aggregate's
+    transaction, so a row can change in between: a restore that clears a
+    preview's freed state makes it a candidate here although the aggregate
+    did not count it. Reading them in the aggregate's statement would mean
+    one row per object for the whole unit, and PostgreSQL's default
+    isolation gives each statement its own snapshot. So the result is
+    bounded instead: a volume has at most as many files measured as the
+    aggregate counted in its `unmeasured_files`, which therefore never goes
+    below zero. Within that bound, a file the aggregate did not count can
+    still be measured in place of one it did; then `bytes` is off by the
+    difference of their sizes until the list is read again.
     """
     import stat as stat_module
 
@@ -926,6 +938,9 @@ def _measure_on_card(db: Session, volumes: list) -> None:
             .all())
     db.commit()
     for collection_id, kind, file_path in rows:
+        volume = by_id[collection_id]
+        if volume["unmeasured_files"] <= 0:
+            continue  # more candidates than the aggregate counted: a row changed between the two reads
         path = local_file(kind, file_path)
         if path is None:
             continue
@@ -935,7 +950,6 @@ def _measure_on_card(db: Session, volumes: list) -> None:
             continue
         if not stat_module.S_ISREG(st.st_mode):
             continue
-        volume = by_id[collection_id]
         volume["bytes"] += st.st_size
         volume["unmeasured_files"] -= 1
 
