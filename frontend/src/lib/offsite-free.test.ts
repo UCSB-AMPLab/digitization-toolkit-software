@@ -225,10 +225,10 @@ describe('refusalLines', () => {
 			'12,345 files belong to records that were not sent to review when Captua reached them. Send the records to review, then free space again.'
 		);
 		expect(es.offsite_reason_records_not_sent(1)).toBe(
-			'1 archivo es de un registro que no se había enviado a revisión cuando Captua llegó a él. Envía los registros a revisión y después vuelve a liberar espacio.'
+			'1 archivo es de un registro que estaba sin enviar a revisión cuando Captua iba a quitarlo de la tarjeta. Envía ese registro a revisión y después vuelve a liberar espacio.'
 		);
 		expect(es.offsite_reason_records_not_sent(12345)).toBe(
-			'12.345 archivos son de registros que no se habían enviado a revisión cuando Captua llegó a ellos. Envía los registros a revisión y después vuelve a liberar espacio.'
+			'12.345 archivos son de registros que estaban sin enviar a revisión cuando Captua iba a quitarlos de la tarjeta. Envía esos registros a revisión y después vuelve a liberar espacio.'
 		);
 	});
 

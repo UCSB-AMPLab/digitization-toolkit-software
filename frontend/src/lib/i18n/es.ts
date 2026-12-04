@@ -2160,8 +2160,8 @@ export const es = {
 			: `${formatCount(n, 'es')} archivos se modificaron o se eliminaron mientras Captua trabajaba.`,
 	offsite_reason_records_not_sent: (n: number): string =>
 		n === 1
-			? '1 archivo es de un registro que no se había enviado a revisión cuando Captua llegó a él. Envía los registros a revisión y después vuelve a liberar espacio.'
-			: `${formatCount(n, 'es')} archivos son de registros que no se habían enviado a revisión cuando Captua llegó a ellos. Envía los registros a revisión y después vuelve a liberar espacio.`,
+			? '1 archivo es de un registro que estaba sin enviar a revisión cuando Captua iba a quitarlo de la tarjeta. Envía ese registro a revisión y después vuelve a liberar espacio.'
+			: `${formatCount(n, 'es')} archivos son de registros que estaban sin enviar a revisión cuando Captua iba a quitarlos de la tarjeta. Envía esos registros a revisión y después vuelve a liberar espacio.`,
 	offsite_reason_could_not_remove: (n: number): string =>
 		n === 1
 			? 'Captua no pudo quitar 1 archivo de la tarjeta.'
