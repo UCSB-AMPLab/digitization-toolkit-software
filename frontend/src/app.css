@@ -1,7 +1,7 @@
 /* ============================================================================
    DIGITIZATION TOOLKIT — Global Design System
    ============================================================================ */
-/* Version: 0.3.0 */
+/* Version: 0.4.1 */
 
 /* Local Mulish — bundled variable font for offline use (Rionegro has no internet) */
 @font-face {
@@ -1966,6 +1966,78 @@ tr:hover .drag-handle {
 	line-height: 1.5;
 	color: var(--color-light);
 	font-weight: var(--fw-bold);
+}
+
+/* ── Overview, "Needs attention": volumes with records to send ──
+   UnsentVolumes.svelte (NEH-457): one row per volume (name, stem, how many
+   records a send hands over, its send button), and the result line below
+   the rows, which stays when a row or the whole block is removed. */
+.us-vols {
+	display: flex;
+	flex-direction: column;
+}
+.us-vols-title {
+	margin: 8px 0 0;
+	font-size: var(--text-sm);
+	font-weight: var(--fw-bold);
+	color: var(--color-light-grey);
+	text-transform: uppercase;
+	letter-spacing: 0.05em;
+}
+.us-list {
+	list-style: none;
+	margin: 8px 0 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.us-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 16px;
+	min-height: 56px;
+	padding: 8px 16px;
+	border-radius: var(--radius-md);
+	border: 1px solid var(--border-color);
+	background-color: var(--color-surface);
+}
+.us-name {
+	min-width: 7rem;
+	font-weight: var(--fw-bold);
+	color: var(--color-light);
+}
+.us-stem {
+	flex: 1;
+	min-width: 9rem;
+	font-size: var(--text-xs);
+	color: var(--color-light-grey);
+	overflow-wrap: anywhere;
+}
+.us-count {
+	margin-left: auto;
+	min-width: 8rem;
+	text-align: right;
+	font-size: var(--text-sm);
+	font-weight: var(--fw-bold);
+	color: var(--color-light);
+	font-variant-numeric: tabular-nums;
+}
+.us-result p {
+	margin: 8px 0 0;
+	font-size: var(--text-sm);
+	color: var(--color-light);
+}
+.us-result p:empty {
+	margin: 0;
+}
+.us-result .error {
+	color: var(--color-error);
+}
+.us-row-cta {
+	padding: 8px 14px;
+	font-size: var(--text-sm);
 }
 
 /* ============================================================================

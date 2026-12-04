@@ -1,6 +1,6 @@
 <script lang="ts">
 	// ============================================================================
-	// The Resumen's retake notice in "Para atender", with "Volúmenes con
+	// The Resumen's retake notice in "Por resolver", with "Volúmenes con
 	// recapturas" inside it (0.2.0, NEH-350), from GET
 	// /records/to-retake/summary, which the page loads. Nothing is drawn
 	// while no record is pending. The notice counts the page pairs and the
@@ -12,7 +12,7 @@
 	// through retakeProgress, since the backend's total leaves them out.
 	// ============================================================================
 	//
-	// Version: 0.3.0
+	// Version: 0.4.1
 
 	import type { RetakeSummary } from '$lib/api';
 	import { m } from '$lib/i18n';

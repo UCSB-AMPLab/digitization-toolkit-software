@@ -1,4 +1,4 @@
-// Version: 0.3.0
+// Version: 0.4.1
 
 import { describe, expect, it, vi } from 'vitest';
 import { es } from './i18n/es';
@@ -59,6 +59,8 @@ const NOT_IN_OWN_FOLDER =
 	"Some of this volume's files have not yet been moved into the volume's own folder, so its files cannot be freed from the card or restored. Captua moves them the next time it starts. If they are still not moved after a restart, the backend's log says why (for example, the folder already holds files that are not this volume's); once that is cleared and Captua has restarted, the volume can be freed.";
 const JOB_RUNNING =
 	'Files of this volume are already being freed or restored. Wait for that to finish.';
+const UNSENT_RECORDS =
+	'This volume has records that have not been sent to review. Send them before freeing space.';
 const DRIVE_UNAVAILABLE =
 	'The storage drive set for projects is not available. Connect and activate the drive, or revert to internal storage, then try again.';
 const NOT_A_DIRECTORY =
@@ -94,6 +96,18 @@ describe('offsiteActionErrorText', () => {
 		).toBe(es.offsite_err_not_in_own_folder);
 		expect(offsiteActionErrorText(refused409(JOB_RUNNING, { job_id: 'abc' }), 'restore', es)).toBe(
 			es.offsite_err_job_running
+		);
+	});
+
+	it('maps the refusal of a volume with records not yet sent to review, for the dry run and the free', () => {
+		const unsent = refused409(UNSENT_RECORDS, { code: 'records_not_sent', records_to_send: 348 });
+		expect(offsiteActionErrorText(unsent, 'plan', es)).toBe(es.offsite_err_records_not_sent);
+		expect(offsiteActionErrorText(unsent, 'free', en)).toBe(en.offsite_err_records_not_sent);
+		expect(en.offsite_err_records_not_sent).toBe(
+			'This volume has records that have not been sent to review. Send them to review first, then free space.'
+		);
+		expect(es.offsite_err_records_not_sent).toBe(
+			'Este volumen tiene registros que no se han enviado a revisión. Primero envíalos a revisión y después libera espacio.'
 		);
 	});
 
@@ -144,6 +158,7 @@ describe('offsiteJobErrorText', () => {
 		expect(offsiteJobErrorText(NOT_IN_OWN_FOLDER, 'free', es)).toBe(
 			es.offsite_err_not_in_own_folder
 		);
+		expect(offsiteJobErrorText(UNSENT_RECORDS, 'free', es)).toBe(es.offsite_err_records_not_sent);
 		expect(offsiteJobErrorText(NO_STEM, 'restore', es)).toBe(es.offsite_err_no_stem);
 		expect(offsiteJobErrorText(DRIVE_UNAVAILABLE, 'restore', en)).toBe(
 			en.offsite_err_drive_unavailable
@@ -195,6 +210,30 @@ describe('refusalLines', () => {
 			en.offsite_reason_sha1_differs(1),
 			en.offsite_reason_could_not_write(1)
 		]);
+	});
+
+	it('says why files of records that became ones to send were left', () => {
+		const refused = [
+			entry('records_not_sent', 1),
+			entry('records_not_sent', 2),
+			entry('changed', 3)
+		];
+		expect(refusalLines(refused, es)).toEqual([
+			es.offsite_reason_changed(1),
+			es.offsite_reason_records_not_sent(2)
+		]);
+		expect(en.offsite_reason_records_not_sent(1)).toBe(
+			'1 file belongs to a record that was not sent to review when Captua reached it. Send the records to review, then free space again.'
+		);
+		expect(en.offsite_reason_records_not_sent(12345)).toBe(
+			'12,345 files belong to records that were not sent to review when Captua reached them. Send the records to review, then free space again.'
+		);
+		expect(es.offsite_reason_records_not_sent(1)).toBe(
+			'1 archivo es de un registro que estaba sin enviar a revisión cuando Captua iba a quitarlo de la tarjeta. Envía ese registro a revisión y después vuelve a liberar espacio.'
+		);
+		expect(es.offsite_reason_records_not_sent(12345)).toBe(
+			'12.345 archivos son de registros que estaban sin enviar a revisión cuando Captua iba a quitarlos de la tarjeta. Envía esos registros a revisión y después vuelve a liberar espacio.'
+		);
 	});
 
 	it('counts reasons it does not know, and those without one, together at the end', () => {

@@ -1,4 +1,4 @@
-# Version: 0.3.0
+# Version: 0.4.1
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
@@ -426,6 +426,107 @@ def count_collections(
     return {"count": query.count()}
 
 
+# Declared before /{collection_id}, which would otherwise take "to-send" for an id.
+@router.get("/to-send")
+def list_volumes_to_send(
+    space: Optional[str] = space_query_param(),
+    current_user: User = Depends(allow_contributor),
+    db: Session = Depends(get_db_dependency),
+):
+    """The volumes with new records to send to review, for the Overview (NEH-457).
+
+    A volume is listed exactly when its own page offers the enabled "Send N
+    new records" button (frontend lib/handover.ts):
+      - it holds a record POST /{id}/promote would send: captured, and not
+        missing an open side (missing_side set and closed_reason not);
+      - it was sent to review before: a record of it is in review, approved,
+        rejected or excluded;
+      - no record of it waits for the retake of a rejection
+        (recapture_turn.retake_clause), which makes promote refuse it with
+        `recaptures_pending`. An open missing record does not hold it back,
+        as it does not hold promote back.
+    A volume never sent (a first capture in progress) is not listed: its page
+    offers "Send for review", not new records.
+
+    Each row: collectionId, projectId (the project that owns the volume,
+    through its parents for a nested one), name, filenameStem, and toSend,
+    how many records promote would send. Most to send first, then by name
+    and id. Admin and operator, as promote. The volumes of the caller's
+    space (app.core.testing_space.scope_query): real work, or an
+    administrator's testing volumes with `space=testing`. Read-only.
+
+    At most two statements whatever the unit holds: the volumes, aggregated
+    in one grouped query, and the collections' parent links, read only when
+    a listed volume has no project of its own.
+    """
+    from sqlalchemy import case
+    from app.core.recapture_turn import retake_clause
+
+    sendable = and_(
+        Record.status == "captured",
+        or_(Record.missing_side.is_(None), Record.closed_reason.isnot(None)),
+    )
+    sent_before = Record.status.in_(("in_review", "approved", "rejected", "excluded"))
+    to_send = func.sum(case((sendable, 1), else_=0))
+    query = (
+        db.query(Collection.id, Collection.name, Collection.filename_stem,
+                 Collection.project_id, Collection.parent_collection_id, to_send.label("to_send"))
+        .join(Record, Record.collection_id == Collection.id)
+        .group_by(Collection.id, Collection.name, Collection.filename_stem,
+                  Collection.project_id, Collection.parent_collection_id)
+        .having(and_(
+            to_send > 0,
+            func.sum(case((sent_before, 1), else_=0)) > 0,
+            func.sum(case((retake_clause(), 1), else_=0)) == 0,
+        ))
+    )
+    rows = (
+        scope_query(query, Collection, current_user, space)
+        .order_by(to_send.desc(), Collection.name, Collection.id)
+        .all()
+    )
+    projects = _owning_project_ids(db, rows)
+    return [
+        {
+            "collectionId": cid,
+            "projectId": projects.get(cid),
+            "name": name,
+            "filenameStem": stem,
+            "toSend": int(count),
+        }
+        for cid, name, stem, _project, _parent, count in rows
+    ]
+
+
+def _owning_project_ids(db: Session, rows) -> dict:
+    """{volume id: owning project id or None} for rows of (id, name, stem, project_id, parent_collection_id, ...).
+
+    A volume with a project_id owns it. For a nested one, every collection's
+    parent link is read in one statement and walked up, as
+    storage_ops.resolve_project walks it row by row; a cycle or a dead end
+    gives None.
+    """
+    owners = {row[0]: row[3] for row in rows if row[3]}
+    nested = [row for row in rows if not row[3]]
+    if not nested:
+        return owners
+    links = {cid: (project_id, parent_id) for cid, project_id, parent_id in
+             db.query(Collection.id, Collection.project_id, Collection.parent_collection_id).all()}
+    for row in nested:
+        seen: set = set()
+        current = row[4]
+        owner = None
+        while current is not None and current not in seen and current in links:
+            seen.add(current)
+            project_id, parent_id = links[current]
+            if project_id:
+                owner = project_id
+                break
+            current = parent_id
+        owners[row[0]] = owner
+    return owners
+
+
 @router.get("/{collection_id}", response_model=CollectionRead)
 def get_collection(
     collection_id: int,
@@ -739,8 +840,11 @@ def free_collection(
     """Free the volume's masters and RAW previews from the card; thumbnails stay. Admin and operator.
 
     Refused with 409 when the volume has no stem, when not every one of its
-    objects is verified in the bucket, while an export of it is queued or
-    running or its files are being read for upload, when the bucket
+    objects is verified in the bucket, when it holds a record that sending
+    to review would send (`captured` and not pending; an open missing record
+    and a record prepared for a retake do not count; the detail's `code` is
+    `records_not_sent`, with `records_to_send`), while an export of it is
+    queued or running or its files are being read for upload, when the bucket
     cannot be listed, while the offsite upload hold file exists
     (app.core.offsite_hold; the detail carries `hold_file`), and in offline
     mode (app.core.unit_mode; the detail's `code` is `off_in_this_mode`). Each file is freed only when its local SHA1 and the

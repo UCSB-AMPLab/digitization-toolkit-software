@@ -15,7 +15,7 @@
 // rather than being shown as the wrong one. No import of api.ts beyond types,
 // so the tests run in plain node.
 //
-// Version: 0.3.0
+// Version: 0.4.1
 
 import type { Messages } from './i18n';
 import { REQUEST_TIMEOUT_MS } from './catalogue-backup';
@@ -45,6 +45,9 @@ const NOT_IN_OWN_FOLDER_MESSAGE =
 	"Some of this volume's files have not yet been moved into the volume's own folder, so its files cannot be freed from the card or restored. Captua moves them the next time it starts. If they are still not moved after a restart, the backend's log says why (for example, the folder already holds files that are not this volume's); once that is cleared and Captua has restarted, the volume can be freed.";
 const JOB_RUNNING_MESSAGE =
 	'Files of this volume are already being freed or restored. Wait for that to finish.';
+// A volume with a record still `captured` (not yet sent to review): the free, its dry run and the job.
+const UNSENT_RECORDS_MESSAGE =
+	'This volume has records that have not been sent to review. Send them before freeing space.';
 // FREED_EXPORT_MESSAGE, with its count: the export's 409 (app/api/collections.py)
 // and the export job's failure when a free followed the request (app/core/export_service.py).
 const FREED_EXPORT =
@@ -86,6 +89,8 @@ function refusalText(text: string, msgs: Messages): string | null {
 			return msgs.offsite_err_not_in_own_folder;
 		case JOB_RUNNING_MESSAGE:
 			return msgs.offsite_err_job_running;
+		case UNSENT_RECORDS_MESSAGE:
+			return msgs.offsite_err_records_not_sent;
 	}
 	return null;
 }
@@ -155,6 +160,7 @@ const REASONS = [
 	'local_file_unreadable',
 	'local_sha1_differs',
 	'changed',
+	'records_not_sent',
 	'could_not_remove',
 	'outside_storage',
 	'local_file_differs',
@@ -183,6 +189,8 @@ function reasonText(reason: Reason, n: number, msgs: Messages): string {
 			return msgs.offsite_reason_local_sha1_differs(n);
 		case 'changed':
 			return msgs.offsite_reason_changed(n);
+		case 'records_not_sent':
+			return msgs.offsite_reason_records_not_sent(n);
 		case 'could_not_remove':
 			return msgs.offsite_reason_could_not_remove(n);
 		case 'outside_storage':

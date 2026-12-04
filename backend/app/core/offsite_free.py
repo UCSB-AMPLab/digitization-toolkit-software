@@ -9,9 +9,35 @@ never as missing (NEH-248).
 The rules:
 
 * **Only a received volume.** Every uploadable object of the volume must be
-  verified (image_upload.volume_upload_state). Review state and Fisqua play
-  no part. A volume Captua keeps on the unit (app.core.kept_volumes) is
-  refused (`kept_on_unit`), by the free, its dry run and mark-freed.
+  verified (image_upload.volume_upload_state). Fisqua plays no part, and
+  review state none beyond the next rule. A volume Captua keeps on the unit
+  (app.core.kept_volumes) is refused (`kept_on_unit`), by the free, its dry
+  run and mark-freed.
+* **Only a volume with no records that sending to review would send.**
+  Such a record is `captured` and not pending (recapture_turn.pending_clause;
+  _to_send_clause): captured or recaptured, and not yet sent. A volume with
+  any is refused (`records_not_sent`, with `records_to_send`), by the free,
+  its dry run and the job, which reads the records again before it starts.
+  That check is volume-wide. The job checks again per record, under each
+  record's lock, before it frees a file (_lock_and_recheck): a record that
+  became one to send while the job hashed keeps its files, reported as
+  `records_not_sent` among the refused files, and the other files are
+  freed. What the guard guarantees: the job never marks as freed a file of
+  a record that is one to send at the moment its row is locked. It does
+  not guarantee that a record with freed files never becomes one to send
+  afterwards. The file is removed after the commit that marks it freed, so
+  a take-back committed between the two meets a file that is then
+  removed; that is the state a take-back after a finished free leaves,
+  which is allowed (take-back does not read the freed state, and a freed
+  file is verified offsite and can be restored). Removing the file before
+  the commit would be worse: a commit that failed would leave a removed
+  file whose row says it is on the card. Once those records are sent, the volume can be freed. Two kinds of
+  `captured` record are pending, stay `captured` when the volume is sent,
+  and do not hold it back: an open missing record (a missing side, no
+  closed_reason) and a record prepared for a retake (a current image with
+  a rejection). A closed missing record still `captured` is sent, so it
+  does. Records in any other status do not hold a volume back. Restore and
+  mark-freed do not read this rule.
 * **A RAW preview needs its sha256 first.** One whose capture manifests
   carry no sha256 for it (in its capture record, or a `preview_digest`
   record from `backfill-preview-digests`) stays on the card, reported as
@@ -78,7 +104,7 @@ command). Reading from the bucket changes nothing on either side, so
 restore and the dry run are allowed in every mode, as are the adopt
 commands of app.core.image_upload.
 
-Version: 0.3.0
+Version: 0.4.1
 """
 
 import json
@@ -144,6 +170,10 @@ NOT_IN_OWN_FOLDER_MESSAGE = (
     "that is cleared and Captua has restarted, the volume can be freed."
 )
 KEPT_ON_UNIT = "kept_on_unit"
+RECORDS_NOT_SENT = "records_not_sent"
+UNSENT_RECORDS_MESSAGE = (
+    "This volume has records that have not been sent to review. Send them before freeing space."
+)
 KEPT_MESSAGE = (
     "Captua keeps this volume on the unit and copies none of its files offsite, so none of them "
     "can be freed from the card."
@@ -456,6 +486,43 @@ def _require_received(db: Session, collection) -> None:
             "pending": state["pending"], "refused": state["refused"]})
 
 
+def _to_send_clause(record):
+    """SQL for "sending to review would send this record": `captured` and not pending.
+
+    The records promote_collection moves to `in_review`. Not pending
+    (app.core.recapture_turn.pending_clause) leaves out the two kinds of
+    `captured` record sending leaves `captured`: an open missing record and
+    a record prepared for a retake. A closed missing record is not pending,
+    so it is in. `record` may be an alias of Record. The one definition
+    _require_sent and freeable_volumes read, so the two cannot differ.
+    """
+    from sqlalchemy import and_, not_
+
+    from app.core.recapture_turn import pending_clause
+
+    return and_(record.status == "captured", not_(pending_clause(record)))
+
+
+def _require_sent(db: Session, collection) -> None:
+    """Refuse a volume with any record that sending to review would send (_to_send_clause).
+
+    Freeing removes the masters of records nobody has reviewed yet, so a
+    volume is freed only once it holds none. An open missing record and a
+    record prepared for a retake are `captured` but pending, and do not hold
+    it back; nor do records in any other status. freeable_volumes applies
+    the same rule.
+    """
+    from sqlalchemy import func
+
+    from app.models.record import Record
+
+    to_send = (db.query(func.count(Record.id))
+               .filter(Record.collection_id == collection.id, _to_send_clause(Record)).scalar())
+    db.commit()
+    if to_send:
+        raise FreeRefused(UNSENT_RECORDS_MESSAGE, detail={"code": RECORDS_NOT_SENT, "records_to_send": to_send})
+
+
 class _Hold:
     """export_jobs.hold_for_file_changes on one volume, entered here and released by whoever finishes the work.
 
@@ -505,7 +572,11 @@ def _image_exists(db: Session, image_id: int) -> bool:
     return exists
 
 
-def _lock_and_recheck(db: Session, obj: _Object, *, freed: bool) -> bool:
+class _RecordToSend(Exception):
+    """Raised by _lock_and_recheck, with the transaction rolled back, when the free finds the object's record to send."""
+
+
+def _lock_and_recheck(db: Session, obj: _Object, *, freed: bool, refuse_to_send: bool = False) -> bool:
     """Lock the object's record, then re-read its image: True when the row is there, names obj.file_path, and is freed (or not) as `freed` says.
 
     Leaves the transaction open, holding the record's row lock, for the
@@ -520,6 +591,17 @@ def _lock_and_recheck(db: Session, obj: _Object, *, freed: bool) -> bool:
     file is marked, unlinked or written back. Every free, mark-freed and
     restore of a file passes here (_set_freed, _place), so none acts on a
     volume whose files an unfinished adoption may have left at either name.
+
+    With `refuse_to_send` (the free alone), raises _RecordToSend, with the
+    transaction rolled back, when the record is one that sending to review
+    would send (_to_send_clause), read under the same lock. The job checks
+    the whole volume once before it hashes (_require_sent); this is the
+    check per record, for a record that became one to send during the
+    hashing: a take-back (in_review to captured), a missing record closed,
+    a rejected record returned to captured. Each of those takes the
+    record's row FOR UPDATE before it writes, so the status read here holds
+    until this transaction ends. A record captured into the volume during
+    the hashing has no object in the job's list, so it stops nothing.
     """
     from app.core.adopt_journal import journal_names_volume, unfinished_message
     from app.models.record import Record, RecordImage
@@ -529,13 +611,21 @@ def _lock_and_recheck(db: Session, obj: _Object, *, freed: bool) -> bool:
     if locked is not None and journal_names_volume(locked[0]):
         db.rollback()
         raise FreeRefused(unfinished_message(), detail={"code": ADOPTION_UNFINISHED})
+    if refuse_to_send and locked is not None and db.query(Record.id).filter(
+            Record.id == obj.record_id, _to_send_clause(Record)).first() is not None:
+        db.rollback()
+        raise _RecordToSend()
     row = (db.query(RecordImage.file_path, at_col)
            .filter(RecordImage.id == obj.image_id).one_or_none())
     return row is not None and row[0] == obj.file_path and (row[1] is not None) == freed
 
 
-def _set_freed(db: Session, obj: _Object, *, at: Optional[datetime], size: Optional[int]) -> bool:
+def _set_freed(db: Session, obj: _Object, *, at: Optional[datetime], size: Optional[int],
+               refuse_to_send: bool = False) -> bool:
     """Set (or, with at=None, clear) the object's freed state; True when the row still names obj.file_path.
+
+    `refuse_to_send` is passed to _lock_and_recheck, whose _RecordToSend
+    reaches the caller.
 
     Under the record's row lock, the lock every path that changes an image
     takes first (record before volume; no volume lock is taken here). One
@@ -545,7 +635,7 @@ def _set_freed(db: Session, obj: _Object, *, at: Optional[datetime], size: Optio
     from app.models.record import RecordImage
 
     at_col, bytes_col = _columns(obj.kind)
-    if not _lock_and_recheck(db, obj, freed=at is None):
+    if not _lock_and_recheck(db, obj, freed=at is None, refuse_to_send=refuse_to_send):
         db.rollback()
         return False
     (db.query(RecordImage).filter(RecordImage.id == obj.image_id)
@@ -614,6 +704,7 @@ def plan_free(db: Session, collection_id: int) -> dict:
     """
     collection = _stem_volume(db, collection_id)
     _require_received(db, collection)
+    _require_sent(db, collection)
     hold = _Hold(collection_id)
     try:
         objects = _objects(db, collection_id, freed=False)
@@ -649,7 +740,8 @@ def free_on_offer(state: dict) -> bool:
     Every object verified offsite (`received`) and some verified file still
     on the card (more verified than freed), and the volume not kept on the
     unit: the rule the volume page offers the free by (offsiteOffer in the
-    interface). The free itself checks again (_require_received and the rest).
+    interface). The free itself checks again (_require_received,
+    _require_sent and the rest).
     """
     return bool(state["received"]) and not state["kept_on_unit"] and state["verified"] > state["freed_files"]
 
@@ -657,27 +749,51 @@ def free_on_offer(state: dict) -> bool:
 def freeable_volumes(db: Session) -> dict:
     """Every real volume freeing is on offer for, with the files and bytes freeing would remove, largest first.
 
-    Read in a fixed number of queries whatever the unit holds:
-    image_upload._object_counts for the rule (free_on_offer), on the real
-    volumes not kept on the unit only, so no file of a testing or kept volume
-    is looked for; then one aggregate over the verified objects still on the
-    card. The aggregate leaves out a volume with any image whose stored path
-    is under the projects root but outside `<stem>/`, the name-based layout
-    _require_own_folder refuses, compared as stored strings against the
-    projects root as configured and as resolved. A path that reaches the
-    root only through a symlink is not caught here; the free still refuses it. A
-    master's bytes are its `record_images.file_size`, stored when it was
-    captured or uploaded. No column holds a RAW preview's size, and no file
-    is read for it here: a preview, and a master whose size was not stored,
-    is counted in `files` and in `unmeasured_files`, and adds nothing to
-    `bytes`, so `bytes` can fall short of what the dry run measures on the
-    card. Testing volumes and volumes kept on the unit are never listed.
+    Which volumes are listed is read from the database only, in a fixed
+    number of statements whatever the unit holds. Each is read once for the
+    whole unit, and the sets are applied in Python. No statement is
+    correlated per volume in the aggregate; the volumes with records to
+    send are read in one statement for the unit, whose test per record
+    (_to_send_clause) is itself a correlated EXISTS on the record's images:
 
-    The list is the conservative, database-only reading: it never looks at
-    the card. A volume with a current RAW image whose preview has no offsite
-    row is taken as still uploading and left out (_object_counts with
-    `probe_previews` false), although the volume page, which looks for the
-    preview file, may still offer to free it.
+    * image_upload._object_counts, the rule (free_on_offer), on the real
+      volumes not kept on the unit only, so no file of a testing or kept
+      volume is looked for (three statements of its own);
+    * _old_layout_volume_ids, the volumes with any image whose stored path is
+      under the projects root but outside `<stem>/`, the name-based layout
+      _require_own_folder refuses, compared as stored strings against the
+      projects root as configured and as resolved. A path that reaches the
+      root only through a symlink is not caught here; the free still
+      refuses it;
+    * _volume_ids_with_records_to_send, the volumes the free refuses for a
+      record that sending to review would send (_to_send_clause,
+      _require_sent). They are left out of `volumes` and of `total`;
+      `volumes_with_unsent_records` counts the volumes the list would
+      otherwise hold that were left out for this reason. An open missing
+      record and a record prepared for a retake do not hold a volume back;
+    * one aggregate over the verified objects still on the card, per volume.
+
+    Testing volumes and volumes kept on the unit are never listed.
+
+    The sizes are read in part from the card. A master's bytes are its
+    `record_images.file_size`, stored when it was captured or uploaded. No
+    column holds a RAW preview's size, so each preview of a listed volume
+    still on the card, and each master of one whose size was not stored,
+    is measured with one stat of its file, found by the path rule the free
+    reads it by (image_upload.local_file). Those objects are read in one
+    more query, for all the listed volumes together, and only when some
+    volume is listed; nothing is hashed or read. A file that is not there
+    or cannot be stat'ed is counted in `files` and in `unmeasured_files` and
+    adds nothing to `bytes`, so `bytes` can still fall short of what the
+    dry run measures; the list is returned either way. Volumes are sorted
+    by their bytes as measured.
+
+    Which volumes are listed is the conservative, database-only reading: no
+    file is looked for to decide it. A volume with a current RAW image whose
+    preview has no offsite row is taken as still uploading and left out
+    (_object_counts with `probe_previews` false), although
+    the volume page, which looks for the preview file, may still offer to
+    free it.
 
     Colour card shots (app.core.colour_card) are never freed and never
     counted here: they have their own objects (colour_card_objects), which
@@ -689,7 +805,7 @@ def freeable_volumes(db: Session) -> dict:
     (`collection_id`, `job_id`, `state`), from offsite_jobs; restore jobs are
     not listed, and no result is carried.
     """
-    from sqlalchemy import and_, case, exists, func, literal, or_
+    from sqlalchemy import and_, case, func, or_
     from sqlalchemy.orm import aliased
 
     from app.core import unit_mode
@@ -700,51 +816,142 @@ def freeable_volumes(db: Session) -> dict:
 
     offered = {cid for cid, state in _object_counts(db, real_released_only=True, probe_previews=False).items()
                if free_on_offer(state)}
-    # The name-based layout, as image_in_old_layout reads it, from the stored path.
-    image, record = aliased(RecordImage), aliased(Record)
-    path = image.file_path
-    roots = {str(config.settings.projects_dir).rstrip("/"), str(config.settings.projects_dir.resolve()).rstrip("/")}
-    # One predicate: an image is in its volume's own folder when its stored path
-    # starts with `<root>/<stem>/` for the root as configured or as resolved;
-    # a volume is left out when some image is under the projects root (either
-    # spelling) and in its own folder under neither.
-    in_root, in_own = [], []
-    for root in sorted(roots):
-        in_root.append(func.substr(path, 1, len(root) + 1) == root + "/")
-        own = literal(root + "/").concat(Collection.filename_stem).concat("/")
-        in_own.append(func.substr(path, 1, func.length(own)) == own)
-    old_layout = exists().where(record.collection_id == Collection.id, image.record_id == record.id,
-                                or_(*in_root), ~or_(*in_own))
-    on_card = or_(and_(OffsiteObject.kind == "capture", RecordImage.master_freed_at.is_(None)),
-                  and_(OffsiteObject.kind == "preview", RecordImage.preview_freed_at.is_(None)))
+    old_layout = _old_layout_volume_ids(db)
+    to_send = _volume_ids_with_records_to_send(db)
+    img = aliased(RecordImage)
+    on_card = or_(and_(OffsiteObject.kind == "capture", img.master_freed_at.is_(None)),
+                  and_(OffsiteObject.kind == "preview", img.preview_freed_at.is_(None)))
     master = OffsiteObject.kind == "capture"
     rows = (db.query(Collection.id, Collection.project_id, Collection.name, Collection.filename_stem,
                      func.count(OffsiteObject.id),
-                     func.coalesce(func.sum(case((master, func.coalesce(RecordImage.file_size, 0)), else_=0)), 0),
-                     func.coalesce(func.sum(case((or_(~master, RecordImage.file_size.is_(None)), 1), else_=0)), 0))
+                     func.coalesce(func.sum(case((master, func.coalesce(img.file_size, 0)), else_=0)), 0),
+                     func.coalesce(func.sum(case((or_(~master, img.file_size.is_(None)), 1), else_=0)), 0))
             .join(Record, Record.collection_id == Collection.id)
-            .join(RecordImage, RecordImage.record_id == Record.id)
-            .join(OffsiteObject, OffsiteObject.record_image_id == RecordImage.id)
+            .join(img, img.record_id == Record.id)
+            .join(OffsiteObject, OffsiteObject.record_image_id == img.id)
             .filter(Collection.filename_stem.isnot(None), Collection.testing.is_(False),
-                    Collection.kept_on_unit.is_(False), OffsiteObject.verified_at.isnot(None), on_card,
-                    ~old_layout)
+                    Collection.kept_on_unit.is_(False), OffsiteObject.verified_at.isnot(None), on_card)
             .group_by(Collection.id, Collection.project_id, Collection.name, Collection.filename_stem)
             .all())
     mode_allows = unit_mode.offsite_on(db)
     db.commit()
+    on_offer = [row for row in rows if row[0] in offered and row[4] and row[0] not in old_layout]
     volumes = [{"collection_id": cid, "project_id": project_id, "name": name, "filename_stem": stem,
                 "files": int(files), "bytes": int(size), "unmeasured_files": int(unmeasured)}
-               for cid, project_id, name, stem, files, size, unmeasured in rows if cid in offered and files]
+               for cid, project_id, name, stem, files, size, unmeasured in on_offer if cid not in to_send]
+    _measure_on_card(db, volumes)
     volumes.sort(key=lambda v: (-v["bytes"], -v["files"], v["name"], v["collection_id"]))
     return {
         "volumes": volumes,
         "total": {"volumes": len(volumes), "files": sum(v["files"] for v in volumes),
                   "bytes": sum(v["bytes"] for v in volumes),
                   "unmeasured_files": sum(v["unmeasured_files"] for v in volumes)},
+        "volumes_with_unsent_records": len(on_offer) - len(volumes),
         "mode_allows": mode_allows,
         "restorable": restore_available(),
         "jobs": offsite_jobs.active("free"),
     }
+
+
+def _old_layout_volume_ids(db: Session) -> set:
+    """The volumes with any image under the projects root but outside `<root>/<stem>/`, read once for the unit.
+
+    The name-based layout as image_in_old_layout reads it, from the stored
+    path: an image is in its volume's own folder when its stored path starts
+    with `<root>/<stem>/` for the root as configured or as resolved, and its
+    volume is in the set when the path is under the projects root (either
+    spelling) and in its own folder under neither. Only records in a volume
+    are read; a volume with no stem never matches (its own folder is NULL).
+    """
+    from sqlalchemy import func, literal, or_
+
+    from app.models.collection import Collection
+    from app.models.record import Record, RecordImage
+
+    path = RecordImage.file_path
+    roots = {str(config.settings.projects_dir).rstrip("/"), str(config.settings.projects_dir.resolve()).rstrip("/")}
+    in_root, in_own = [], []
+    for root in sorted(roots):
+        in_root.append(func.substr(path, 1, len(root) + 1) == root + "/")
+        own = literal(root + "/").concat(Collection.filename_stem).concat("/")
+        in_own.append(func.substr(path, 1, func.length(own)) == own)
+    rows = (db.query(Record.collection_id).distinct()
+            .join(RecordImage, RecordImage.record_id == Record.id)
+            .join(Collection, Collection.id == Record.collection_id)
+            .filter(or_(*in_root), ~or_(*in_own))
+            .all())
+    db.commit()
+    return {cid for (cid,) in rows if cid is not None}
+
+
+def _volume_ids_with_records_to_send(db: Session) -> set:
+    """The volumes holding a record that sending to review would send (_to_send_clause), read once for the unit."""
+    from app.models.record import Record
+
+    rows = (db.query(Record.collection_id).distinct()
+            .filter(Record.collection_id.isnot(None), _to_send_clause(Record))
+            .all())
+    db.commit()
+    return {cid for (cid,) in rows}
+
+
+def _measure_on_card(db: Session, volumes: list) -> None:
+    """Add to each listed volume the bytes of its unmeasured objects still on the card, measured with a stat.
+
+    The unmeasured objects are the verified ones still on the card that are
+    a preview, or a master with no stored `file_size`: the ones the
+    aggregate counted in `unmeasured_files`. One query reads them for every
+    listed volume; each file is found by image_upload.local_file, the path
+    rule the free reads it by, and stat'ed. A file that is not there, is not
+    a regular file, or cannot be stat'ed stays unmeasured.
+
+    The objects are read in a statement of their own, after the aggregate's
+    transaction, so a row can change in between: a restore that clears a
+    preview's freed state makes it a candidate here although the aggregate
+    did not count it. Reading them in the aggregate's statement would mean
+    one row per object for the whole unit, and PostgreSQL's default
+    isolation gives each statement its own snapshot. So the result is
+    bounded instead: a volume has at most as many files measured as the
+    aggregate counted in its `unmeasured_files`, which therefore never goes
+    below zero. Within that bound, a file the aggregate did not count can
+    still be measured in place of one it did; then `bytes` is off by the
+    difference of their sizes until the list is read again.
+    """
+    import stat as stat_module
+
+    from sqlalchemy import and_, or_
+
+    from app.core.image_upload import local_file
+    from app.models.offsite_object import OffsiteObject
+    from app.models.record import Record, RecordImage
+
+    if not volumes:
+        return
+    by_id = {v["collection_id"]: v for v in volumes}
+    master = OffsiteObject.kind == "capture"
+    rows = (db.query(Record.collection_id, OffsiteObject.kind, RecordImage.file_path)
+            .join(RecordImage, RecordImage.record_id == Record.id)
+            .join(OffsiteObject, OffsiteObject.record_image_id == RecordImage.id)
+            .filter(Record.collection_id.in_(list(by_id)), OffsiteObject.verified_at.isnot(None),
+                    or_(and_(master, RecordImage.master_freed_at.is_(None), RecordImage.file_size.is_(None)),
+                        and_(~master, RecordImage.preview_freed_at.is_(None))))
+            .all())
+    db.commit()
+    for collection_id, kind, file_path in rows:
+        volume = by_id[collection_id]
+        if volume["unmeasured_files"] <= 0:
+            continue  # more candidates than the aggregate counted: a row changed between the two reads
+        path = local_file(kind, file_path)
+        if path is None:
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if not stat_module.S_ISREG(st.st_mode):
+            continue
+        volume["bytes"] += st.st_size
+        volume["unmeasured_files"] -= 1
 
 
 # ---------------------------------------------------------------------------
@@ -773,6 +980,9 @@ def _stable_sha1(path: Path) -> Optional[str]:
 def _free_work(db: Session, collection_id: int, stem: str, actor: Optional[str]) -> dict:
     """Hash, list again, and free what passes. Runs under the caller's hold."""
     collection = _stem_volume(db, collection_id)  # again, in the job: the request's check is a moment old
+    # Volume-wide, once: a record captured since the request stops the free too. A record that
+    # becomes one to send during the hashing is caught per record, under its lock (_lock_and_recheck).
+    _require_sent(db, collection)
     objects = _objects(db, collection_id, freed=False)
     refused, hashed = [], []
     index = _fixity_index(db, collection)
@@ -812,7 +1022,13 @@ def _free_work(db: Session, collection_id: int, stem: str, actor: Optional[str])
                 refused.append(refusal)
                 continue
             at = _now()
-            if not _set_freed(db, obj, at=at, size=size):
+            try:
+                marked = _set_freed(db, obj, at=at, size=size, refuse_to_send=True)
+            except _RecordToSend:
+                # Its record became one to send during the hashing; the file stays on the card.
+                refused.append(obj.entry(reason=RECORDS_NOT_SENT))
+                continue
+            if not marked:
                 # Deleted, or its path changed, since the work list was read.
                 refused.append(obj.entry(reason="changed"))
                 continue
@@ -820,6 +1036,8 @@ def _free_work(db: Session, collection_id: int, stem: str, actor: Optional[str])
             # between it and the unlink. The delete removes the row and then the
             # same file; whichever unlink comes second finds nothing. Either way
             # the row and the card agree, and only the report has to say which.
+            # A take-back in the same gap finds the file freed, as after a finished
+            # free (see the module docstring); the unlink stays after the commit.
             try:
                 obj.path.unlink()
             except FileNotFoundError:
@@ -892,6 +1110,7 @@ def _prepare_free(db: Session, collection_id: int):
         raise FreeRefused(HOLD_MESSAGE, detail={"hold_file": str(offsite_hold.hold_file())})
     collection = _stem_volume(db, collection_id)
     _require_received(db, collection)
+    _require_sent(db, collection)
     hold = _Hold(collection_id)
     try:
         _check_listing(_objects(db, collection_id, freed=False))

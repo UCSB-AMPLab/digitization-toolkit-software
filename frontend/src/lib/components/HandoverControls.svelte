@@ -20,11 +20,29 @@
 	// other record is left to send ($lib/handover). The page passes how many
 	// of the pending records miss a side (`missingSide`); without it, the
 	// captured records that miss a side are counted.
+	//
+	// The Overview's "Needs attention" sends one volume's new records from a
+	// row (NEH-457) through this same confirmation, refusal and notice. It
+	// passes no records, the number promote would send (`toSend`, from GET
+	// /collections/to-send), its own button (`trigger`, given the function
+	// that opens the confirmation and whether a send is in flight) in place
+	// of the top bar's, and `onNotice`, which takes the notice to draw it
+	// outside the row (the row can be gone by then), with how many records
+	// were sent when the notice reports a send. Every answered send reaches
+	// `onNotice`, the refusal over records that cannot go (which also opens
+	// its dialog) included. A refusal then names its records by their
+	// fallback titles.
+	//
+	// After every answer to a send, accepted or refused, `onChanged` is
+	// called, so the caller reads again what the send may have changed.
+	// `onSending` is told when a send starts (the confirmation) and when it
+	// is over (after that re-read and the notice), so a caller with several
+	// of these can hold the others meanwhile.
 	// ============================================================================
 	//
-	// Version: 0.4.0
+	// Version: 0.4.1
 
-	import { tick } from 'svelte';
+	import { tick, type Snippet } from 'svelte';
 	import { collectionsApi, type Record } from '$lib/api';
 	import { m } from '$lib/i18n';
 	import { alwaysReachable, dismissible } from '$lib/dialog';
@@ -42,6 +60,10 @@
 		collectionId,
 		pending = null,
 		missingSide = null,
+		toSend = null,
+		trigger,
+		onNotice,
+		onSending,
 		onChanged
 	}: {
 		records: Record[];
@@ -50,11 +72,20 @@
 		pending?: number | null;
 		// How many of those miss a side, when known.
 		missingSide?: number | null;
+		// How many records a send hands over, when the records are not given.
+		toSend?: number | null;
+		// A button of the caller's in place of the top bar's: open() asks for the confirmation.
+		trigger?: Snippet<[open: () => void, busy: boolean]>;
+		// Takes the notice instead of drawing it here; `promoted` is set when it reports an accepted send.
+		onNotice?: (notice: { kind: 'success' | 'error'; text: string; promoted?: number }) => void;
+		// True when a send starts, false once it is over, re-read and notice included.
+		onSending?: (sending: boolean) => void;
 		// Reloads the records; resolves false if the list could not be refreshed.
 		onChanged: () => Promise<boolean>;
 	} = $props();
 
 	let counts = $derived(handoverCounts(records));
+	let sendCount = $derived(toSend ?? counts.captured);
 	let offer = $derived(handoverOffer(counts));
 	let missingCount = $derived(missingSide ?? missingSideCount(records));
 	let pendingCount = $derived(pending ?? counts.rejected + missingCount);
@@ -75,7 +106,11 @@
 		blockers.map((id) => records.find((r) => r.id === id)?.title || $m.record_fallback_title(id))
 	);
 
-	function showNotice(kind: 'success' | 'error', text: string) {
+	function showNotice(kind: 'success' | 'error', text: string, promoted?: number) {
+		if (onNotice) {
+			onNotice({ kind, text, promoted });
+			return;
+		}
 		clearTimeout(noticeTimer);
 		notice = { kind, text };
 		// An error stays until it is closed; a success clears itself.
@@ -117,24 +152,29 @@
 
 	// After a change the server accepted: report it, unless the records could
 	// not be reloaded, in which case the counts on screen may be out of date.
-	async function reportChange(text: string) {
+	async function reportChange(text: string, promoted?: number) {
 		const fresh = await onChanged();
-		showNotice(fresh ? 'success' : 'error', fresh ? text : $m.col_records_reload_error);
+		showNotice(fresh ? 'success' : 'error', fresh ? text : $m.col_records_reload_error, promoted);
 	}
 
 	async function confirmSend() {
 		busy = true;
+		onSending?.(true);
 		try {
 			const { promoted } = await collectionsApi.promote(collectionId);
 			dialog = null;
 			await reportChange(
-				promoted > 0 ? $m.col_handover_sent(promoted) : $m.col_handover_nothing_to_send
+				promoted > 0 ? $m.col_handover_sent(promoted) : $m.col_handover_nothing_to_send,
+				promoted
 			);
 		} catch (err) {
 			const ids = promoteBlockers(err);
 			if (ids) {
 				// Reload first so the titles in the refusal are the current ones.
 				await onChanged();
+				// A caller that draws its own result line gets the refusal too, so
+				// the line does not keep an earlier result; the dialog is shown as well.
+				onNotice?.({ kind: 'error', text: $m.col_handover_refused_body(ids.length) });
 				blockers = ids;
 				dialog = 'refused';
 				// The card stays mounted while its contents change, and the button
@@ -150,12 +190,15 @@
 					await onChanged();
 					showNotice('error', $m.err_recaptures_pending(pending));
 				} else {
+					// Whatever the answer was, the records may have changed meanwhile.
+					await onChanged();
 					showNotice('error', $m.col_handover_send_error);
 				}
 			}
 		} finally {
 			busy = false;
 			if (dialog === null) restoreFocus();
+			onSending?.(false);
 		}
 	}
 
@@ -221,38 +264,43 @@
 <svelte:window onkeydown={handleKeydown} />
 
 <span class="handover-controls" bind:this={controlsEl}>
-	{#if offer.takeBack}
-		<button
-			class="btn btn-ghost handover-btn"
-			disabled={busy}
-			onclick={() => openDialog('take-back')}
-		>
-			{$m.col_handover_take_back}
-		</button>
-	{/if}
-	{#if lockCount > 0}
-		<span class="handover-blocked">
+	{#if trigger}
+		{@render trigger(() => openDialog('send'), busy)}
+	{:else}
+		{#if offer.takeBack}
+			<button
+				class="btn btn-ghost handover-btn"
+				disabled={busy}
+				onclick={() => openDialog('take-back')}
+			>
+				{$m.col_handover_take_back}
+			</button>
+		{/if}
+		{#if lockCount > 0}
+			<span class="handover-blocked">
+				<button
+					class="btn btn-primary handover-btn"
+					data-tour="entregar"
+					disabled
+					aria-describedby="handover-hint"
+				>
+					<span class="material-symbols-outlined" style="font-size:16px" aria-hidden="true"
+						>lock</span
+					>
+					{$m.vol_handover_disabled(lockCount)}
+				</button>
+				<span id="handover-hint" class="handover-hint">{$m.vol_handover_hint}</span>
+			</span>
+		{:else if offer.send}
 			<button
 				class="btn btn-primary handover-btn"
 				data-tour="entregar"
-				disabled
-				aria-describedby="handover-hint"
+				disabled={busy}
+				onclick={() => openDialog('send')}
 			>
-				<span class="material-symbols-outlined" style="font-size:16px" aria-hidden="true">lock</span
-				>
-				{$m.vol_handover_disabled(lockCount)}
+				{offer.send === 'new' ? $m.col_handover_send_new(sendCount) : $m.col_handover_send}
 			</button>
-			<span id="handover-hint" class="handover-hint">{$m.vol_handover_hint}</span>
-		</span>
-	{:else if offer.send}
-		<button
-			class="btn btn-primary handover-btn"
-			data-tour="entregar"
-			disabled={busy}
-			onclick={() => openDialog('send')}
-		>
-			{offer.send === 'new' ? $m.col_handover_send_new(counts.captured) : $m.col_handover_send}
-		</button>
+		{/if}
 	{/if}
 </span>
 
@@ -272,8 +320,8 @@
 		>
 			{#if dialog === 'send'}
 				<h3 id="handover-title" class="handover-title">{$m.col_handover_confirm_title}</h3>
-				<p class="handover-body">{$m.col_handover_confirm_body(counts.captured)}</p>
-				<p class="handover-body">{$m.col_handover_confirm_undo(counts.captured)}</p>
+				<p class="handover-body">{$m.col_handover_confirm_body(sendCount)}</p>
+				<p class="handover-body">{$m.col_handover_confirm_undo(sendCount)}</p>
 				<div class="handover-actions">
 					<button class="btn btn-ghost" disabled={busy} onclick={closeDialog}
 						>{$m.common_cancel}</button

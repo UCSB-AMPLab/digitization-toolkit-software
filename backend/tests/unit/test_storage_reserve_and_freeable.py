@@ -8,8 +8,11 @@ the testing account are refused all of them.
 GET /system/storage/freeable lists, for the administrator and the operator,
 every real volume freeing is on offer for (every object verified offsite and
 some verified file still on the card; never a testing volume, never one
-Captua keeps on the unit), largest first, with the files and bytes freeing
-would remove, from the database only, in a fixed number of queries.
+Captua keeps on the unit, never one with a record not yet sent to review,
+which it counts instead), largest first, with the files and bytes freeing
+would remove, in a fixed number of queries. Which volumes are listed is read
+from the database only; the previews of the listed volumes, and their
+masters with no stored size, are measured on the card with a stat each.
 
 CAPTUA_STORAGE_RESERVE_GB (default 2, 0 for none) is the free space Captua
 keeps for its own work on the file system that holds the active projects
@@ -21,7 +24,7 @@ touched or anything written; the testing account keeps its own reserve
 
     python -m pytest tests/unit/test_storage_reserve_and_freeable.py
 
-Version: 0.3.0
+Version: 0.4.1
 """
 
 from datetime import datetime, timezone
@@ -149,21 +152,31 @@ def _vol(db, name, stem, *, kept=False, testing=False):
     return vol
 
 
-def _img(db, vol, name, size, *, verified=True, preview=None, freed=False, preview_freed=False):
+def _img(db, vol, name, size, *, verified=True, preview=None, freed=False, preview_freed=False,
+         status="in_review", missing_side=None, closed_reason=None, rejected=False):
     """A record with one image and its offsite rows. `preview` is the preview row's state: None for none,
-    True for verified, False for pending. Nothing is written to disk: the list reads the database only."""
+    True for verified, False for pending. The record is in `status`, sent to review unless told otherwise,
+    with `missing_side` and `closed_reason` as given; `rejected` gives its image a rejection (prepared for a
+    retake when the status is `captured`). Nothing is written to disk: the list reads the database only."""
     from app.models.offsite_object import OffsiteObject
-    from app.models.record import Record, RecordImage
+    from app.models.record import Record, RecordImage, RecordRejection
 
-    rec = Record(title=name, collection_id=vol.id, capture_mode="single")
+    rec = Record(title=name, collection_id=vol.id, capture_mode="single", status=status,
+                 missing_side=missing_side, closed_reason=closed_reason)
     db.add(rec)
     db.commit()
+    rejection_id = None
+    if rejected:
+        rejection = RecordRejection(record_id=rec.id, predefined_reason="blur")
+        db.add(rejection)
+        db.commit()
+        rejection_id = rejection.id
     stem = vol.filename_stem or "none"
     img = RecordImage(record_id=rec.id, filename=name, file_path=f"/nowhere/{stem}/captures/{name}",
                       format=name.rsplit(".", 1)[1].upper(), file_size=size,
                       master_freed_at=_NOW if freed else None, master_freed_bytes=size if freed else None,
                       preview_freed_at=_NOW if preview_freed else None,
-                      preview_freed_bytes=7 if preview_freed else None)
+                      preview_freed_bytes=7 if preview_freed else None, rejection_id=rejection_id)
     db.add(img)
     db.commit()
     db.add(OffsiteObject(record_image_id=img.id, kind="capture", object_key=f"t/{stem}/captures/{name}",
@@ -218,6 +231,179 @@ def test_the_list_holds_only_the_volumes_freeing_is_on_offer_for_largest_first(d
          "files": 1, "bytes": 50, "unmeasured_files": 0},
     ]
     assert listed["total"] == {"volumes": 3, "files": 5, "bytes": 1450, "unmeasured_files": 1}
+    assert listed["volumes_with_unsent_records"] == 0
+
+
+@pytest.mark.unit
+def test_a_volume_with_a_record_not_sent_to_review_is_left_out_and_counted(db_session):
+    from app.core.offsite_free import freeable_volumes
+
+    a, b, half = _world(db_session)
+    unsent = _vol(db_session, "Sin enviar", "xx-unsent")
+    _img(db_session, unsent, "u1.jpg", 90000)
+    _img(db_session, unsent, "u2.jpg", 90000, status="captured")
+    # A volume with nothing on the card is not on offer, so its unsent record is not counted.
+    gone = _vol(db_session, "Sin enviar liberado", "xx-unsent-freed")
+    _img(db_session, gone, "g1.jpg", 10, freed=True, status="captured")
+    others = _vol(db_session, "Otros estados", "xx-others")
+    for i, status in enumerate(("in_review", "rejected", "approved", "excluded")):
+        _img(db_session, others, f"o{i}.jpg", 5, status=status)
+
+    listed = freeable_volumes(db_session)
+
+    assert [v["name"] for v in listed["volumes"]] == ["Tomo B", "Tomo A", "Medio", "Otros estados"]
+    assert listed["total"] == {"volumes": 4, "files": 9, "bytes": 1470, "unmeasured_files": 1}
+    assert listed["volumes_with_unsent_records"] == 1
+
+
+@pytest.mark.unit
+def test_only_a_record_sending_would_send_holds_a_volume_out_of_the_list(db_session):
+    """An open missing record and a record prepared for a retake stay captured when the volume is sent, so they do
+    not hold it back; a closed missing record still captured is sent, so it does."""
+    from app.core.offsite_free import freeable_volumes
+
+    open_missing = _vol(db_session, "Falta abierta", "xx-open")
+    _img(db_session, open_missing, "om1.jpg", 30)
+    _img(db_session, open_missing, "om2.jpg", 30, status="captured", missing_side="left")
+    prepared = _vol(db_session, "Preparado", "xx-prepared")
+    _img(db_session, prepared, "pr1.jpg", 20)
+    _img(db_session, prepared, "pr2.jpg", 20, status="captured", rejected=True)
+    closed = _vol(db_session, "Falta cerrada", "xx-closed")
+    _img(db_session, closed, "cl1.jpg", 10)
+    _img(db_session, closed, "cl2.jpg", 10, status="captured", missing_side="left",
+         closed_reason="foliation_skip")
+
+    listed = freeable_volumes(db_session)
+
+    assert [v["name"] for v in listed["volumes"]] == ["Falta abierta", "Preparado"]
+    assert listed["volumes_with_unsent_records"] == 1
+
+
+def _raw_on_card(db, root, vol, name, *, master: bytes = None, preview: bytes = None, freed=False,
+                 stored_size=True):
+    """A RAW image under `<root>/<stem>/captures/`, its capture and preview rows verified.
+
+    `master` and `preview` are the bytes written to the card (None: no file).
+    `freed` marks the master freed; `stored_size` false leaves its
+    `file_size` empty, as for a master whose size was never stored.
+    """
+    from app.core.paths import preview_sidecar_of
+    from app.models.offsite_object import OffsiteObject
+    from app.models.record import Record, RecordImage
+
+    path = root / vol.filename_stem / "captures" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if master is not None:
+        path.write_bytes(master)
+    if preview is not None:
+        side = preview_sidecar_of(path)
+        side.parent.mkdir(parents=True, exist_ok=True)
+        side.write_bytes(preview)
+    size = len(master) if master is not None else 1000
+    rec = Record(title=name, collection_id=vol.id, capture_mode="single", status="in_review")
+    db.add(rec)
+    db.commit()
+    img = RecordImage(record_id=rec.id, filename=name, file_path=str(path), format="CR2",
+                      file_size=size if stored_size else None,
+                      master_freed_at=_NOW if freed else None, master_freed_bytes=size if freed else None)
+    db.add(img)
+    db.commit()
+    db.add(OffsiteObject(record_image_id=img.id, kind="capture", object_key=f"t/{vol.filename_stem}/captures/{name}",
+                         local_sha1="d" * 40, verified_at=_NOW))
+    db.add(OffsiteObject(record_image_id=img.id, kind="preview",
+                         object_key=f"t/{vol.filename_stem}/previews/{name}_preview.jpg",
+                         local_sha1="e" * 40, verified_at=_NOW))
+    db.commit()
+    return img
+
+
+@pytest.mark.unit
+def test_a_volume_whose_masters_are_freed_lists_the_bytes_of_its_previews_on_the_card(
+        db_session, override_projects_root):
+    from app.core.offsite_free import freeable_volumes
+
+    vol = _vol(db_session, "Previas", "xx-previews")
+    _raw_on_card(db_session, override_projects_root, vol, "p1.CR2", preview=b"x" * 1000, freed=True)
+    _raw_on_card(db_session, override_projects_root, vol, "p2.CR2", preview=b"x" * 2000, freed=True)
+
+    row, = freeable_volumes(db_session)["volumes"]
+
+    assert (row["files"], row["bytes"], row["unmeasured_files"]) == (2, 3000, 0)
+
+
+@pytest.mark.unit
+def test_a_mixed_volume_lists_its_masters_and_its_previews(db_session, override_projects_root):
+    from app.core.offsite_free import freeable_volumes
+
+    vol = _vol(db_session, "Mixto", "xx-mixed")
+    _raw_on_card(db_session, override_projects_root, vol, "m1.CR2", master=b"m" * 500, preview=b"p" * 700)
+    # A master whose size was never stored is measured on the card, by the free's own path rule.
+    _raw_on_card(db_session, override_projects_root, vol, "m2.CR2", master=b"m" * 40, preview=b"p" * 60,
+                 stored_size=False)
+    _img_at(db_session, vol, override_projects_root / "xx-mixed" / "captures" / "j1.jpg", 300)
+
+    listed = freeable_volumes(db_session)
+
+    row, = listed["volumes"]
+    assert (row["files"], row["bytes"], row["unmeasured_files"]) == (5, 1600, 0)
+    assert listed["total"] == {"volumes": 1, "files": 5, "bytes": 1600, "unmeasured_files": 0}
+
+
+@pytest.mark.unit
+def test_a_preview_restored_between_the_aggregate_and_the_measurement_is_not_counted(
+        db_session, override_projects_root, monkeypatch):
+    """A row changed between the two reads: the measurement adds no file the aggregate did not count."""
+    import app.core.offsite_free as of
+    from app.models.record import RecordImage
+
+    vol = _vol(db_session, "Restaurada", "xx-restored")
+    img = _raw_on_card(db_session, override_projects_root, vol, "r1.CR2", master=b"m" * 500, preview=b"p" * 300)
+    img.preview_freed_at, img.preview_freed_bytes = _NOW, 300
+    db_session.commit()
+    real = of._measure_on_card
+
+    def restore_then_measure(db, volumes):
+        # A restore of the preview commits between the aggregate and this read.
+        db.query(RecordImage).filter(RecordImage.id == img.id).update(
+            {"preview_freed_at": None, "preview_freed_bytes": None}, synchronize_session=False)
+        db.commit()
+        real(db, volumes)
+
+    monkeypatch.setattr(of, "_measure_on_card", restore_then_measure)
+
+    row, = of.freeable_volumes(db_session)["volumes"]
+
+    assert (row["files"], row["bytes"], row["unmeasured_files"]) == (1, 500, 0)
+
+
+@pytest.mark.unit
+def test_a_preview_or_master_not_on_the_card_stays_unmeasured(db_session, override_projects_root):
+    from app.core.offsite_free import freeable_volumes
+
+    vol = _vol(db_session, "Falta", "xx-missing")
+    _raw_on_card(db_session, override_projects_root, vol, "f1.CR2", master=b"m" * 100)  # no preview file
+    _raw_on_card(db_session, override_projects_root, vol, "f2.CR2", preview=b"p" * 50, stored_size=False)
+
+    row, = freeable_volumes(db_session)["volumes"]
+
+    # f1's master (stored) and f2's preview (on the card) are measured; f1's preview and f2's master are not.
+    assert (row["files"], row["bytes"], row["unmeasured_files"]) == (4, 150, 2)
+
+
+@pytest.mark.unit
+def test_a_previews_only_volume_sorts_by_its_measured_size_and_the_total_adds_up(
+        db_session, override_projects_root):
+    from app.core.offsite_free import freeable_volumes
+
+    small = _vol(db_session, "Pequeño", "xx-small")
+    _img(db_session, small, "s1.jpg", 900)
+    big = _vol(db_session, "Grande en previas", "xx-big")
+    _raw_on_card(db_session, override_projects_root, big, "b1.CR2", preview=b"p" * 1500, freed=True)
+
+    listed = freeable_volumes(db_session)
+
+    assert [(v["name"], v["bytes"]) for v in listed["volumes"]] == [("Grande en previas", 1500), ("Pequeño", 900)]
+    assert listed["total"] == {"volumes": 2, "files": 2, "bytes": 2400, "unmeasured_files": 0}
 
 
 @pytest.mark.unit
@@ -238,6 +424,7 @@ def test_the_list_is_empty_on_a_unit_with_nothing_to_free(db_session):
 
     listed = freeable_volumes(db_session)
     assert (listed["volumes"], listed["total"]) == ([], {"volumes": 0, "files": 0, "bytes": 0, "unmeasured_files": 0})
+    assert listed["volumes_with_unsent_records"] == 0
 
 
 class _Statements:
@@ -261,10 +448,15 @@ class _Statements:
 
 
 @pytest.mark.unit
-def test_the_list_takes_the_same_few_queries_however_many_volumes_and_objects(db_session, tmp_path):
+def test_the_list_takes_the_same_few_queries_however_many_volumes_and_objects(db_session, tmp_path,
+                                                                             override_projects_root):
     from app.core.offsite_free import freeable_volumes
 
     _world(db_session)
+    on_card = _vol(db_session, "En la tarjeta", "xx-on-card")
+    _raw_on_card(db_session, override_projects_root, on_card, "c0.CR2", preview=b"p" * 5, freed=True)
+    unsent = _vol(db_session, "Sin enviar", "xx-unsent")
+    _img(db_session, unsent, "u1.jpg", 10, status="captured")
     engine = db_session.get_bind()
     with _Statements(engine) as small:
         freeable_volumes(db_session)
@@ -273,14 +465,22 @@ def test_the_list_takes_the_same_few_queries_however_many_volumes_and_objects(db
     for n in range(30):
         vol = _vol(db_session, f"Más {n}", f"xx-more-{n}")
         for i in range(25):
-            _img(db_session, vol, f"m{n}-{i}.CR2", 10 + i, preview=True)
+            _img(db_session, vol, f"m{n}-{i}.CR2", 10 + i, preview=True,
+                 status="captured" if n % 2 and i == 0 else "in_review")
+        # Previews on the card, measured with a stat each: stats are not statements.
+        for i in range(5):
+            _raw_on_card(db_session, override_projects_root, vol, f"c{n}-{i}.CR2", preview=b"p" * 7, freed=True)
     with _Statements(engine) as large:
         listed = freeable_volumes(db_session)
 
-    assert len(listed["volumes"]) == 33
+    assert len(listed["volumes"]) == 19
+    assert listed["volumes_with_unsent_records"] == 16
+    assert {v["name"]: v["bytes"] for v in listed["volumes"]}["Más 0"] == sum(10 + i for i in range(25)) + 5 * 7
     assert len(large.seen) == len(small.seen)
-    # _object_counts (images, their offsite rows, the volumes), the aggregate, and the unit mode.
-    assert len(selects) <= 5, selects
+    # _object_counts (images, their offsite rows, the volumes), the old-layout volumes, the volumes with records to
+    # send, the aggregate, the unit mode, and the unmeasured objects of the listed volumes (_measure_on_card): each
+    # read once for the unit, none correlated with a volume's records or images.
+    assert len(selects) <= 8, selects
     (tmp_path / "statements.sql").write_text(";\n\n".join(large.seen) + ";\n")
     print("\n-- the statements freeable_volumes runs --\n" + ";\n\n".join(large.seen) + ";")
 
@@ -299,6 +499,7 @@ def test_the_route_answers_the_administrator_and_the_operator(client, db_session
             body = resp.json()
             assert [v["collection_id"] for v in body["volumes"]] == [b.id, a.id, half.id]
             assert body["total"]["bytes"] == 1450
+            assert body["volumes_with_unsent_records"] == 0
             assert body["mode_allows"] is allows
 
 
@@ -574,11 +775,11 @@ def test_below_the_reserve_the_earlier_refusals_still_come_first(unit, disk, res
 # ---------------------------------------------------------------------------
 
 def _img_at(db, vol, path, size):
-    """A JPEG image at `path` with its capture verified offsite."""
+    """A JPEG image at `path` with its capture verified offsite, its record sent to review."""
     from app.models.offsite_object import OffsiteObject
     from app.models.record import Record, RecordImage
 
-    rec = Record(title=str(path), collection_id=vol.id, capture_mode="single")
+    rec = Record(title=str(path), collection_id=vol.id, capture_mode="single", status="in_review")
     db.add(rec)
     db.commit()
     img = RecordImage(record_id=rec.id, filename=path.name, file_path=str(path), format="JPG", file_size=size)
@@ -635,8 +836,9 @@ def test_the_list_probes_no_file_of_a_testing_or_kept_volume(db_session, monkeyp
     monkeypatch.setattr(image_upload, "local_file", recording)
     listed = freeable_volumes(db_session)
 
-    # The list reads the database only: no file is looked for, and a RAW image
-    # with no preview row keeps its volume off the list.
+    # Which volumes are listed is read from the database only: no file is looked
+    # for, and a RAW image with no preview row keeps its volume off the list. Only
+    # a listed volume's files are measured.
     assert listed["volumes"] == []
     assert probed == [], probed
 
@@ -793,6 +995,65 @@ def test_a_non_canonical_root_and_its_resolved_spelling_are_one_root(db_session,
     assert refused.value.message == NOT_IN_OWN_FOLDER_MESSAGE
 
 
+@pytest.mark.unit
+def test_the_old_layout_volumes_are_read_once_for_the_unit_and_no_null_empties_the_list(
+        db_session, override_projects_root):
+    """The old-layout volumes are one set for the unit. A volume with no stem whose images are under the root, and a
+    record outside every volume with its image there, neither enter the set nor empty the list."""
+    from app.core.offsite_free import _old_layout_volume_ids, freeable_volumes
+    from app.models.record import Record, RecordImage
+
+    root = override_projects_root
+    own = _vol(db_session, "Propio", "xx-own")
+    _img_at(db_session, own, root / "xx-own" / "captures" / "o1.jpg", 10)
+    legacy = _vol(db_session, "Antiguo", "xx-legacy")
+    _img_at(db_session, legacy, root / "P" / "antiguo" / "images" / "main" / "l1.jpg", 20)
+    no_stem = _vol(db_session, "Sin raíz", None)
+    _img_at(db_session, no_stem, root / "P" / "sin" / "images" / "main" / "n1.jpg", 30)
+    loose = Record(title="suelto", collection_id=None, capture_mode="single", status="in_review")
+    db_session.add(loose)
+    db_session.commit()
+    db_session.add(RecordImage(record_id=loose.id, filename="s1.jpg", file_path=str(root / "P" / "s1.jpg"),
+                               format="JPG", file_size=5))
+    db_session.commit()
+
+    assert _old_layout_volume_ids(db_session) == {legacy.id}
+    assert [v["name"] for v in freeable_volumes(db_session)["volumes"]] == ["Propio"]
+
+
+def _aggregate(statements: list) -> str:
+    """The one statement of freeable_volumes that groups the verified objects by volume."""
+    grouped = [s for s in statements if "GROUP BY collections.id" in s and "offsite_objects" in s]
+    assert len(grouped) == 1, grouped
+    return grouped[0]
+
+
+@pytest.mark.unit
+def test_the_aggregate_correlates_nothing_and_the_statements_do_not_grow_with_the_records(db_session):
+    """The per-volume aggregate is one SELECT with no subquery: the old-layout and records-to-send volumes are sets read
+    once for the unit, not subqueries correlated with each volume (EXISTS, IN (SELECT ...) or a scalar subquery). A
+    correlated subquery adds no statement, so the count alone cannot show it."""
+    from app.core.offsite_free import freeable_volumes
+
+    small = _vol(db_session, "Uno", "xx-one")
+    _img(db_session, small, "u1.jpg", 10)
+    engine = db_session.get_bind()
+    with _Statements(engine) as one:
+        assert len(freeable_volumes(db_session)["volumes"]) == 1
+
+    big = _vol(db_session, "Grande", "xx-big")
+    for i in range(300):
+        _img(db_session, big, f"g{i}.CR2" if i % 2 else f"g{i}.jpg", 10, preview=True if i % 2 else None)
+    with _Statements(engine) as many:
+        listed = freeable_volumes(db_session)
+
+    assert [(v["name"], v["files"]) for v in listed["volumes"]] == [("Grande", 450), ("Uno", 1)]
+    assert len(many.seen) == len(one.seen)
+    import re
+    aggregate = _aggregate(many.seen)
+    assert len(re.findall(r"\bSELECT\b", aggregate, re.IGNORECASE)) == 1, aggregate
+
+
 # ---------------------------------------------------------------------------
 # Round 5: the list reads the database only; it reports the free jobs in progress
 # ---------------------------------------------------------------------------
@@ -838,7 +1099,8 @@ def test_the_list_route_touches_no_file_under_the_projects_root(client, db_sessi
 
     touched = []
 
-    # Below the root: a file or folder of a volume. The root itself is read once per
+    # The one listed volume's only object is a master with a stored size, so nothing is measured on the card;
+    # the unlisted volumes' files are never looked for. Below the root: a file or folder of a volume. The root itself is read once per
     # request by Path.resolve, to spell it as resolved (the layout predicate).
     def under_root(p):
         try:

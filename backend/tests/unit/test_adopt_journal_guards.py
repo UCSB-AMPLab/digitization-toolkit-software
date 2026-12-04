@@ -9,7 +9,7 @@ volumes of tests/unit/test_adopt_apply.py.
 
     python -m pytest tests/unit/test_adopt_journal_guards.py
 
-Version: 0.3.3
+Version: 0.4.1
 """
 
 import json
@@ -22,6 +22,14 @@ from tests.unit.test_adopt_apply import _journal, _setup
 from tests.unit.test_adopt_captures_plan import SRC, _record, own_data_dir, tenant  # noqa: F401
 from tests.unit.test_image_upload import remote  # noqa: F401
 from tests.unit.test_offsite_free import _as
+
+
+def _sent_to_review(db, collection_id):
+    """Send the volume's records to review, so the free's own rule (records not sent) does not refuse first."""
+    from app.models.record import Record
+
+    db.query(Record).filter(Record.collection_id == collection_id).update({"status": "in_review"})
+    db.commit()
 
 
 @pytest.fixture
@@ -233,6 +241,9 @@ def test_a_free_that_passed_its_check_frees_nothing_while_a_journal_with_unchang
     monkeypatch.setattr(unit_mode, "offsite_on", lambda db: True)
     root = override_projects_root
     src, tgt, _, plan = _setup(db_session, root)
+    # The adoption below needs the source's records not yet handed over, which the free's own rule refuses
+    # (_require_sent, tested in tests/unit/test_offsite_free.py); this test is of the journal guard alone.
+    monkeypatch.setattr(offsite_free, "_require_sent", lambda db, collection: None)
     for row in db_session.query(OffsiteObject).all():
         folder = "captures" if row.kind == "capture" else "previews"
         remote.put(row.object_key, (root / SRC / folder / row.object_key.rsplit("/", 1)[1]).read_bytes())
@@ -316,6 +327,7 @@ def test_a_free_cut_short_by_the_guard_logs_what_it_freed(remote, db_session, ov
     monkeypatch.setattr(unit_mode, "offsite_on", lambda db: True)
     root = override_projects_root
     src, tgt, _, _ = _setup(db_session, root)
+    _sent_to_review(db_session, src.id)
     for row in db_session.query(OffsiteObject).all():
         folder = "captures" if row.kind == "capture" else "previews"
         remote.put(row.object_key, (root / SRC / folder / row.object_key.rsplit("/", 1)[1]).read_bytes())
@@ -323,8 +335,8 @@ def test_a_free_cut_short_by_the_guard_logs_what_it_freed(remote, db_session, ov
     real = offsite_free._set_freed
     calls = []
 
-    def freed_then_adoption(db, obj, *, at, size):
-        out = real(db, obj, at=at, size=size)
+    def freed_then_adoption(db, obj, *, at, size, **kwargs):
+        out = real(db, obj, at=at, size=size, **kwargs)
         calls.append(obj)
         if len(calls) == 1:
             _write_journal(src_id, tgt_id)

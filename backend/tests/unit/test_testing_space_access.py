@@ -25,7 +25,7 @@ G. The image file routes serve a testing image to the testing account and
 
     python -m pytest tests/unit/test_testing_space_access.py
 
-Version: 0.4.0
+Version: 0.4.1
 """
 
 import ast
@@ -115,6 +115,7 @@ ROLE_LISTS_BEFORE = {
     ('POST', '/collections/'): (('admin', 'operator'),),
     ('GET', '/collections/'): (('admin', 'operator', 'reviewer'),),
     ('GET', '/collections/count'): (('admin', 'operator', 'reviewer'),),
+    ('GET', '/collections/to-send'): (('admin', 'operator'),),
     ('GET', '/collections/{collection_id}'): (('admin', 'operator', 'reviewer'),),
     ('GET', '/collections/{collection_id}/offsite'): (('admin', 'operator', 'reviewer'),),
     ('POST', '/collections/{collection_id}/release-from-unit'): (('admin',),),
@@ -869,6 +870,9 @@ LIST_CASES = {
     ("GET", "/projects/"): (_ids, lambda w, s: {w.P[s].id}),
     ("GET", "/collections/"): (_ids, lambda w, s: {w.V[s].id, w.V2[s].id}),
     ("GET", "/collections/count"): (_count, lambda w, s: {2}),
+    # Each space's one record is rejected in `listed`, so no volume has records to send;
+    # tests/unit/test_volumes_to_send.py lists a volume in each space.
+    ("GET", "/collections/to-send"): (lambda r: {v["collectionId"] for v in r.json()}, lambda w, s: set()),
     ("GET", "/activity/collections"): (lambda r: {row["collection_id"] for row in r.json()},
                                        lambda w, s: {w.V[s].id, w.V2[s].id}),
     ("GET", "/activity/daily"): (
@@ -918,7 +922,8 @@ def test_a_list_holds_only_the_callers_space(listed, client, key, caller):
     extract, expected = LIST_CASES[key]
     h = listed.headers[caller]
     resp = client.get(path, headers=h)
-    if caller == "testing" and not ROUTES[key].testing:
+    # A list route closed to the caller's role, as GET /collections/to-send is to a reviewer.
+    if not _role_admitted(caller, key, ROUTES[key]):
         assert resp.status_code == 403, resp.text
         return
     assert resp.status_code == 200, resp.text

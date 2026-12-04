@@ -1,7 +1,8 @@
 <script lang="ts">
 	// The overview page at /dashboard, one page for every role (NEH-350), in
 	// the blocks of the approved design: the header; "Needs attention", with
-	// the camera notices, the storage notice and the retake notice; the
+	// the camera notices, the storage notice, the retake notice and the
+	// volumes with new records to send to review (NEH-457); the
 	// volumes in progress; the cameras; the figures; the activity calendar.
 	// Compact (the unit's screen) puts them in one column in that order; Wide
 	// (a monitor) puts the first two in a left column and the rest in a right
@@ -48,6 +49,14 @@
 	// an administrator sees a move of captures the unit could not settle
 	// (NEH-420, AdoptionNotice).
 	//
+	// After the retake notice, the roles that send to review (admin and
+	// operator, canHandOver) see the volumes sent to review before that hold
+	// new records not sent (GET /collections/to-send, UnsentVolumes). It is
+	// read with the page, and again after every answer to a send from it,
+	// together with the status counts of "In progress" (InProgress.reload),
+	// which the send changes. Nothing is polled. Of two reads of the list in
+	// flight, only the newer one's answer is applied ($lib/newest-read).
+	//
 	// Each figure reads on its own; one that fails shows a dash and a line
 	// saying it could not be loaded, and the rest of the page is unaffected.
 	// While the unit hides projects (NEH-313) the "Proyectos activos" figure
@@ -58,7 +67,7 @@
 	// /collections/count) and the way to Projects. None of the rest is
 	// requested or shown for it.
 	//
-	// Version: 0.4.0
+	// Version: 0.4.1
 
 	import { onDestroy, onMount } from 'svelte';
 	import { authStore, type AuthUser } from '$lib/stores/auth';
@@ -72,10 +81,12 @@
 		type CameraDevice,
 		type Collection,
 		type Project,
-		type RetakeSummary
+		type RetakeSummary,
+		type VolumeToSend
 	} from '$lib/api';
 	import { readRetakeSummary } from '$lib/recapture-turn';
 	import {
+		canHandOver,
 		canSeeCameraPanels,
 		inTestingSpace,
 		opensUnitSettings,
@@ -103,6 +114,8 @@
 	import StorageAlert from './StorageAlert.svelte';
 	import AdoptionNotice from '$lib/components/AdoptionNotice.svelte';
 	import RetakeBand from './RetakeBand.svelte';
+	import UnsentVolumes from './UnsentVolumes.svelte';
+	import { newestRead } from '$lib/newest-read';
 	import AttentionNotice from './AttentionNotice.svelte';
 
 	let currentUser = $state<AuthUser | null>(null);
@@ -322,6 +335,38 @@
 		}
 	}
 
+	// Null until it arrives, when it cannot be loaded, and for a role that
+	// does not send to review: then no notice.
+	let volumesToSend = $state<VolumeToSend[] | null>(null);
+
+	const toSendReads = newestRead();
+
+	async function loadVolumesToSend(): Promise<boolean> {
+		const newest = toSendReads.ticket();
+		try {
+			const answer = await collectionsApi.toSend();
+			if (newest()) volumesToSend = answer;
+			return true;
+		} catch (err) {
+			if (!newest()) return true;
+			if (err instanceof AuthError && err.status === 401) return false;
+			console.error('[Dashboard] Error loading the volumes to send:', err);
+			return false;
+		}
+	}
+
+	let inProgress = $state<{ reload: () => Promise<boolean> } | null>(null);
+
+	// After any answer to a send from "Needs attention": what the send changed
+	// is read again. False when either read failed.
+	async function reloadAfterSend(): Promise<boolean> {
+		const [toSend, counts] = await Promise.all([
+			loadVolumesToSend(),
+			inProgress ? inProgress.reload() : Promise.resolve(true)
+		]);
+		return toSend && counts;
+	}
+
 	onMount(async () => {
 		if (testing) {
 			await loadTestingCounts();
@@ -330,6 +375,7 @@
 		await Promise.all([
 			loadStats(),
 			loadRetakeSummary(),
+			canHandOver(userRole) ? loadVolumesToSend() : Promise.resolve(),
 			canSeeCameras ? checkCamerasStatus() : Promise.resolve()
 		]);
 	});
@@ -520,12 +566,14 @@
 						<AdoptionNotice />
 						<StorageAlert />
 						<RetakeBand summary={retakeSummary} canRetake={canSeeCameras} />
+						<UnsentVolumes volumes={volumesToSend} onChanged={reloadAfterSend} />
 					</div>
 				</section>
 
 				<!-- Volumes in progress (NEH-233): direct access to capture or review a
 				     given volume. `InProgress` draws nothing when no volume has records. -->
 				<InProgress
+					bind:this={inProgress}
 					collections={allCollections}
 					projects={allProjects}
 					canCapture={canSeeCameras}

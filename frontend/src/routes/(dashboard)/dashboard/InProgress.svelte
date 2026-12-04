@@ -9,7 +9,10 @@
 	//
 	// The page passes in the collections and projects it already loads for the
 	// KPIs; this component loads the per-volume status counts itself from
-	// GET /activity/collections.
+	// GET /activity/collections, once on mount and again when the page calls
+	// `reload` (after a send from "Needs attention", which changes the
+	// counts). Of two reads in flight, only the newer one's answer is
+	// applied ($lib/newest-read).
 	//
 	// While the unit hides projects (NEH-313) neither view names a project:
 	// the table drops its Proyecto column and the board its project line.
@@ -20,7 +23,7 @@
 	// for every role.
 	// ============================================================================
 	//
-	// Version: 0.3.0
+	// Version: 0.4.1
 
 	import { onMount } from 'svelte';
 	import { browser } from '$app/environment';
@@ -45,6 +48,7 @@
 	} from '$lib/pipeline';
 	import { projectsShownIn, unitState } from '$lib/unit-mode';
 	import ColourCardFlag from '$lib/components/ColourCardFlag.svelte';
+	import { newestRead } from '$lib/newest-read';
 
 	let {
 		collections,
@@ -81,16 +85,29 @@
 	let activity = $state<CollectionActivity[] | null>(null);
 	let activityError = $state<string | null>(null);
 
-	onMount(async () => {
+	const activityReads = newestRead();
+
+	/** Read the status counts again; resolves false when they could not be read. */
+	export async function reload(): Promise<boolean> {
+		const newest = activityReads.ticket();
 		try {
-			activity = await activityApi.collections();
+			const answer = await activityApi.collections();
+			if (!newest()) return true;
+			activity = answer;
+			activityError = null;
+			return true;
 		} catch (err) {
+			// A newer read decides what is shown.
+			if (!newest()) return true;
 			// A 401 is a dead session, not a failed load: apiRequest already
 			// redirects to /login (NEH-64).
-			if (err instanceof AuthError && err.status === 401) return;
+			if (err instanceof AuthError && err.status === 401) return false;
 			activityError = err instanceof Error ? err.message : String(err);
+			return false;
 		}
-	});
+	}
+
+	onMount(reload);
 
 	let activityById = $derived(new Map((activity ?? []).map((a) => [a.collection_id, a])));
 	let projectNameById = $derived(new Map(projects.map((p) => [p.id, p.name])));

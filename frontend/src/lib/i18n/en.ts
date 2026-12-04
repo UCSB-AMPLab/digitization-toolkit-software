@@ -2,7 +2,7 @@
 // `Messages` in `index.ts`): a missing or extra key here is a type error in
 // `npm run check`.
 //
-// Version: 0.4.0
+// Version: 0.4.1
 
 import type { Messages } from './index';
 
@@ -194,6 +194,22 @@ export const en: Messages = {
 	// For a role without the camera block (the reviewer).
 	dash_subtitle_no_cameras: 'Volumes in progress and activity.',
 	dash_attention_title: 'Needs attention',
+	// "Needs attention": volumes sent to review before with new records not
+	// sent (NEH-457). The row's button is col_handover_confirm_submit.
+	dash_unsent_title: (n: number) =>
+		n === 1
+			? '1 volume has records that have not been sent to review'
+			: `${formatCount(n, 'en')} volumes have records that have not been sent to review`,
+	dash_unsent_body:
+		'These records are captured, but nobody can review them until you send them to review.',
+	dash_unsent_list_title: 'Volumes with records to send',
+	dash_unsent_count: (n: number) =>
+		n === 1 ? '1 new record' : `${formatCount(n, 'en')} new records`,
+	dash_unsent_send_label: (name: string) => `Send the new records of ${name} to review`,
+	dash_unsent_sent: (name: string, n: number) =>
+		n === 1
+			? `1 record of ${name} was sent to review.`
+			: `${formatCount(n, 'en')} records of ${name} were sent to review.`,
 	dash_storage_alert_p1: 'Storage is at ',
 	dash_storage_alert_p2: (used: string, total: string) => ` (${used} / ${total}). See `,
 	dash_storage_alert_p3: ' to free up space.',
@@ -345,6 +361,10 @@ export const en: Messages = {
 		'Captua could not check which volumes have space to free. Try again in a moment.',
 	config_freeable_mode_off:
 		"In the current mode, Captua keeps the image files only on this unit, so no volume's space can be freed.",
+	config_freeable_unsent: (n: number): string =>
+		n === 1
+			? 'Captua leaves 1 volume out of the list because it holds records that have not been sent to review. You can free its space after sending them.'
+			: `Captua leaves ${formatCount(n, 'en')} volumes out of the list because they hold records that have not been sent to review. You can free their space after sending them.`,
 	config_err_activate: 'Could not activate storage.',
 	config_err_unmount: 'Could not unmount the device.',
 	config_restored_default: 'Restored default storage.',
@@ -1957,6 +1977,8 @@ export const en: Messages = {
 		"Some of this volume's files are not yet in the volume's own folder, so Captua cannot free or restore them. Captua moves them there at startup: restart the unit and try again. If Captua still cannot free or restore them after the restart, tell an administrator.",
 	offsite_err_job_running:
 		'Captua is already freeing or restoring files of this volume. Wait for it to finish.',
+	offsite_err_records_not_sent:
+		'This volume has records that have not been sent to review. Send them to review first, then free space.',
 	offsite_err_drive_unavailable:
 		'The storage drive set for projects is not available. Connect and activate it, or go back to internal storage, then try again.',
 	offsite_err_drive_not_directory:
@@ -2006,6 +2028,10 @@ export const en: Messages = {
 		n === 1
 			? '1 file was changed or deleted while Captua was working.'
 			: `${formatCount(n, 'en')} files were changed or deleted while Captua was working.`,
+	offsite_reason_records_not_sent: (n: number): string =>
+		n === 1
+			? '1 file belongs to a record that was not sent to review when Captua reached it. Send the records to review, then free space again.'
+			: `${formatCount(n, 'en')} files belong to records that were not sent to review when Captua reached them. Send the records to review, then free space again.`,
 	offsite_reason_could_not_remove: (n: number): string =>
 		n === 1
 			? 'Captua could not remove 1 file from the SD card.'

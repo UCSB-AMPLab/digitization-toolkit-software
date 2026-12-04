@@ -3,10 +3,12 @@
 The bucket is the local directory remote of tests/unit/test_image_upload.py,
 behind the same rclone wrapper, so every listing and copy is a real rclone
 call. Restore reads through OFFSITE_READ_REMOTE, here the same directory.
+_received sends its records to review, since a volume with a record still
+`captured` is refused.
 
     python -m pytest tests/unit/test_offsite_free.py
 
-Version: 0.1.0-beta
+Version: 0.4.1
 """
 
 import hashlib
@@ -56,12 +58,21 @@ def _capture_record(db, root, image, files: dict):
         fh.write(json.dumps(line) + "\n")
 
 
+def _set_status(db, image, status):
+    """Put the record of `image` in `status`."""
+    from app.models.record import Record
+
+    db.get(Record, image.record_id).status = status
+    db.commit()
+
+
 def _received(db, root, *, preview_digest=True):
     """A volume with a RAW image (master, preview, thumbnail) and a JPEG image, every object verified.
 
     The RAW image's capture record carries its master's sha256 and, unless
     `preview_digest` is false, its preview's: freeing leaves a preview
-    without one on the card.
+    without one on the card. Both records are sent to review (`in_review`),
+    since a volume with a record still `captured` is not freed.
     """
     vol = _volume(db)
     raw = _image(db, vol, root, "f1.CR2", b"raw one", preview=b"preview one")
@@ -72,6 +83,8 @@ def _received(db, root, *, preview_digest=True):
     jpg = _image(db, vol, root, "f2.jpg", b"jpeg two")
     result = _run(db)
     assert result["status"] == "done" and result["uploaded"] == 3, result
+    for image in (raw, jpg):
+        _set_status(db, image, "in_review")
     return vol, raw, jpg
 
 
@@ -299,6 +312,187 @@ def test_the_hold_is_released_after_a_refusal(remote, db_session, override_proje
         pass  # would raise FilesChanging if the free had left its hold behind
 
 
+@pytest.mark.unit
+def test_a_volume_with_a_record_not_sent_to_review_is_refused_for_freeing_and_the_dry_run(
+        remote, db_session, override_projects_root):
+    from app.core.offsite_free import RECORDS_NOT_SENT, UNSENT_RECORDS_MESSAGE, plan_free
+
+    vol, raw, jpg = _received(db_session, override_projects_root)
+    _set_status(db_session, jpg, "captured")
+
+    for attempt in (lambda: _free(db_session, vol), lambda: plan_free(db_session, vol.id)):
+        refused = _refusal(attempt)
+        assert refused.status_code == 409 and refused.message == UNSENT_RECORDS_MESSAGE
+        assert refused.detail == {"code": RECORDS_NOT_SENT, "records_to_send": 1}
+    assert all(p.exists() for p in _paths(override_projects_root, "f1.CR2"))
+    assert _paths(override_projects_root, "f2.jpg")[0].exists()
+    assert _image_row(db_session, raw.id).master_freed_at is None
+
+
+@pytest.mark.unit
+def test_the_dry_run_route_answers_409_with_the_count_of_records_not_sent(
+        remote, client, db_session, override_projects_root):
+    from app.core.offsite_free import UNSENT_RECORDS_MESSAGE
+
+    _as("admin")
+    vol, raw, jpg = _received(db_session, override_projects_root)
+    _set_status(db_session, raw, "captured")
+    _set_status(db_session, jpg, "captured")
+
+    for response in (client.get(f"/collections/{vol.id}/offsite/free"),
+                     client.post(f"/collections/{vol.id}/offsite/free")):
+        assert response.status_code == 409, response.text
+        detail = response.json()["detail"]
+        assert detail["message"] == UNSENT_RECORDS_MESSAGE and detail["records_to_send"] == 2
+    assert _paths(override_projects_root, "f2.jpg")[0].exists()
+
+
+@pytest.mark.unit
+def test_the_job_checks_again_for_records_not_sent(remote, db_session, override_projects_root):
+    """A record captured after the request's checks, before the job runs, still stops the free."""
+    import app.core.offsite_free as of
+
+    vol, raw, jpg = _received(db_session, override_projects_root)
+    _set_status(db_session, raw, "captured")
+
+    refused = _refusal(lambda: of._free_work(db_session, vol.id, STEM, "adm"))
+
+    assert refused.message == of.UNSENT_RECORDS_MESSAGE
+    assert all(p.exists() for p in _paths(override_projects_root, "f1.CR2"))
+    assert _image_row(db_session, raw.id).master_freed_at is None
+
+
+def _during_hashing(monkeypatch, change):
+    """Run `change` once, when the free job hashes its first file."""
+    import app.core.offsite_free as of
+
+    original = of._stable_sha1
+    state = {"done": False}
+
+    def hashing(path):
+        if not state["done"]:
+            state["done"] = True
+            change()
+        return original(path)
+
+    monkeypatch.setattr(of, "_stable_sha1", hashing)
+
+
+@pytest.mark.unit
+def test_a_record_taken_back_while_the_job_hashes_keeps_its_files(
+        remote, db_session, override_projects_root, monkeypatch):
+    """A record returned to `captured` (a take-back) after the job's first check keeps its files; the others are freed."""
+    from app.core.offsite_free import RECORDS_NOT_SENT
+
+    vol, raw, jpg = _received(db_session, override_projects_root)
+    _during_hashing(monkeypatch, lambda: _set_status(db_session, raw, "captured"))
+
+    result = _free(db_session, vol)
+
+    assert result["freed"]["files"] == 1, result
+    assert sorted((r["kind"], r["reason"]) for r in result["refused"]) == [
+        ("capture", RECORDS_NOT_SENT), ("preview", RECORDS_NOT_SENT)]
+    assert all(p.exists() for p in _paths(override_projects_root, "f1.CR2"))
+    row = _image_row(db_session, raw.id)
+    assert row.master_freed_at is None and row.preview_freed_at is None
+    assert not _paths(override_projects_root, "f2.jpg")[0].exists()
+
+
+@pytest.mark.unit
+def test_a_record_captured_while_the_job_hashes_does_not_stop_the_free(
+        remote, db_session, override_projects_root, monkeypatch):
+    """A record captured into the volume during the hashing keeps its file, and the sent records' files are freed."""
+    vol, raw, jpg = _received(db_session, override_projects_root)
+    new = {}
+
+    def capture():
+        new["image"] = _image(db_session, vol, override_projects_root, "f3.jpg", b"jpeg three")
+        _set_status(db_session, new["image"], "captured")
+
+    _during_hashing(monkeypatch, capture)
+
+    result = _free(db_session, vol)
+
+    assert result["refused"] == [] and result["freed"]["files"] == 3, result
+    assert _paths(override_projects_root, "f3.jpg")[0].exists()
+    assert _image_row(db_session, new["image"].id).master_freed_at is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("status", ["in_review", "rejected", "approved", "excluded"])
+def test_records_in_any_other_status_do_not_stop_a_free(remote, db_session, override_projects_root, status):
+    vol, raw, jpg = _received(db_session, override_projects_root)
+    _set_status(db_session, jpg, status)
+
+    result = _free(db_session, vol)
+
+    assert result["refused"] == [] and result["freed"]["files"] == 3, result
+
+
+def _captured_record_of_kind(db, vol, jpg, kind):
+    """A `captured` record of `vol` of one kind: an open or closed missing record, or `jpg`'s record prepared for a retake."""
+    from app.models.record import Record, RecordImage, RecordRejection
+
+    if kind == "prepared":
+        rec = db.get(Record, jpg.record_id)
+        rejection = RecordRejection(record_id=rec.id, predefined_reason="blur")
+        db.add(rejection)
+        db.commit()
+        db.get(RecordImage, jpg.id).rejection_id = rejection.id
+        rec.status = "captured"
+    else:
+        rec = Record(title=kind, collection_id=vol.id, capture_mode="dual", status="captured", missing_side="both",
+                     closed_reason="foliation_skip" if kind == "closed_missing" else None)
+        db.add(rec)
+    db.commit()
+    return rec
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("kind", ["open_missing", "prepared"])
+def test_a_captured_record_that_sending_would_not_send_does_not_stop_a_free(
+        remote, db_session, override_projects_root, kind):
+    """An open missing record and a record prepared for a retake are pending: sending leaves them captured."""
+    from app.core.offsite_free import plan_free
+
+    vol, raw, jpg = _received(db_session, override_projects_root)
+    _captured_record_of_kind(db_session, vol, jpg, kind)
+
+    assert plan_free(db_session, vol.id)["would_free"]["files"] == 3
+    result = _free(db_session, vol)
+
+    assert result["refused"] == [] and result["freed"]["files"] == 3, result
+
+
+@pytest.mark.unit
+def test_a_closed_missing_record_still_captured_stops_a_free(remote, db_session, override_projects_root):
+    """A closed missing record is not pending: sending to review sends it, so it holds the volume back."""
+    from app.core.offsite_free import RECORDS_NOT_SENT, UNSENT_RECORDS_MESSAGE, plan_free
+
+    vol, raw, jpg = _received(db_session, override_projects_root)
+    _captured_record_of_kind(db_session, vol, jpg, "open_missing")
+    _captured_record_of_kind(db_session, vol, jpg, "closed_missing")
+
+    for attempt in (lambda: _free(db_session, vol), lambda: plan_free(db_session, vol.id)):
+        refused = _refusal(attempt)
+        assert refused.message == UNSENT_RECORDS_MESSAGE
+        assert refused.detail == {"code": RECORDS_NOT_SENT, "records_to_send": 1}
+    assert _paths(override_projects_root, "f2.jpg")[0].exists()
+
+
+@pytest.mark.unit
+def test_a_volume_with_a_record_not_sent_to_review_can_still_be_restored(
+        read_remote, db_session, override_projects_root):
+    vol, raw, jpg = _received(db_session, override_projects_root)
+    _free(db_session, vol)
+    _set_status(db_session, raw, "captured")
+
+    result = _restore(db_session, vol)
+
+    assert result["refused"] == [] and result["restored"]["files"] == 3, result
+    assert _paths(override_projects_root, "f1.CR2")[0].read_bytes() == b"raw one"
+
+
 # ---------------------------------------------------------------------------
 # Restore
 # ---------------------------------------------------------------------------
@@ -516,6 +710,7 @@ def test_a_retake_of_a_freed_record_works_as_usual(remote, client, db_session, o
     _as("operator")
     vol, raw, jpg = _received(db_session, override_projects_root)
     _free(db_session, vol)
+    _set_status(db_session, jpg, "rejected")  # sent and rejected in review: a retake is its next step
 
     response = _capture(client, "P", collection_id=vol.id, record_id=jpg.record_id)
 
@@ -613,11 +808,11 @@ def test_a_delete_during_freeing_leaves_a_consistent_state(
         assert response.status_code == 200, response.text
         deleted.append(True)
 
-    def set_freed(db, obj, *, at, size):
+    def set_freed(db, obj, *, at, size, **kwargs):
         is_target = obj.image_id == jpg_id and at is not None and not deleted
         if is_target and when == "before_the_state_is_set":
             delete()
-        changed = real(db, obj, at=at, size=size)
+        changed = real(db, obj, at=at, size=size, **kwargs)
         if is_target and when == "after_the_state_is_committed":
             delete()
         return changed
@@ -922,6 +1117,7 @@ def test_a_record_let_back_into_the_volume_mid_free_with_files_in_the_old_layout
                                  local_sha1=_sha1(b"jpeg nine"), verified_at=datetime.now(timezone.utc)))
     rec = stray.record
     rec.collection_id, rec.project_id = None, old.project_id
+    rec.status = "in_review"  # sent, so the layout is all that can refuse it
     db_session.commit()
     stray_path = Path(stray.file_path)
 
@@ -971,6 +1167,7 @@ def test_a_record_let_back_into_the_volume_mid_restore_with_files_in_the_old_lay
     stray.master_freed_at, stray.master_freed_bytes = now, len(b"jpeg nine")
     rec = stray.record
     rec.collection_id, rec.project_id = None, old.project_id
+    rec.status = "in_review"  # sent, so the layout is all that can refuse it
     db_session.commit()
     stray_path = Path(stray.file_path)
     stray_path.unlink()

@@ -3,7 +3,7 @@
 // list_freeable_volumes in app/api/system.py; the plan and the free job as
 // app/api/collections.py answers them.
 //
-// Version: 0.3.0
+// Version: 0.4.1
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { page as browserPage } from 'vitest/browser';
@@ -21,6 +21,7 @@ vi.mock('$app/stores', async () => {
 import { authStore, type UserRole } from '$lib/stores/auth';
 import { locale } from '$lib/i18n';
 import { en } from '$lib/i18n/en';
+import { es } from '$lib/i18n/es';
 import { resetUnit } from '$lib/unit-mode';
 import ConfigPage from './+page.svelte';
 
@@ -73,10 +74,17 @@ const ROWS: Row[] = [
 	}
 ];
 
-function freeable(rows: Row[], modeAllows = true, restorable?: boolean, jobs: unknown[] = []) {
+function freeable(
+	rows: Row[],
+	modeAllows = true,
+	restorable?: boolean,
+	jobs: unknown[] = [],
+	unsent?: number
+) {
 	return {
 		jobs,
 		...(restorable === undefined ? {} : { restorable }),
+		...(unsent === undefined ? {} : { volumes_with_unsent_records: unsent }),
 		volumes: rows,
 		total: {
 			volumes: rows.length,
@@ -110,7 +118,8 @@ interface Served {
 function serve(
 	freeableAnswers: Answer[],
 	storageAnswers: Answer[] = [() => json(200, storage(40, 100))],
-	jobStates: string[] = ['done']
+	jobStates: string[] = ['done'],
+	planAnswer?: Answer
 ): Served {
 	const served: Served = {
 		calls: [],
@@ -129,6 +138,7 @@ function serve(
 		if (method === 'GET' && path === '/system/storage/freeable')
 			return next(served.freeableAnswers);
 		if (method === 'GET' && path === '/collections/11/offsite/free') {
+			if (planAnswer) return planAnswer();
 			return json(200, {
 				collection_id: 11,
 				filename_stem: 'co-big',
@@ -280,6 +290,75 @@ describe('the list of volumes that can be freed (NEH-380)', () => {
 		await expect.poll(() => container.textContent).toContain(en.config_freeable_mode_off);
 		expect(container.querySelector('[data-freeable-row]')).toBeNull();
 		expect(container.textContent).not.toContain('Tomo grande');
+	});
+
+	it('says under the list how many volumes are left out for records not sent to review', async () => {
+		for (const [unsent, line] of [
+			[1, en.config_freeable_unsent(1)],
+			[3, en.config_freeable_unsent(3)]
+		] as const) {
+			serve([() => json(200, freeable(ROWS, true, undefined, [], unsent))]);
+			signIn('operator');
+			const { container, unmount } = render(ConfigPage);
+			await expect.poll(() => rows(container)).toEqual(['Tomo grande', 'Tomo chico']);
+			const shown = container.querySelector('[data-freeable-unsent]');
+			expect(shown?.textContent?.trim()).toBe(line);
+			// Under the list, not above it.
+			const list = container.querySelector('.freeable-list')!;
+			expect(list.compareDocumentPosition(shown!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			unmount();
+			vi.restoreAllMocks();
+		}
+		expect(en.config_freeable_unsent(1)).toBe(
+			'Captua leaves 1 volume out of the list because it holds records that have not been sent to review. You can free its space after sending them.'
+		);
+		expect(en.config_freeable_unsent(1200)).toBe(
+			'Captua leaves 1,200 volumes out of the list because they hold records that have not been sent to review. You can free their space after sending them.'
+		);
+		expect(es.config_freeable_unsent(1)).toBe(
+			'Captua deja fuera de la lista 1 volumen porque tiene registros que no se han enviado a revisión. Puedes liberar su espacio después de enviarlos.'
+		);
+		expect(es.config_freeable_unsent(12345)).toBe(
+			'Captua deja fuera de la lista 12.345 volúmenes porque tienen registros que no se han enviado a revisión. Puedes liberar su espacio después de enviarlos.'
+		);
+	});
+
+	it('says it under the empty list too, and says nothing when no volume is left out', async () => {
+		serve([() => json(200, freeable([], true, undefined, [], 2))]);
+		signIn('operator');
+		const first = render(ConfigPage);
+		await expect.poll(() => first.container.textContent).toContain(en.config_freeable_empty);
+		expect(first.container.textContent).toContain(en.config_freeable_unsent(2));
+		first.unmount();
+		vi.restoreAllMocks();
+
+		for (const unsent of [0, undefined]) {
+			serve([() => json(200, freeable(ROWS, true, undefined, [], unsent))]);
+			signIn('operator');
+			const { container, unmount } = render(ConfigPage);
+			await expect.poll(() => rows(container)).toEqual(['Tomo grande', 'Tomo chico']);
+			expect(container.querySelector('[data-freeable-unsent]')).toBeNull();
+			unmount();
+			vi.restoreAllMocks();
+		}
+	});
+
+	it('the dialog shows the refusal of a volume with records not sent to review', async () => {
+		const message =
+			'This volume has records that have not been sent to review. Send them before freeing space.';
+		serve([() => json(200, freeable(ROWS))], undefined, undefined, () =>
+			json(409, { detail: { message, code: 'records_not_sent', records_to_send: 348 } })
+		);
+		signIn('operator');
+		const { container } = render(ConfigPage);
+		await expect.poll(() => rows(container)).toEqual(['Tomo grande', 'Tomo chico']);
+		await browserPage
+			.getByRole('button', { name: en.config_freeable_free_aria('Tomo grande') })
+			.click();
+		const dialog = browserPage.getByRole('dialog');
+		await dialog.getByRole('button', { name: en.offsite_free_action }).click();
+		await expect.element(dialog.getByText(en.offsite_err_records_not_sent)).toBeVisible();
+		await expect.element(dialog.getByText(message)).not.toBeInTheDocument();
 	});
 
 	it('says in its intro that the files cannot be restored on a unit without a read remote, and nothing otherwise', async () => {

@@ -13,7 +13,7 @@
 //   - Text that is the same in every language (brand names, acronyms, units)
 //     is not catalogued: it stays in the component.
 //
-// Version: 0.4.0
+// Version: 0.4.1
 
 import { formatCount } from '../format-count';
 import { formatBytes } from '../format-bytes';
@@ -206,7 +206,23 @@ export const es = {
 	dash_subtitle_cameras: 'Estado del equipo, volúmenes en curso y actividad.',
 	// For a role without the camera block (the reviewer).
 	dash_subtitle_no_cameras: 'Volúmenes en curso y actividad.',
-	dash_attention_title: 'Para atender',
+	dash_attention_title: 'Por resolver',
+	// "Por resolver": volumes sent to review before with new records not
+	// sent (NEH-457). The row's button is col_handover_confirm_submit.
+	dash_unsent_title: (n: number) =>
+		n === 1
+			? '1 volumen tiene registros que no se han enviado a revisión'
+			: `${formatCount(n, 'es')} volúmenes tienen registros que no se han enviado a revisión`,
+	dash_unsent_body:
+		'Estos registros ya están capturados, pero nadie puede revisarlos hasta que los envíes a revisión.',
+	dash_unsent_list_title: 'Volúmenes con registros por enviar',
+	dash_unsent_count: (n: number) =>
+		n === 1 ? '1 registro nuevo' : `${formatCount(n, 'es')} registros nuevos`,
+	dash_unsent_send_label: (name: string) => `Enviar a revisión los registros nuevos de ${name}`,
+	dash_unsent_sent: (name: string, n: number) =>
+		n === 1
+			? `Se envió a revisión 1 registro de ${name}.`
+			: `Se enviaron a revisión ${formatCount(n, 'es')} registros de ${name}.`,
 	// Storage alert: fragments around the <strong> and the link to Settings
 	// (the link text reuses nav_settings).
 	dash_storage_alert_p1: 'El almacenamiento está al ',
@@ -366,6 +382,10 @@ export const es = {
 		'Captua no pudo revisar qué volúmenes tienen espacio por liberar. Intenta de nuevo en un momento.',
 	config_freeable_mode_off:
 		'En el modo actual, Captua guarda los archivos de imagen solo en este equipo, así que no se puede liberar espacio de ningún volumen.',
+	config_freeable_unsent: (n: number): string =>
+		n === 1
+			? 'Captua deja fuera de la lista 1 volumen porque tiene registros que no se han enviado a revisión. Puedes liberar su espacio después de enviarlos.'
+			: `Captua deja fuera de la lista ${formatCount(n, 'es')} volúmenes porque tienen registros que no se han enviado a revisión. Puedes liberar su espacio después de enviarlos.`,
 	config_err_activate: 'Error al activar el almacenamiento.',
 	config_err_unmount: 'Error al desmontar el dispositivo.',
 	config_restored_default: 'Restaurado al almacenamiento predeterminado.',
@@ -2086,6 +2106,8 @@ export const es = {
 		'Algunos archivos de este volumen todavía no están en la carpeta propia del volumen, así que Captua no puede liberarlos ni restaurarlos. Captua los mueve allí al arrancar el equipo: reinicia el equipo y vuelve a intentarlo. Si después del reinicio Captua sigue sin poder liberarlos ni restaurarlos, avisa al administrador.',
 	offsite_err_job_running:
 		'Captua ya está liberando o restaurando archivos de este volumen. Espera a que termine.',
+	offsite_err_records_not_sent:
+		'Este volumen tiene registros que no se han enviado a revisión. Primero envíalos a revisión y después libera espacio.',
 	offsite_err_drive_unavailable:
 		'El disco configurado para los proyectos no está disponible. Conéctalo y actívalo, o vuelve al almacenamiento interno, y después intenta de nuevo.',
 	offsite_err_drive_not_directory:
@@ -2136,6 +2158,10 @@ export const es = {
 		n === 1
 			? '1 archivo se modificó o se eliminó mientras Captua trabajaba.'
 			: `${formatCount(n, 'es')} archivos se modificaron o se eliminaron mientras Captua trabajaba.`,
+	offsite_reason_records_not_sent: (n: number): string =>
+		n === 1
+			? '1 archivo es de un registro que estaba sin enviar a revisión cuando Captua iba a quitarlo de la tarjeta. Envía ese registro a revisión y después vuelve a liberar espacio.'
+			: `${formatCount(n, 'es')} archivos son de registros que estaban sin enviar a revisión cuando Captua iba a quitarlos de la tarjeta. Envía esos registros a revisión y después vuelve a liberar espacio.`,
 	offsite_reason_could_not_remove: (n: number): string =>
 		n === 1
 			? 'Captua no pudo quitar 1 archivo de la tarjeta.'

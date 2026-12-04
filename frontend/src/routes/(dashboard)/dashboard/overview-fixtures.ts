@@ -17,7 +17,8 @@ import {
 	systemApi,
 	type CameraDevice,
 	type Collection,
-	type RetakeSummary
+	type RetakeSummary,
+	type VolumeToSend
 } from '$lib/api';
 import { authStore } from '$lib/stores/auth';
 import { writeUnit } from '$lib/unit-mode';
@@ -274,6 +275,7 @@ export interface Served {
 	listDevices: ReturnType<typeof vi.fn>;
 	rescan: ReturnType<typeof vi.fn>;
 	getFreeable: ReturnType<typeof vi.fn>;
+	toSend: ReturnType<typeof vi.fn>;
 	fetch: ReturnType<typeof vi.fn>;
 }
 
@@ -284,6 +286,8 @@ export function serveOverview(
 		devices?: CameraDevice[];
 		rescan?: CameraDevice[];
 		freeable?: unknown;
+		// GET /collections/to-send; none by default.
+		toSend?: VolumeToSend[];
 		scheduler?: Scheduler;
 	} = {}
 ): Served {
@@ -324,6 +328,7 @@ export function serveOverview(
 	);
 	vi.spyOn(activityApi, 'daily').mockResolvedValue(daily());
 	vi.spyOn(recordsApi, 'toRetakeSummary').mockResolvedValue(notices ? RETAKES : NO_RETAKES);
+	const toSend = vi.spyOn(collectionsApi, 'toSend').mockResolvedValue(over.toSend ?? []);
 	vi.spyOn(systemApi, 'getStorage').mockResolvedValue(
 		(notices ? storage(466, 507) : storage(200, 507)) as never
 	);
@@ -341,6 +346,7 @@ export function serveOverview(
 		listDevices: listDevices as never,
 		rescan: rescan as never,
 		getFreeable: getFreeable as never,
+		toSend: toSend as never,
 		fetch: fetchSpy as never
 	};
 }

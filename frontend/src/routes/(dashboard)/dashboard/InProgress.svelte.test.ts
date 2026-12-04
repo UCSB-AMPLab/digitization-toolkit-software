@@ -1,8 +1,9 @@
 // "Digitalizaciones en curso": the Tablero/Tabla switch, both views rendered
 // from mocked GET /activity/collections data, the actions on each card, and
-// what the block shows when the endpoint fails.
+// what the block shows when the endpoint fails. Read again (reload), an
+// older answer that arrives last is dropped.
 //
-// Version: 0.3.0
+// Version: 0.4.1
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import { page, userEvent } from 'vitest/browser';
@@ -324,5 +325,26 @@ describe('InProgress', () => {
 			.element(screen.getByRole('status'))
 			.toHaveTextContent('No se pudo cargar el avance de los volúmenes: boom');
 		await expect.element(screen.getByText('Tomo 1')).toBeVisible();
+	});
+	it('drops an older answer that arrives after a newer one', async () => {
+		const screen = mount();
+		await expect.element(screen.getByText('34 registros')).toBeVisible();
+		const answers: Array<(a: CollectionActivity[]) => void> = [];
+		activitySpy.mockImplementation(
+			() => new Promise<CollectionActivity[]>((resolve) => answers.push(resolve))
+		);
+		const older = act(1, { captured: 3, in_review: 10, rejected: 1, approved: 20 }, null);
+		const newer = act(1, { in_review: 13, rejected: 1, approved: 20 }, null);
+		const component = screen.component as unknown as { reload: () => Promise<boolean> };
+		const first = component.reload();
+		const second = component.reload();
+		await expect.poll(() => answers.length).toBe(2);
+		answers[1]([newer, ...activity.slice(1)]);
+		await second;
+		answers[0]([older, ...activity.slice(1)]);
+		await first;
+		await expect
+			.element(screen.getByText('Rechazados: 1, En revisión: 13, Aprobados: 20'))
+			.toBeInTheDocument();
 	});
 });

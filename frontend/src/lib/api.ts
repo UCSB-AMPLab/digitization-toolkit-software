@@ -1,4 +1,4 @@
-// Version: 0.4.0
+// Version: 0.4.1
 
 import { browser } from '$app/environment';
 import { goto } from '$app/navigation';
@@ -1260,6 +1260,15 @@ export const collectionsApi = {
 			`/collections/${collectionId}/promote`,
 			{ method: 'POST', timeoutMs: SLOW_REQUEST_TIMEOUT_MS }
 		);
+	},
+
+	/**
+	 * The volumes with new records to send to review (GET
+	 * /collections/to-send, NEH-457): those whose page offers "Send N new
+	 * records". Admin and operator only.
+	 */
+	async toSend(): Promise<VolumeToSend[]> {
+		return apiRequest<VolumeToSend[]>('/collections/to-send');
 	},
 
 	/**
@@ -2583,6 +2592,17 @@ export interface RecordToRetake {
 
 export type PendingReason = 'rejected' | 'prepared' | 'missing_side';
 
+// GET /collections/to-send (NEH-457): a volume sent to review before that
+// holds records promote would send, with no retake of a rejection left.
+// `toSend` is how many records promote would send; most first, then by name.
+export interface VolumeToSend {
+	collectionId: number;
+	projectId: number | null;
+	name: string;
+	filenameStem: string | null;
+	toSend: number;
+}
+
 // GET /records/to-retake/summary (0.2.0). `pending` counts the volume's
 // pending records, `total` its records with at least one rejection, leaving
 // out those now excluded, and `excluded` (0.2.1) its records Fisqua excluded,
@@ -2902,6 +2922,13 @@ export interface FreeableVolume {
 export interface FreeableVolumes {
 	volumes: FreeableVolume[];
 	total: { volumes: number; files: number; bytes: number; unmeasured_files: number };
+	/**
+	 * The volumes left out of `volumes` and `total` because they have a record
+	 * that sending to review would send (`captured` and not pending: an open
+	 * missing record or one prepared for a retake does not count); absent
+	 * from an older backend.
+	 */
+	volumes_with_unsent_records?: number;
 	/** False in offline mode, where freeing is refused (`off_in_this_mode`). */
 	mode_allows: boolean;
 	/** The free jobs queued or running on the unit; absent from an older backend. */
