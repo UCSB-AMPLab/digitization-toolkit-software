@@ -450,9 +450,10 @@ def test_the_list_takes_the_same_few_queries_however_many_volumes_and_objects(db
     assert listed["volumes_with_unsent_records"] == 16
     assert {v["name"]: v["bytes"] for v in listed["volumes"]}["Más 0"] == sum(10 + i for i in range(25)) + 5 * 7
     assert len(large.seen) == len(small.seen)
-    # _object_counts (images, their offsite rows, the volumes), the aggregate, the unmeasured objects of the
-    # listed volumes (_measure_on_card), and the unit mode.
-    assert len(selects) <= 6, selects
+    # _object_counts (images, their offsite rows, the volumes), the old-layout volumes, the volumes with records to
+    # send, the aggregate, the unit mode, and the unmeasured objects of the listed volumes (_measure_on_card): each
+    # read once for the unit, none correlated with a volume's records or images.
+    assert len(selects) <= 8, selects
     (tmp_path / "statements.sql").write_text(";\n\n".join(large.seen) + ";\n")
     print("\n-- the statements freeable_volumes runs --\n" + ";\n\n".join(large.seen) + ";")
 
@@ -965,6 +966,52 @@ def test_a_non_canonical_root_and_its_resolved_spelling_are_one_root(db_session,
     with pytest.raises(FreeRefused) as refused:
         _stem_volume(db_session, legacy.id)
     assert refused.value.message == NOT_IN_OWN_FOLDER_MESSAGE
+
+
+@pytest.mark.unit
+def test_the_old_layout_volumes_are_read_once_for_the_unit_and_no_null_empties_the_list(
+        db_session, override_projects_root):
+    """The old-layout volumes are one set for the unit. A volume with no stem whose images are under the root, and a
+    record outside every volume with its image there, neither enter the set nor empty the list."""
+    from app.core.offsite_free import _old_layout_volume_ids, freeable_volumes
+    from app.models.record import Record, RecordImage
+
+    root = override_projects_root
+    own = _vol(db_session, "Propio", "xx-own")
+    _img_at(db_session, own, root / "xx-own" / "captures" / "o1.jpg", 10)
+    legacy = _vol(db_session, "Antiguo", "xx-legacy")
+    _img_at(db_session, legacy, root / "P" / "antiguo" / "images" / "main" / "l1.jpg", 20)
+    no_stem = _vol(db_session, "Sin raíz", None)
+    _img_at(db_session, no_stem, root / "P" / "sin" / "images" / "main" / "n1.jpg", 30)
+    loose = Record(title="suelto", collection_id=None, capture_mode="single", status="in_review")
+    db_session.add(loose)
+    db_session.commit()
+    db_session.add(RecordImage(record_id=loose.id, filename="s1.jpg", file_path=str(root / "P" / "s1.jpg"),
+                               format="JPG", file_size=5))
+    db_session.commit()
+
+    assert _old_layout_volume_ids(db_session) == {legacy.id}
+    assert [v["name"] for v in freeable_volumes(db_session)["volumes"]] == ["Propio"]
+
+
+@pytest.mark.unit
+def test_a_volume_of_hundreds_of_records_takes_the_same_statements_as_one_of_one(db_session):
+    from app.core.offsite_free import freeable_volumes
+
+    small = _vol(db_session, "Uno", "xx-one")
+    _img(db_session, small, "u1.jpg", 10)
+    engine = db_session.get_bind()
+    with _Statements(engine) as one:
+        assert len(freeable_volumes(db_session)["volumes"]) == 1
+
+    big = _vol(db_session, "Grande", "xx-big")
+    for i in range(300):
+        _img(db_session, big, f"g{i}.CR2" if i % 2 else f"g{i}.jpg", 10, preview=True if i % 2 else None)
+    with _Statements(engine) as many:
+        listed = freeable_volumes(db_session)
+
+    assert [(v["name"], v["files"]) for v in listed["volumes"]] == [("Grande", 450), ("Uno", 1)]
+    assert len(many.seen) == len(one.seen)
 
 
 # ---------------------------------------------------------------------------

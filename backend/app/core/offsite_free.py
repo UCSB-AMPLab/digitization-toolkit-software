@@ -714,14 +714,27 @@ def freeable_volumes(db: Session) -> dict:
     """Every real volume freeing is on offer for, with the files and bytes freeing would remove, largest first.
 
     Which volumes are listed is read from the database only, in a fixed
-    number of queries whatever the unit holds: image_upload._object_counts
-    for the rule (free_on_offer), on the real volumes not kept on the unit
-    only, so no file of a testing or kept volume is looked for; then one
-    aggregate over the verified objects still on the card. The aggregate leaves out a volume with any image whose stored path
-    is under the projects root but outside `<stem>/`, the name-based layout
-    _require_own_folder refuses, compared as stored strings against the
-    projects root as configured and as resolved. A path that reaches the
-    root only through a symlink is not caught here; the free still refuses it.
+    number of statements whatever the unit holds. Each is read once for the
+    whole unit, none correlated with a volume's records or images, and the
+    sets are applied in Python:
+
+    * image_upload._object_counts, the rule (free_on_offer), on the real
+      volumes not kept on the unit only, so no file of a testing or kept
+      volume is looked for (three statements of its own);
+    * _old_layout_volume_ids, the volumes with any image whose stored path is
+      under the projects root but outside `<stem>/`, the name-based layout
+      _require_own_folder refuses, compared as stored strings against the
+      projects root as configured and as resolved. A path that reaches the
+      root only through a symlink is not caught here; the free still
+      refuses it;
+    * _volume_ids_with_records_to_send, the volumes the free refuses for a
+      record that sending to review would send (_to_send_clause,
+      _require_sent). They are left out of `volumes` and of `total`;
+      `volumes_with_unsent_records` counts the volumes the list would
+      otherwise hold that were left out for this reason. An open missing
+      record and a record prepared for a retake do not hold a volume back;
+    * one aggregate over the verified objects still on the card, per volume.
+
     Testing volumes and volumes kept on the unit are never listed.
 
     The sizes are read in part from the card. A master's bytes are its
@@ -737,21 +750,12 @@ def freeable_volumes(db: Session) -> dict:
     dry run measures; the list is returned either way. Volumes are sorted
     by their bytes as measured.
 
-    A volume with any record that sending to review would send
-    (_to_send_clause) is refused by the free (_require_sent), so it is left
-    out of `volumes` and of `total`; `volumes_with_unsent_records` counts
-    the volumes the list would otherwise hold that were left out for this
-    reason. An open missing record and a record prepared for a retake do not
-    hold a volume back. It is read by an EXISTS in the same aggregate, so the
-    number of queries stays fixed. The aggregate reads the images through an
-    alias, so the unaliased record_images of pending_clause's own EXISTS is
-    never correlated with the aggregate's rows.
-
     Which volumes are listed is the conservative, database-only reading: no
     file is looked for to decide it. A volume with a current RAW image whose
-    preview has no offsite row is taken as still uploading and left out (_object_counts with
-    `probe_previews` false), although the volume page, which looks for the
-    preview file, may still offer to free it.
+    preview has no offsite row is taken as still uploading and left out
+    (_object_counts with `probe_previews` false), although
+    the volume page, which looks for the preview file, may still offer to
+    free it.
 
     Colour card shots (app.core.colour_card) are never freed and never
     counted here: they have their own objects (colour_card_objects), which
@@ -763,7 +767,7 @@ def freeable_volumes(db: Session) -> dict:
     (`collection_id`, `job_id`, `state`), from offsite_jobs; restore jobs are
     not listed, and no result is carried.
     """
-    from sqlalchemy import and_, case, exists, func, literal, or_
+    from sqlalchemy import and_, case, func, or_
     from sqlalchemy.orm import aliased
 
     from app.core import unit_mode
@@ -774,47 +778,29 @@ def freeable_volumes(db: Session) -> dict:
 
     offered = {cid for cid, state in _object_counts(db, real_released_only=True, probe_previews=False).items()
                if free_on_offer(state)}
-    # The name-based layout, as image_in_old_layout reads it, from the stored path.
-    image, record = aliased(RecordImage), aliased(Record)
-    path = image.file_path
-    roots = {str(config.settings.projects_dir).rstrip("/"), str(config.settings.projects_dir.resolve()).rstrip("/")}
-    # One predicate: an image is in its volume's own folder when its stored path
-    # starts with `<root>/<stem>/` for the root as configured or as resolved;
-    # a volume is left out when some image is under the projects root (either
-    # spelling) and in its own folder under neither.
-    in_root, in_own = [], []
-    for root in sorted(roots):
-        in_root.append(func.substr(path, 1, len(root) + 1) == root + "/")
-        own = literal(root + "/").concat(Collection.filename_stem).concat("/")
-        in_own.append(func.substr(path, 1, func.length(own)) == own)
-    old_layout = exists().where(record.collection_id == Collection.id, image.record_id == record.id,
-                                or_(*in_root), ~or_(*in_own))
+    old_layout = _old_layout_volume_ids(db)
+    to_send = _volume_ids_with_records_to_send(db)
     img = aliased(RecordImage)
     on_card = or_(and_(OffsiteObject.kind == "capture", img.master_freed_at.is_(None)),
                   and_(OffsiteObject.kind == "preview", img.preview_freed_at.is_(None)))
     master = OffsiteObject.kind == "capture"
-    unsent_record = aliased(Record)
-    unsent = exists().where(unsent_record.collection_id == Collection.id,
-                            _to_send_clause(unsent_record)).label("unsent")
     rows = (db.query(Collection.id, Collection.project_id, Collection.name, Collection.filename_stem,
                      func.count(OffsiteObject.id),
                      func.coalesce(func.sum(case((master, func.coalesce(img.file_size, 0)), else_=0)), 0),
-                     func.coalesce(func.sum(case((or_(~master, img.file_size.is_(None)), 1), else_=0)), 0),
-                     unsent)
+                     func.coalesce(func.sum(case((or_(~master, img.file_size.is_(None)), 1), else_=0)), 0))
             .join(Record, Record.collection_id == Collection.id)
             .join(img, img.record_id == Record.id)
             .join(OffsiteObject, OffsiteObject.record_image_id == img.id)
             .filter(Collection.filename_stem.isnot(None), Collection.testing.is_(False),
-                    Collection.kept_on_unit.is_(False), OffsiteObject.verified_at.isnot(None), on_card,
-                    ~old_layout)
+                    Collection.kept_on_unit.is_(False), OffsiteObject.verified_at.isnot(None), on_card)
             .group_by(Collection.id, Collection.project_id, Collection.name, Collection.filename_stem)
             .all())
     mode_allows = unit_mode.offsite_on(db)
     db.commit()
-    on_offer = [row for row in rows if row[0] in offered and row[4]]
+    on_offer = [row for row in rows if row[0] in offered and row[4] and row[0] not in old_layout]
     volumes = [{"collection_id": cid, "project_id": project_id, "name": name, "filename_stem": stem,
                 "files": int(files), "bytes": int(size), "unmeasured_files": int(unmeasured)}
-               for cid, project_id, name, stem, files, size, unmeasured, has_unsent in on_offer if not has_unsent]
+               for cid, project_id, name, stem, files, size, unmeasured in on_offer if cid not in to_send]
     _measure_on_card(db, volumes)
     volumes.sort(key=lambda v: (-v["bytes"], -v["files"], v["name"], v["collection_id"]))
     return {
@@ -827,6 +813,48 @@ def freeable_volumes(db: Session) -> dict:
         "restorable": restore_available(),
         "jobs": offsite_jobs.active("free"),
     }
+
+
+def _old_layout_volume_ids(db: Session) -> set:
+    """The volumes with any image under the projects root but outside `<root>/<stem>/`, read once for the unit.
+
+    The name-based layout as image_in_old_layout reads it, from the stored
+    path: an image is in its volume's own folder when its stored path starts
+    with `<root>/<stem>/` for the root as configured or as resolved, and its
+    volume is in the set when the path is under the projects root (either
+    spelling) and in its own folder under neither. Only records in a volume
+    are read; a volume with no stem never matches (its own folder is NULL).
+    """
+    from sqlalchemy import func, literal, or_
+
+    from app.models.collection import Collection
+    from app.models.record import Record, RecordImage
+
+    path = RecordImage.file_path
+    roots = {str(config.settings.projects_dir).rstrip("/"), str(config.settings.projects_dir.resolve()).rstrip("/")}
+    in_root, in_own = [], []
+    for root in sorted(roots):
+        in_root.append(func.substr(path, 1, len(root) + 1) == root + "/")
+        own = literal(root + "/").concat(Collection.filename_stem).concat("/")
+        in_own.append(func.substr(path, 1, func.length(own)) == own)
+    rows = (db.query(Record.collection_id).distinct()
+            .join(RecordImage, RecordImage.record_id == Record.id)
+            .join(Collection, Collection.id == Record.collection_id)
+            .filter(or_(*in_root), ~or_(*in_own))
+            .all())
+    db.commit()
+    return {cid for (cid,) in rows if cid is not None}
+
+
+def _volume_ids_with_records_to_send(db: Session) -> set:
+    """The volumes holding a record that sending to review would send (_to_send_clause), read once for the unit."""
+    from app.models.record import Record
+
+    rows = (db.query(Record.collection_id).distinct()
+            .filter(Record.collection_id.isnot(None), _to_send_clause(Record))
+            .all())
+    db.commit()
+    return {cid for (cid,) in rows}
 
 
 def _measure_on_card(db: Session, volumes: list) -> None:
