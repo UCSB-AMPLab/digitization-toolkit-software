@@ -28,8 +28,10 @@
 	// that opens the confirmation and whether a send is in flight) in place
 	// of the top bar's, and `onNotice`, which takes the notice to draw it
 	// outside the row (the row can be gone by then), with how many records
-	// were sent when the notice reports a send. A refusal then names its
-	// records by their fallback titles.
+	// were sent when the notice reports a send. Every answered send reaches
+	// `onNotice`, the refusal over records that cannot go (which also opens
+	// its dialog) included. A refusal then names its records by their
+	// fallback titles.
 	//
 	// After every answer to a send, accepted or refused, `onChanged` is
 	// called, so the caller reads again what the send may have changed.
@@ -170,6 +172,9 @@
 			if (ids) {
 				// Reload first so the titles in the refusal are the current ones.
 				await onChanged();
+				// A caller that draws its own result line gets the refusal too, so
+				// the line does not keep an earlier result; the dialog is shown as well.
+				onNotice?.({ kind: 'error', text: $m.col_handover_refused_body(ids.length) });
 				blockers = ids;
 				dialog = 'refused';
 				// The card stays mounted while its contents change, and the button

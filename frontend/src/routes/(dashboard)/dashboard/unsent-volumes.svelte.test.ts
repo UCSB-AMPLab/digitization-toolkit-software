@@ -367,6 +367,82 @@ describe('Volumes with records to send', () => {
 		await expect.poll(() => entry().getByRole('listitem').all().length).toBe(2);
 	});
 
+	it('a refusal over records that cannot go replaces the previous result on the line', async () => {
+		signIn('operator');
+		const served = serveOverview('ok', { toSend: TO_SEND });
+		const promote = vi.spyOn(collectionsApi, 'promote').mockImplementation(async (id) => {
+			if (id === 9) {
+				throw new ApiError(
+					'refused',
+					{ message: 'Cannot hand over', blocking_record_ids: [77] },
+					422
+				);
+			}
+			return { collection_id: id, promoted: 348 };
+		});
+		served.toSend.mockImplementation(async () =>
+			TO_SEND.filter(
+				(v) => !(v.collectionId === 41 && promote.mock.calls.some(([id]) => id === 41))
+			)
+		);
+		render(Overview);
+		await expect.poll(() => entry().getByRole('listitem').all().length).toBe(2);
+
+		await entry()
+			.getByRole('button', { name: es.dash_unsent_send_label('Notaría segunda, tomo 41') })
+			.click();
+		await page
+			.getByRole('dialog', { name: es.col_handover_confirm_title })
+			.getByRole('button', { name: es.col_handover_confirm_submit })
+			.click();
+		await expect
+			.poll(() => resultLine('status')?.textContent)
+			.toBe(es.dash_unsent_sent('Notaría segunda, tomo 41', 348));
+
+		await page
+			.getByRole('button', { name: es.dash_unsent_send_label('Juzgado civil, legajo 9') })
+			.click();
+		await page
+			.getByRole('dialog', { name: es.col_handover_confirm_title })
+			.getByRole('button', { name: es.col_handover_confirm_submit })
+			.click();
+		const refused = page.getByRole('dialog', { name: es.col_handover_refused_title });
+		await expect.element(refused).toBeVisible();
+		await refused.getByRole('button', { name: es.common_close }).click();
+		await expect.poll(() => resultLine('alert')?.textContent).toBe(es.col_handover_refused_body(1));
+		expect(resultLine('status')?.textContent).toBe('');
+	});
+
+	it('a refusal over records that cannot go stays on the line when the re-read drops the row', async () => {
+		signIn('operator');
+		const served = serveOverview('ok', { toSend: TO_SEND });
+		vi.spyOn(collectionsApi, 'promote').mockRejectedValue(
+			new ApiError('refused', { message: 'Cannot hand over', blocking_record_ids: [77] }, 422)
+		);
+		render(Overview);
+		await expect.poll(() => entry().getByRole('listitem').all().length).toBe(2);
+		// Meanwhile legajo 9's records were sent from its own page, so the list no longer holds it.
+		served.toSend.mockResolvedValue([TO_SEND[0]]);
+
+		await entry()
+			.getByRole('button', { name: es.dash_unsent_send_label('Juzgado civil, legajo 9') })
+			.click();
+		await page
+			.getByRole('dialog', { name: es.col_handover_confirm_title })
+			.getByRole('button', { name: es.col_handover_confirm_submit })
+			.click();
+
+		const one = page.getByRole('region', { name: es.dash_unsent_title(1) });
+		await expect.poll(() => one.getByRole('listitem').all().length).toBe(1);
+		await expect.poll(() => resultLine('alert')?.textContent).toBe(es.col_handover_refused_body(1));
+		await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+		await expect
+			.element(
+				one.getByRole('button', { name: es.dash_unsent_send_label('Notaría segunda, tomo 41') })
+			)
+			.toHaveFocus();
+	});
+
 	it('a refusal over retakes left shows the volume page message', async () => {
 		signIn('operator');
 		serveOverview('ok', { toSend: TO_SEND });
