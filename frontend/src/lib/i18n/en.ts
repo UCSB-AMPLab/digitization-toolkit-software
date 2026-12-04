@@ -206,6 +206,10 @@ export const en: Messages = {
 	dash_unsent_count: (n: number) =>
 		n === 1 ? '1 new record' : `${formatCount(n, 'en')} new records`,
 	dash_unsent_send_label: (name: string) => `Send the new records of ${name} to review`,
+	dash_unsent_sent: (name: string, n: number) =>
+		n === 1
+			? `1 record of ${name} was sent to review.`
+			: `${formatCount(n, 'en')} records of ${name} were sent to review.`,
 	dash_storage_alert_p1: 'Storage is at ',
 	dash_storage_alert_p2: (used: string, total: string) => ` (${used} / ${total}). See `,
 	dash_storage_alert_p3: ' to free up space.',

@@ -26,8 +26,13 @@
 	// passes no records, the number promote would send (`toSend`, from GET
 	// /collections/to-send), its own button (`trigger`, given the function
 	// that opens the confirmation and whether a send is in flight) in place
-	// of the top bar's, and `onSent`, called after a send the backend
-	// accepted. A refusal then names its records by their fallback titles.
+	// of the top bar's, and `onNotice`, which takes the notice to draw it
+	// outside the row (the row can be gone by then), with how many records
+	// were sent when the notice reports a send. A refusal then names its
+	// records by their fallback titles.
+	//
+	// After every answer to a send, accepted or refused, `onChanged` is
+	// called, so the caller reads again what the send may have changed.
 	// ============================================================================
 	//
 	// Version: 0.4.1
@@ -52,7 +57,7 @@
 		missingSide = null,
 		toSend = null,
 		trigger,
-		onSent,
+		onNotice,
 		onChanged
 	}: {
 		records: Record[];
@@ -65,8 +70,8 @@
 		toSend?: number | null;
 		// A button of the caller's in place of the top bar's: open() asks for the confirmation.
 		trigger?: Snippet<[open: () => void, busy: boolean]>;
-		// After a send the backend accepted, with how many records it sent.
-		onSent?: (promoted: number) => void;
+		// Takes the notice instead of drawing it here; `promoted` is set when it reports an accepted send.
+		onNotice?: (notice: { kind: 'success' | 'error'; text: string; promoted?: number }) => void;
 		// Reloads the records; resolves false if the list could not be refreshed.
 		onChanged: () => Promise<boolean>;
 	} = $props();
@@ -93,7 +98,11 @@
 		blockers.map((id) => records.find((r) => r.id === id)?.title || $m.record_fallback_title(id))
 	);
 
-	function showNotice(kind: 'success' | 'error', text: string) {
+	function showNotice(kind: 'success' | 'error', text: string, promoted?: number) {
+		if (onNotice) {
+			onNotice({ kind, text, promoted });
+			return;
+		}
 		clearTimeout(noticeTimer);
 		notice = { kind, text };
 		// An error stays until it is closed; a success clears itself.
@@ -135,9 +144,9 @@
 
 	// After a change the server accepted: report it, unless the records could
 	// not be reloaded, in which case the counts on screen may be out of date.
-	async function reportChange(text: string) {
+	async function reportChange(text: string, promoted?: number) {
 		const fresh = await onChanged();
-		showNotice(fresh ? 'success' : 'error', fresh ? text : $m.col_records_reload_error);
+		showNotice(fresh ? 'success' : 'error', fresh ? text : $m.col_records_reload_error, promoted);
 	}
 
 	async function confirmSend() {
@@ -146,9 +155,9 @@
 			const { promoted } = await collectionsApi.promote(collectionId);
 			dialog = null;
 			await reportChange(
-				promoted > 0 ? $m.col_handover_sent(promoted) : $m.col_handover_nothing_to_send
+				promoted > 0 ? $m.col_handover_sent(promoted) : $m.col_handover_nothing_to_send,
+				promoted
 			);
-			onSent?.(promoted);
 		} catch (err) {
 			const ids = promoteBlockers(err);
 			if (ids) {
@@ -169,6 +178,8 @@
 					await onChanged();
 					showNotice('error', $m.err_recaptures_pending(pending));
 				} else {
+					// Whatever the answer was, the records may have changed meanwhile.
+					await onChanged();
 					showNotice('error', $m.col_handover_send_error);
 				}
 			}

@@ -219,6 +219,10 @@ export const es = {
 	dash_unsent_count: (n: number) =>
 		n === 1 ? '1 registro nuevo' : `${formatCount(n, 'es')} registros nuevos`,
 	dash_unsent_send_label: (name: string) => `Enviar a revisión los registros nuevos de ${name}`,
+	dash_unsent_sent: (name: string, n: number) =>
+		n === 1
+			? `Se envió a revisión 1 registro de ${name}.`
+			: `Se enviaron a revisión ${formatCount(n, 'es')} registros de ${name}.`,
 	// Storage alert: fragments around the <strong> and the link to Settings
 	// (the link text reuses nav_settings).
 	dash_storage_alert_p1: 'El almacenamiento está al ',

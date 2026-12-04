@@ -2,9 +2,11 @@
 // to review (NEH-457), from GET /collections/to-send. Shown to the roles
 // that send to review, with a row per volume; hidden when no volume is
 // listed and for a reviewer, for whom nothing is requested. Each row sends
-// its volume through the volume page's own confirmation (HandoverControls):
-// the row leaves after a send the backend accepted, the entry when no row
-// is left, and a refusal shows what the volume page shows.
+// its volume through the volume page's own confirmation (HandoverControls).
+// After every answer to a send the list and the In progress counts are read
+// again: the row leaves when nothing is left to send in its volume, the
+// entry when no row is left, and the result (which volume's records were
+// sent, or the volume page's refusal message) stays on a line of its own.
 //
 // Version: 0.4.1
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,7 +21,7 @@ import { locale } from '$lib/i18n';
 import { es } from '$lib/i18n/es';
 import { en } from '$lib/i18n/en';
 import { resetUnit } from '$lib/unit-mode';
-import { ApiError, collectionsApi, type VolumeToSend } from '$lib/api';
+import { activityApi, ApiError, collectionsApi, type VolumeToSend } from '$lib/api';
 import { resetCameraKind } from '$lib/camera-kind';
 import '../../../app.css';
 import Overview from './+page.svelte';
@@ -43,6 +45,13 @@ const TO_SEND: VolumeToSend[] = [
 ];
 
 const entry = () => page.getByRole('region', { name: es.dash_unsent_title(2) });
+
+// The list as the backend gives it after the sends so far: a volume sent leaves it.
+const servedAfterSends = (promote: { mock: { calls: unknown[][] } }) => async () =>
+	TO_SEND.filter((v) => !promote.mock.calls.some(([id]) => id === v.collectionId));
+
+const resultLine = (role: 'status' | 'alert') =>
+	document.querySelector<HTMLElement>(`[data-unsent-result] [role="${role}"]`);
 
 beforeEach(async () => {
 	localStorage.clear();
@@ -134,10 +143,11 @@ describe('Volumes with records to send', () => {
 
 	it('sends through the confirmation; the row leaves, and the entry with the last row', async () => {
 		signIn('operator');
-		serveOverview('ok', { toSend: TO_SEND });
+		const served = serveOverview('ok', { toSend: TO_SEND });
 		const promote = vi
 			.spyOn(collectionsApi, 'promote')
 			.mockImplementation(async (id) => ({ collection_id: id, promoted: id === 41 ? 348 : 1 }));
+		served.toSend.mockImplementation(servedAfterSends(promote));
 		render(Overview);
 		const rows = entry().getByRole('listitem');
 		await expect.poll(() => rows.all().length).toBe(2);
@@ -173,6 +183,110 @@ describe('Volumes with records to send', () => {
 			.click();
 		await expect.poll(() => promote.mock.calls).toEqual([[41], [9]]);
 		await expect.poll(() => document.querySelector('[data-unsent-volumes]')).toBeNull();
+	});
+
+	it('says which volume\'s records were sent, on a line that stays after the row and the block leave', async () => {
+		signIn('operator');
+		const served = serveOverview('ok', { toSend: TO_SEND });
+		const promote = vi
+			.spyOn(collectionsApi, 'promote')
+			.mockImplementation(async (id) => ({ collection_id: id, promoted: id === 41 ? 348 : 1 }));
+		served.toSend.mockImplementation(servedAfterSends(promote));
+		render(Overview);
+		await expect.poll(() => entry().getByRole('listitem').all().length).toBe(2);
+
+		await entry()
+			.getByRole('button', { name: es.dash_unsent_send_label('Notaría segunda, tomo 41') })
+			.click();
+		await page
+			.getByRole('dialog', { name: es.col_handover_confirm_title })
+			.getByRole('button', { name: es.col_handover_confirm_submit })
+			.click();
+		await expect
+			.poll(() => resultLine('status')?.textContent)
+			.toBe(es.dash_unsent_sent('Notaría segunda, tomo 41', 348));
+		// The line is outside the rows.
+		expect(resultLine('status')?.closest('[data-unsent-volumes]')).toBeNull();
+
+		// The last row: the block leaves, the line stays and takes focus.
+		await page
+			.getByRole('button', { name: es.dash_unsent_send_label('Juzgado civil, legajo 9') })
+			.click();
+		await page
+			.getByRole('dialog', { name: es.col_handover_confirm_title })
+			.getByRole('button', { name: es.col_handover_confirm_submit })
+			.click();
+		await expect.poll(() => document.querySelector('[data-unsent-volumes]')).toBeNull();
+		await expect
+			.poll(() => resultLine('status')?.textContent)
+			.toBe(es.dash_unsent_sent('Juzgado civil, legajo 9', 1));
+		await expect.poll(() => document.activeElement === resultLine('status')).toBe(true);
+		expect(en.dash_unsent_sent('Tomo 4', 1)).toBe('1 record of Tomo 4 was sent to review.');
+		expect(en.dash_unsent_sent('Tomo 4', 1200)).toBe('1,200 records of Tomo 4 were sent to review.');
+		expect(es.dash_unsent_sent('Tomo 4', 1)).toBe('Se envió a revisión 1 registro de Tomo 4.');
+		expect(es.dash_unsent_sent('Tomo 4', 12345)).toBe(
+			'Se enviaron a revisión 12.345 registros de Tomo 4.'
+		);
+	});
+
+	it('reads the list and the In progress counts again after a send', async () => {
+		signIn('operator');
+		const served = serveOverview('ok', { toSend: TO_SEND });
+		vi.spyOn(collectionsApi, 'promote').mockResolvedValue({ collection_id: 41, promoted: 2 });
+		render(Overview);
+		await expect.poll(() => entry().getByRole('listitem').all().length).toBe(2);
+		await expect.poll(() => vi.mocked(activityApi.collections).mock.calls.length).toBe(1);
+		// The backend sent 2 and 5 are left to send, captured since the list was read.
+		served.toSend.mockResolvedValue([{ ...TO_SEND[0], toSend: 5 }, TO_SEND[1]]);
+
+		await entry()
+			.getByRole('button', { name: es.dash_unsent_send_label('Notaría segunda, tomo 41') })
+			.click();
+		await page
+			.getByRole('dialog', { name: es.col_handover_confirm_title })
+			.getByRole('button', { name: es.col_handover_confirm_submit })
+			.click();
+
+		await expect.poll(() => served.toSend.mock.calls.length).toBe(2);
+		await expect.poll(() => vi.mocked(activityApi.collections).mock.calls.length).toBe(2);
+		await expect.element(entry().getByText('5 registros nuevos')).toBeVisible();
+		await expect
+			.poll(() => resultLine('status')?.textContent)
+			.toBe(es.dash_unsent_sent('Notaría segunda, tomo 41', 2));
+	});
+
+	it('reads the list again after a refusal; the message stays when the row leaves', async () => {
+		signIn('operator');
+		const served = serveOverview('ok', { toSend: TO_SEND });
+		vi.spyOn(collectionsApi, 'promote').mockRejectedValue(
+			new ApiError(
+				'refused',
+				{ code: 'recaptures_pending', pending: 3, message: 'retakes left' },
+				409
+			)
+		);
+		render(Overview);
+		await expect.poll(() => entry().getByRole('listitem').all().length).toBe(2);
+		// A retake is now pending in legajo 9, so the backend no longer lists it.
+		served.toSend.mockResolvedValue([TO_SEND[0]]);
+
+		await entry()
+			.getByRole('button', { name: es.dash_unsent_send_label('Juzgado civil, legajo 9') })
+			.click();
+		await page
+			.getByRole('dialog', { name: es.col_handover_confirm_title })
+			.getByRole('button', { name: es.col_handover_confirm_submit })
+			.click();
+
+		await expect.poll(() => served.toSend.mock.calls.length).toBe(2);
+		const one = page.getByRole('region', { name: es.dash_unsent_title(1) });
+		await expect.poll(() => one.getByRole('listitem').all().length).toBe(1);
+		await expect.poll(() => resultLine('alert')?.textContent).toBe(es.err_recaptures_pending(3));
+		await expect
+			.element(
+				one.getByRole('button', { name: es.dash_unsent_send_label('Notaría segunda, tomo 41') })
+			)
+			.toHaveFocus();
 	});
 
 	it('cancelling the confirmation sends nothing and keeps the row', async () => {

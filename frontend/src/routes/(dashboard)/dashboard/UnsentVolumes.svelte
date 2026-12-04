@@ -9,9 +9,19 @@
 	// "Volumes with records to send" lists every volume, as "Volumes with
 	// retakes" (RetakeBand) does: its name, its stem, how many records a send
 	// hands over, and a button that sends them through the volume page's own
-	// confirmation, refusal and notice (HandoverControls). After a send the
-	// backend accepted, `onSent` takes the row out, and focus goes to the
-	// button of the row now in its place, or of the row before it.
+	// confirmation and refusal (HandoverControls). After every answer to a
+	// send, accepted or refused, `onChanged` reads the list again (and the
+	// page's other counts the send changes), so a row leaves when nothing is
+	// left to send in its volume and shows the count read again otherwise.
+	// The confirmation's count is the row's, as last read.
+	//
+	// The result is reported on a line of this entry's own, below the rows
+	// and outside the block, so it stays when the row or the whole block is
+	// removed: which volume's records were sent, or the volume page's message
+	// for a refusal. Its two live regions (status, and alert for an error)
+	// are in the page whenever the list was read. When the row that was sent is gone, focus goes
+	// to the button of the row now in its place, or of the row before it,
+	// and to the line itself when no row is left.
 	// ============================================================================
 	//
 	// Version: 0.4.1
@@ -24,18 +34,43 @@
 
 	let {
 		volumes,
-		onSent
-	}: { volumes: VolumeToSend[] | null; onSent: (collectionId: number) => void } = $props();
+		onChanged
+	}: { volumes: VolumeToSend[] | null; onChanged: () => Promise<boolean> } = $props();
 
 	let listEl = $state<HTMLElement | null>(null);
+	let statusEl = $state<HTMLElement | null>(null);
+	let alertEl = $state<HTMLElement | null>(null);
+	let result = $state<{ kind: 'success' | 'error'; text: string } | null>(null);
+	// The row a send was answered for, by its place in the list before the list was read again.
+	let answeredAt = -1;
 
-	async function sent(collectionId: number) {
-		const at = volumes?.findIndex((v) => v.collectionId === collectionId) ?? -1;
-		onSent(collectionId);
+	async function answered(collectionId: number): Promise<boolean> {
+		answeredAt = volumes?.findIndex((v) => v.collectionId === collectionId) ?? -1;
+		return onChanged();
+	}
+
+	async function report(
+		v: VolumeToSend,
+		notice: { kind: 'success' | 'error'; text: string; promoted?: number }
+	) {
+		result = {
+			kind: notice.kind,
+			text:
+				notice.kind === 'success' && notice.promoted
+					? $m.dash_unsent_sent(v.name, notice.promoted)
+					: notice.text
+		};
 		await tick();
-		const buttons = listEl?.querySelectorAll<HTMLButtonElement>('.us-row-cta');
-		if (!buttons || buttons.length === 0 || at < 0) return;
-		buttons[Math.min(at, buttons.length - 1)].focus();
+		if (volumes?.some((row) => row.collectionId === v.collectionId)) return;
+		// The list element outlives the block for a moment when the last row goes: only a list still in the page counts.
+		const buttons = listEl?.isConnected
+			? listEl.querySelectorAll<HTMLButtonElement>('.us-row-cta')
+			: null;
+		if (buttons && buttons.length > 0 && answeredAt >= 0) {
+			buttons[Math.min(answeredAt, buttons.length - 1)].focus();
+		} else {
+			(notice.kind === 'error' ? alertEl : statusEl)?.focus();
+		}
 	}
 </script>
 
@@ -57,8 +92,8 @@
 								records={[]}
 								collectionId={v.collectionId}
 								toSend={v.toSend}
-								onChanged={async () => true}
-								onSent={() => sent(v.collectionId)}
+								onChanged={() => answered(v.collectionId)}
+								onNotice={(notice) => report(v, notice)}
 							>
 								{#snippet trigger(open: () => void, busy: boolean)}
 									<button
@@ -76,6 +111,20 @@
 			</section>
 		</AttentionNotice>
 	</div>
+{/if}
+<!-- Outside the block, so the result outlives the row it reports on; in the
+     page whenever the list was read, so a screen reader hears the text put
+     into it. While it holds a result it counts as a notice, so "Needs
+     attention" stays drawn after the last row goes. -->
+{#if volumes !== null || result}
+<div class="us-result" data-unsent-result data-attention-notice={result ? '' : undefined}>
+	<p role="status" tabindex="-1" bind:this={statusEl}
+		>{result?.kind === 'success' ? result.text : ''}</p
+	>
+	<p class="error" role="alert" tabindex="-1" bind:this={alertEl}
+		>{result?.kind === 'error' ? result.text : ''}</p
+	>
+</div>
 {/if}
 
 <style>
@@ -130,6 +179,17 @@
 		font-weight: var(--fw-bold);
 		color: var(--color-light);
 		font-variant-numeric: tabular-nums;
+	}
+	.us-result p {
+		margin: 8px 0 0;
+		font-size: var(--text-sm);
+		color: var(--color-light);
+	}
+	.us-result p:empty {
+		margin: 0;
+	}
+	.us-result .error {
+		color: var(--color-error);
 	}
 	.us-row-cta {
 		padding: 8px 14px;

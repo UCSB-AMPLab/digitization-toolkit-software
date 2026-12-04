@@ -52,7 +52,9 @@
 	// After the retake notice, the roles that send to review (admin and
 	// operator, canHandOver) see the volumes sent to review before that hold
 	// new records not sent (GET /collections/to-send, UnsentVolumes). It is
-	// read once with the page; a row leaves when its send is accepted.
+	// read with the page, and again after every answer to a send from it,
+	// together with the status counts of "In progress" (InProgress.reload),
+	// which the send changes. Nothing is polled.
 	//
 	// Each figure reads on its own; one that fails shows a dash and a line
 	// saying it could not be loaded, and the rest of the page is unaffected.
@@ -335,17 +337,27 @@
 	// does not send to review: then no notice.
 	let volumesToSend = $state<VolumeToSend[] | null>(null);
 
-	async function loadVolumesToSend() {
+	async function loadVolumesToSend(): Promise<boolean> {
 		try {
 			volumesToSend = await collectionsApi.toSend();
+			return true;
 		} catch (err) {
-			if (err instanceof AuthError && err.status === 401) return;
+			if (err instanceof AuthError && err.status === 401) return false;
 			console.error('[Dashboard] Error loading the volumes to send:', err);
+			return false;
 		}
 	}
 
-	function volumeSent(collectionId: number) {
-		volumesToSend = volumesToSend?.filter((v) => v.collectionId !== collectionId) ?? null;
+	let inProgress = $state<{ reload: () => Promise<boolean> } | null>(null);
+
+	// After any answer to a send from "Needs attention": what the send changed
+	// is read again. False when either read failed.
+	async function reloadAfterSend(): Promise<boolean> {
+		const [toSend, counts] = await Promise.all([
+			loadVolumesToSend(),
+			inProgress ? inProgress.reload() : Promise.resolve(true)
+		]);
+		return toSend && counts;
 	}
 
 	onMount(async () => {
@@ -547,13 +559,14 @@
 						<AdoptionNotice />
 						<StorageAlert />
 						<RetakeBand summary={retakeSummary} canRetake={canSeeCameras} />
-						<UnsentVolumes volumes={volumesToSend} onSent={volumeSent} />
+						<UnsentVolumes volumes={volumesToSend} onChanged={reloadAfterSend} />
 					</div>
 				</section>
 
 				<!-- Volumes in progress (NEH-233): direct access to capture or review a
 				     given volume. `InProgress` draws nothing when no volume has records. -->
 				<InProgress
+					bind:this={inProgress}
 					collections={allCollections}
 					projects={allProjects}
 					canCapture={canSeeCameras}
