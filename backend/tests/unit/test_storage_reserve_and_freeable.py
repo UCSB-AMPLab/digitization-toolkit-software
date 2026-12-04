@@ -994,8 +994,18 @@ def test_the_old_layout_volumes_are_read_once_for_the_unit_and_no_null_empties_t
     assert [v["name"] for v in freeable_volumes(db_session)["volumes"]] == ["Propio"]
 
 
+def _aggregate(statements: list) -> str:
+    """The one statement of freeable_volumes that groups the verified objects by volume."""
+    grouped = [s for s in statements if "GROUP BY collections.id" in s and "offsite_objects" in s]
+    assert len(grouped) == 1, grouped
+    return grouped[0]
+
+
 @pytest.mark.unit
-def test_a_volume_of_hundreds_of_records_takes_the_same_statements_as_one_of_one(db_session):
+def test_the_aggregate_correlates_nothing_and_the_statements_do_not_grow_with_the_records(db_session):
+    """The per-volume aggregate holds no EXISTS: the old-layout and records-to-send volumes are sets read once for the
+    unit, not subqueries correlated with each volume. A correlated subquery adds no statement, so the count alone
+    cannot show it."""
     from app.core.offsite_free import freeable_volumes
 
     small = _vol(db_session, "Uno", "xx-one")
@@ -1012,6 +1022,7 @@ def test_a_volume_of_hundreds_of_records_takes_the_same_statements_as_one_of_one
 
     assert [(v["name"], v["files"]) for v in listed["volumes"]] == [("Grande", 450), ("Uno", 1)]
     assert len(many.seen) == len(one.seen)
+    assert "EXISTS" not in _aggregate(many.seen).upper()
 
 
 # ---------------------------------------------------------------------------
