@@ -22,7 +22,16 @@ The rules:
   record's lock, before it frees a file (_lock_and_recheck): a record that
   became one to send while the job hashed keeps its files, reported as
   `records_not_sent` among the refused files, and the other files are
-  freed. Once those records are sent, the volume can be freed. Two kinds of
+  freed. What the guard guarantees: the job never marks as freed a file of
+  a record that is one to send at the moment its row is locked. It does
+  not guarantee that a record with freed files never becomes one to send
+  afterwards. The file is removed after the commit that marks it freed, so
+  a take-back committed between the two meets a file that is then
+  removed; that is the state a take-back after a finished free leaves,
+  which is allowed (take-back does not read the freed state, and a freed
+  file is verified offsite and can be restored). Removing the file before
+  the commit would be worse: a commit that failed would leave a removed
+  file whose row says it is on the card. Once those records are sent, the volume can be freed. Two kinds of
   `captured` record are pending, stay `captured` when the volume is sent,
   and do not hold it back: an open missing record (a missing side, no
   closed_reason) and a record prepared for a retake (a current image with
@@ -1013,6 +1022,8 @@ def _free_work(db: Session, collection_id: int, stem: str, actor: Optional[str])
             # between it and the unlink. The delete removes the row and then the
             # same file; whichever unlink comes second finds nothing. Either way
             # the row and the card agree, and only the report has to say which.
+            # A take-back in the same gap finds the file freed, as after a finished
+            # free (see the module docstring); the unlink stays after the commit.
             try:
                 obj.path.unlink()
             except FileNotFoundError:
